@@ -1,6 +1,6 @@
 # Destructive storage profile qualification
 
-AI Agent OS has deterministic SQLite, process-exit, disposable-filesystem
+Starlings has deterministic SQLite, process-exit, disposable-filesystem
 `ENOSPC`, and immutable remote-backup tests. Those tests cannot prove recovery
 from real host power loss, block-level torn writes, or storage-device loss. The
 destructive storage profile gate validates separately collected evidence for

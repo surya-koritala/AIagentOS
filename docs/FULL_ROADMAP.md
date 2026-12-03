@@ -1,4 +1,4 @@
-# AI Agent OS — Full Linux Replication Roadmap
+# Starlings — Full Linux Replication Roadmap
 
 ## The Complete Picture
 

@@ -1,7 +1,7 @@
 [book]
-title = "AI Agent OS"
+title = "Starlings"
 description = "An OS kernel for AI agents — agents are processes, context is memory, tools are files, and the kernel orchestrates them."
-authors = ["AI Agent OS contributors"]
+authors = ["Starlings contributors"]
 language = "en"
 src = "src"
 

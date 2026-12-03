@@ -1,4 +1,4 @@
-# Getting Started with AI Agent OS
+# Getting Started with Starlings
 
 ## Prerequisites
 - Rust 1.97+ (the repository pins 1.97.1)

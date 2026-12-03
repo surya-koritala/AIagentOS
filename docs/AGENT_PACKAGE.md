@@ -1,6 +1,6 @@
 # Signed Agent Packages
 
-AI Agent OS distributes agents as signed `.agent` data archives. Packages never
+Starlings distributes agents as signed `.agent` data archives. Packages never
 load native code: they describe an agent, its prompts/assets, declared tools,
 policy requirements, dependencies, and SBOM, then enter the same capability,
 namespace, cgroup, sandbox, quota, and audit paths as any other agent.

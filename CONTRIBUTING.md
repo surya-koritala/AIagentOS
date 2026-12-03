@@ -1,4 +1,4 @@
-# Contributing to AI Agent OS
+# Contributing to Starlings
 
 Thank you for your interest in contributing! This project is open source and we welcome contributions of all kinds.
 

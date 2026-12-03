@@ -4,7 +4,7 @@ Service files declare long-lived agents managed by the kernel supervisor.
 
 ## 1. Configure a directory
 
-Add the directory to the main AI Agent OS configuration:
+Add the directory to the main Starlings configuration:
 
 ```toml
 service_dir = "/etc/agent-os/services"

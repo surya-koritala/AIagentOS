@@ -1,6 +1,6 @@
 # Remote immutable backups
 
-AI Agent OS can publish one already-signed local backup to an S3-compatible
+Starlings can publish one already-signed local backup to an S3-compatible
 object store and recover the exact locked object versions. The object store is
 never trusted to identify a valid recovery point: publication and recovery both
 require the independently retained public trust root and exact recovery anchor.

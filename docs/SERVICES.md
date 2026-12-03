@@ -1,6 +1,6 @@
 # Agent service supervisor
 
-AI Agent OS can boot long-lived agents from declarative TOML definitions and
+Starlings can boot long-lived agents from declarative TOML definitions and
 keep them healthy through a kernel-owned supervisor. Set `service_dir` in the
 main configuration:
 

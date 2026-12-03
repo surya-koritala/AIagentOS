@@ -6,7 +6,7 @@
 > [the capability registry](capabilities.toml), and all remaining qualification
 > work is tracked by the [v1 roadmap issue](https://github.com/surya-koritala/AIagentOS/issues/105).
 
-Forward-looking feature roadmap for **AI Agent OS**: turning the load-bearing
+Forward-looking feature roadmap for **Starlings**: turning the load-bearing
 Rust kernel into a complete, usable agent platform.
 
 > **Rust-only.** The kernel, the SDK, agents, and all tooling are Rust. We do not

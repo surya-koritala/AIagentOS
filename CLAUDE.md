@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-AI Agent OS is a Rust workspace that implements a Linux-kernel-inspired runtime for managing AI agents. The mental model is the load-bearing thing here: **agents are processes, context is virtual memory, tools are files, and the kernel orchestrates them**. Every module name in `crates/kernel/src/` maps to a Linux kernel subsystem — see `docs/ARCHITECTURE.md` for the mapping table. When in doubt about where something belongs, find its Linux analogue first.
+Starlings is a Rust workspace that implements a Linux-kernel-inspired runtime for managing AI agents. The mental model is the load-bearing thing here: **agents are processes, context is virtual memory, tools are files, and the kernel orchestrates them**. Every module name in `crates/kernel/src/` maps to a Linux kernel subsystem — see `docs/ARCHITECTURE.md` for the mapping table. When in doubt about where something belongs, find its Linux analogue first.
 
 ## Common Commands
 
@@ -88,7 +88,7 @@ The gate maintains a translation table from kernel `Uuid` agent IDs to `agent_st
 
 When adding a new tool, **classify it in `syscall_gate::classify_tool`** so it inherits the right action label and capability requirement. Don't bypass the gate from new code paths.
 
-### Linux → Agent OS mapping (load-bearing convention)
+### Linux → Starlings mapping (load-bearing convention)
 
 | Module | Role |
 |---|---|
@@ -125,7 +125,7 @@ Each adapter in `crates/adapters/src/` implements `LlmProviderAdapter` (defined 
 ## Conventions
 
 - **Conventional Commits** are required (`feat:`, `fix:`, `docs:`, `test:`, `refactor:`, `chore:`).
-- **License**: AGPL-3.0. Modifications must remain AGPL-licensed.
+- **License**: Apache-2.0 (see `LICENSE` and `NOTICE`). Releases up to v0.3.0 were AGPL-3.0-only.
 - **Rust toolchain**: MSRV 1.97; `rust-toolchain.toml` pins CI/local work to
   Rust 1.97.1.
 - **Workspace deps**: shared versions live in the root `Cargo.toml` `[workspace.dependencies]` table; member crates should reference them via `workspace = true` rather than pinning their own versions.

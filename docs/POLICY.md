@@ -1,6 +1,6 @@
 # Policy authoring
 
-AI Agent OS governs what an agent may do through a Mandatory Access Control
+Starlings governs what an agent may do through a Mandatory Access Control
 (MAC) layer in the syscall gate — the same load-bearing chokepoint every tool
 call passes through (see [ARCHITECTURE.md](ARCHITECTURE.md) and the syscall-gate
 section of the project [CLAUDE.md](../CLAUDE.md)). This document describes the

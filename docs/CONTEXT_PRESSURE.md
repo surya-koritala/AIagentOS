@@ -1,6 +1,6 @@
 # Context pressure contract
 
-AI Agent OS applies deterministic backpressure to active provider prompts and
+Starlings applies deterministic backpressure to active provider prompts and
 durable agent context. This is cooperative admission, not virtual memory and
 not a process-memory OOM killer.
 

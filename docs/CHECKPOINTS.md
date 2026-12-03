@@ -1,6 +1,6 @@
 # Durable generation checkpoints
 
-AI Agent OS can pause a live turn at a cooperative boundary, persist the turn,
+Starlings can pause a live turn at a cooperative boundary, persist the turn,
 restart the server, and continue it through the same public syscall/SDK surface.
 This is distinct from a named context snapshot: a generation checkpoint carries
 the provider conversation, pending tool-call state, cumulative usage, and the
@@ -38,7 +38,7 @@ loaded projection when agent selection changes.
 
 - Hosted request/response APIs pause at a request boundary. If cancellation wins
   while a hosted request is outstanding, the request future is dropped and the
-  accumulated pre-request state is checkpointed. AI Agent OS does not claim to
+  accumulated pre-request state is checkpointed. Starlings does not claim to
   freeze a provider's remote decoder.
 - Tool execution is allowed to finish before pause returns. The resulting tool
   message is checkpointed before the next model request.

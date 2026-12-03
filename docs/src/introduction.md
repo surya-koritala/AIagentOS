@@ -1,10 +1,10 @@
-# AI Agent OS
+# Starlings
 
 **An OS kernel for AI agents.** Tool calls go through a real syscall gate for
 namespace, capability, MAC, approval, and cgroup-membership enforcement. LLM
 calls separately cross an atomic durable provider + cgroup quota boundary.
 
-AI Agent OS is not a chatbot and not a coding assistant. It is the **platform
+Starlings is not a chatbot and not a coding assistant. It is the **platform
 layer** that sits beneath AI agents and manages them, the same way Linux sits
 beneath applications.
 
@@ -31,7 +31,7 @@ table.
 
 Running one agent is easy. Running **ten agents at once** — with different
 permissions, resource budgets, isolated workspaces, and the ability to talk to
-each other — is an operating-systems problem. AI Agent OS provides:
+each other — is an operating-systems problem. Starlings provides:
 
 - **Process management** — create, clone, signal, kill agents.
 - **Fair scheduling** — CFS keeps every agent's share proportional.
@@ -65,5 +65,5 @@ Gate](./syscall-gate.md) for how the tool chokepoint works.
 
 ## License
 
-AGPL-3.0. Like Linux uses GPL-2.0, AI Agent OS uses AGPL-3.0 so improvements to
-the platform are shared back.
+Apache-2.0. Releases up to and including v0.3.0 were published as AI Agent OS
+under AGPL-3.0-only and remain under that license.

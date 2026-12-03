@@ -1,6 +1,6 @@
 # Supported platforms and installation evidence
 
-AI Agent OS installs as a user-space runtime on an existing host OS. Architecture
+Starlings installs as a user-space runtime on an existing host OS. Architecture
 support does not qualify every machine, GPU, model, peripheral, or sandbox backend.
 Remote providers require network access; on-device models have separate memory and
 model qualification requirements.

@@ -46,7 +46,7 @@ All workspace crates share one version number; bump them together.
    recreate one:
    ```bash
    git checkout main && git pull
-   git tag -s vX.Y.Z -m "AI Agent OS vX.Y.Z"
+   git tag -s vX.Y.Z -m "Starlings vX.Y.Z"
    git tag -v vX.Y.Z
    git push origin vX.Y.Z
    ```

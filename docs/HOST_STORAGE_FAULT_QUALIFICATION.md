@@ -1,6 +1,6 @@
 # Host storage fault qualification
 
-AI Agent OS has deterministic SQLite page-exhaustion coverage and public-path
+Starlings has deterministic SQLite page-exhaustion coverage and public-path
 fault fixtures, but those seams do not prove how the process behaves when the
 host filesystem itself returns `ENOSPC`. The host storage qualification closes
 that narrower evidence gap on a disposable Linux filesystem.

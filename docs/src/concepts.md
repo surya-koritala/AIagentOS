@@ -1,6 +1,6 @@
 # Concepts
 
-AI Agent OS is organized around one idea: an AI agent runtime should be built
+Starlings is organized around one idea: an AI agent runtime should be built
 like an operating system. This section collects the conceptual references.
 
 ## The Linux mapping
@@ -46,7 +46,7 @@ reflect real execution; concurrent execution is bounded by the rate limiter.
 
 ## The pages in this section
 
-- **[Architecture](./architecture.md)** — the Linux → Agent OS mapping and a
+- **[Architecture](./architecture.md)** — the Linux → Starlings mapping and a
   subsystem-by-subsystem blueprint.
 - **[The Syscall Gate](./syscall-gate.md)** — the chokepoint that makes
   capabilities, MAC, cgroups, and namespaces load-bearing.

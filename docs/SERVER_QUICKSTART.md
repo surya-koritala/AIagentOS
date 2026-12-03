@@ -194,7 +194,7 @@ An unknown, corrupt, foreign, augmented, symlinked, or unavailable-key entry
 causes erasure to fail closed before the database changes. The next startup or
 scheduled cycle publishes a clean post-erasure recovery point. Any replica
 copied outside this root must implement the same deletion request through its
-independent object-store lifecycle; AI Agent OS cannot erase an unconfigured
+independent object-store lifecycle; Starlings cannot erase an unconfigured
 external copy.
 
 The profile also mounts `agentos-keys` at `/keys`. On first boot the entrypoint

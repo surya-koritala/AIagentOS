@@ -10,6 +10,17 @@ moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
 
+- Renamed the project from AI Agent OS to Starlings in the README, contributor,
+  security and release documents and the documentation book. Binary, crate,
+  container-user, environment-variable, metric, archive, wire-contract and
+  repository-URL identifiers are unchanged, and commands that name shipped
+  artifacts (for example `AI Agent OS.app`) still use the existing names.
+
+- Changed the license from AGPL-3.0-only to Apache-2.0 for the workspace, fuzz
+  and example-module crates, added a `NOTICE` file, and removed `AGPL-3.0-only`
+  from the `cargo deny` allow list. Releases up to and including v0.3.0 remain
+  AGPL-3.0-only.
+
 - Added public-wire VFS acceptance proof pairing stale descriptor rejection with
   fresh real reads by the same restored owner, and verifying that authorized COW
   cloning inherits no live tool/workspace/memory/KV/IPC handles or attenuated

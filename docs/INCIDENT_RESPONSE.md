@@ -57,7 +57,7 @@ be exposed.
 
 **Containment**
 
-1. Revoke the affected AgentOS credential immediately and block its identity.
+1. Revoke the affected Starlings credential immediately and block its identity.
    If scope is uncertain, stop new admission for the affected tenant or node.
 2. Rotate external provider credentials at the provider, then update the
    deployment through its secret manager. Do not put replacement secrets in
@@ -253,7 +253,7 @@ all safe routes fail or external side effects cannot be reconciled.
 
 **Recovery and verification**
 
-1. Confirm provider health outside AgentOS, then allow the circuit's normal
+1. Confirm provider health outside Starlings, then allow the circuit's normal
    probe/recovery path. Reconcile duplicate or uncertain external side effects.
 2. Exercise typed outage classification, bounded retries, drainage, and
    control-plane availability:

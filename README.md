@@ -1,19 +1,21 @@
 <p align="center">
-  <img src="docs/assets/system-map.jpg" alt="AI Agent OS system map: entry surfaces flow through the ToolRegistry, mandatory SyscallGate checks, ResourceBroker, and then host resources" width="100%">
+  <img src="docs/assets/system-map.jpg" alt="Starlings system map: entry surfaces flow through the ToolRegistry, mandatory SyscallGate checks, ResourceBroker, and then host resources" width="100%">
 </p>
 
 <p align="center"><em>Deterministically rendered from <a href="docs/assets/system-map.html">HTML/CSS source</a>; the flow mirrors the public authorization path in this repository.</em></p>
 
-<h1 align="center">AI Agent OS</h1>
+<h1 align="center">Starlings</h1>
 
 <p align="center">
   <strong>A Rust runtime that governs AI agents like an operating system governs processes.</strong>
 </p>
 
+<p align="center"><em>Formerly AI Agent OS.</em></p>
+
 <p align="center">
   <a href="https://github.com/surya-koritala/AIagentOS/actions"><img src="https://github.com/surya-koritala/AIagentOS/actions/workflows/ci.yml/badge.svg" alt="CI status"></a>
   <a href="https://github.com/surya-koritala/AIagentOS/releases/latest"><img src="https://img.shields.io/github/v/release/surya-koritala/AIagentOS?display_name=tag" alt="Latest release"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL%20v3-blue.svg" alt="AGPL-3.0 license"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg" alt="Apache-2.0 license"></a>
   <img src="https://img.shields.io/badge/Rust-workspace-f46623?logo=rust" alt="Rust workspace">
 </p>
 
@@ -46,9 +48,9 @@ for exact native targets, runtime dependencies, candidate asset names, and
 verification commands. The stable release currently has no downloadable binaries;
 native ARM CI evidence does not yet establish a public installer support promise.
 
-## What is AI Agent OS?
+## What is Starlings?
 
-AI Agent OS is a user-space control plane and runtime for long-lived AI agents.
+Starlings is a user-space control plane and runtime for long-lived AI agents.
 It creates agents, schedules their work, bounds context and resource use,
 brokers communication, persists state, and authorizes tool calls outside the
 language model.
@@ -64,7 +66,7 @@ Running one agent is straightforward. Running many agents with different
 permissions, budgets, workspaces, lifecycles, and communication boundaries
 requires a shared governance layer.
 
-AI Agent OS provides:
+Starlings provides:
 
 - **Process management** — create, pause/resume, checkpoint, stop, and kill agents
 - **Fair scheduling** — cooperative, CFS-inspired weighted turn admission
@@ -93,7 +95,7 @@ AI Agent OS provides:
 ## See governance in action
 
 <p align="center">
-  <img src="docs/assets/governance-demo.gif" alt="Real AI Agent OS terminal demo showing capability, quota, namespace and MAC enforcement with four violations contained" width="100%">
+  <img src="docs/assets/governance-demo.gif" alt="Real Starlings terminal demo showing capability, quota, namespace and MAC enforcement with four violations contained" width="100%">
 </p>
 
 The animation is generated from the real keyless demo—not a mocked interface.
@@ -443,7 +445,7 @@ source. Standalone supporting modules are classified individually in the
 [secondary-capability disposition](docs/SECONDARY_CAPABILITIES.md); their mere
 presence in the Rust crate is not a v1 support claim.
 
-| Linux | AI Agent OS | Status |
+| Linux | Starlings | Status |
 |-------|-------------|--------|
 | Capabilities | Validated declarations plus gate checks on every public tool path | Public-API E2E — [#108](https://github.com/surya-koritala/AIagentOS/issues/108) |
 | SELinux / AppArmor | `MacEngine` and declarative policy | Public-API E2E — [#108](https://github.com/surya-koritala/AIagentOS/issues/108) |
@@ -584,7 +586,7 @@ that must be produced when people run the exercise.
 
 - [`ROADMAP.md`](ROADMAP.md) — current phase plan with exit criteria (start here)
 - [`CLAUDE.md`](CLAUDE.md) — orientation for AI assistants working in the repo
-- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — Linux kernel → AI Agent OS mapping
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — Linux kernel → Starlings mapping
 - [`docs/POLICY.md`](docs/POLICY.md) — authoring, validating, and explaining MAC policy
 - [`docs/ACCOUNTING.md`](docs/ACCOUNTING.md) — usage, pricing, quotas, and metrics contract
 - [`docs/OBSERVABILITY.md`](docs/OBSERVABILITY.md) — SLOs, traces, metrics, alerts, and runbooks
@@ -621,8 +623,8 @@ contract](docs/PROVIDERS.md).
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). The project uses AGPL-3.0 — all modifications must be shared.
+See [CONTRIBUTING.md](CONTRIBUTING.md). Contributions are accepted under the Apache License 2.0.
 
 ## License
 
-[AGPL-3.0](LICENSE) — like Linux uses GPL-2.0, we use AGPL-3.0 to ensure all improvements to the OS are shared with the community.
+[Apache-2.0](LICENSE); see [NOTICE](NOTICE). Releases up to and including v0.3.0 were published as AI Agent OS under AGPL-3.0-only and remain under that license.

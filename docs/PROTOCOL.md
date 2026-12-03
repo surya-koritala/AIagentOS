@@ -1,6 +1,6 @@
 # Public wire and client contract
 
-AI Agent OS has one canonical remote ABI:
+Starlings has one canonical remote ABI:
 `kernel::syscall_server::Syscall` / `SyscallReply` as UTF-8,
 newline-delimited JSON. The Rust SDK, CLI, TUI backend, and raw clients must use
 that boundary. The desktop packages an ephemeral loopback server protected by a

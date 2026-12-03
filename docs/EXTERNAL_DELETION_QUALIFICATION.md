@@ -1,6 +1,6 @@
 # External deletion and retention qualification
 
-AI Agent OS can erase its live SQLite state, kernel-owned resources, and every
+Starlings can erase its live SQLite state, kernel-owned resources, and every
 verified backup in the configured managed backup root. It cannot directly
 erase copies controlled by providers, infrastructure, registries, telemetry
 services, or remote object stores. This gate makes the target deployment's

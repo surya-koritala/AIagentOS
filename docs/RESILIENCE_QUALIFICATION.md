@@ -1,6 +1,6 @@
 # Resilience qualification
 
-AI Agent OS treats overload and dependency failure as measured operating
+Starlings treats overload and dependency failure as measured operating
 conditions, not exceptional paths that can be declared safe from unit tests
 alone. The checked-in resilience suite drives the public TCP protocol through
 the Rust SDK and retains machine-readable pass/fail evidence.

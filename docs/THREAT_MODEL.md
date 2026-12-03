@@ -1,4 +1,4 @@
-# AI Agent OS threat model
+# Starlings threat model
 
 This document defines the security boundary for tool execution. The model or
 provider is never an authorization authority: every tool call is treated as

@@ -1,8 +1,8 @@
-# AI Agent OS — Complete Implementation Specification
+# Starlings — Complete Implementation Specification
 
 ## The Blueprint: Every Component Needed
 
-This is the exhaustive list of everything that needs to exist for AI Agent OS to be a real operating system for AI agents, mapped 1:1 from Linux kernel concepts.
+This is the exhaustive list of everything that needs to exist for Starlings to be a real operating system for AI agents, mapped 1:1 from Linux kernel concepts.
 
 ---
 

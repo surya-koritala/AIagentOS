@@ -1,6 +1,6 @@
 # Durable state and schema compatibility
 
-AI Agent OS currently stores kernel-owned state in one SQLite database. The
+Starlings currently stores kernel-owned state in one SQLite database. The
 database includes context, memory, usage and quota accounting, agent lifecycle,
 packages, operator settings, services, identity, cluster control state, and the
 durable log/state/snapshot substrate used by the optional quorum authority.
@@ -84,7 +84,7 @@ Every database created or successfully adopted by the kernel carries:
 - an append-only `schema_migrations` record for every applied version.
 
 Version `0` is reserved for an empty database or a recognized database from an
-older AI Agent OS release. An unowned SQLite database containing unrelated
+older Starlings release. An unowned SQLite database containing unrelated
 tables is rejected instead of being adopted.
 
 At startup, the kernel runs a non-mutating `quick_check`, reads the application

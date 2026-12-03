@@ -1,0 +1,12 @@
+Starlings (formerly AI Agent OS)
+Copyright 2026 Surya Koritala and the Starlings contributors
+
+Licensed under the Apache License, Version 2.0 (the "License"); see LICENSE.
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+WARRANTIES OR CONDITIONS OF ANY KIND.
+
+Releases up to and including v0.3.0 were published as AI Agent OS under the
+GNU Affero General Public License v3.0 only (AGPL-3.0-only) and remain
+available under that license. The code as it is in this repository is under
+the Apache License 2.0.

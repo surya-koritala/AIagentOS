@@ -1,6 +1,6 @@
 # Capacity qualification
 
-AI Agent OS does not publish one hardware-independent “agents per node” number.
+Starlings does not publish one hardware-independent “agents per node” number.
 Capacity depends on the provider, prompt distribution, tool latency, storage,
 sandbox backend, tenant mix, and the exact release commit. This document defines
 the reproducible baseline and the evidence required before an operator turns a
@@ -24,7 +24,7 @@ unknown profiles.
 | `restart` | abrupt server stop, SQLite reopen, agent rehydration, enforcement re-arm, and KV recovery |
 
 The deterministic provider reports usage and observes prompt bytes. It makes the
-AgentOS overhead repeatable but intentionally does not imitate a cloud-provider
+Starlings overhead repeatable but intentionally does not imitate a cloud-provider
 SLA. The package profile uses a generated ephemeral signing key and synthetic
 asset; no credential or generated secret is written to the report.
 

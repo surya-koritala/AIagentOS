@@ -1,4 +1,4 @@
-# AI Agent OS — Architecture
+# Starlings — Architecture
 
 > **Mental model (load-bearing):** *agents are processes, context is virtual
 > memory, tools are files, and the kernel orchestrates them.* Every module in
@@ -36,7 +36,7 @@ do retain the committed authority term and exact bounded lease expiry.
 
 ## 1. The one-paragraph version
 
-AI Agent OS is a Rust workspace that runs AI agents the way Linux runs
+Starlings is a Rust workspace that runs AI agents the way Linux runs
 processes. A single orchestrator — `AgentKernelImpl` — owns every subsystem and
 wires them together. Agents are created, scheduled (CFS-style fair scheduling
 with priorities/nice), and given a token budget that behaves like virtual
@@ -112,7 +112,7 @@ directly in an entry point** — wire through `AgentKernelImpl::with_context_man
 
 ---
 
-## 4. Linux → Agent OS subsystem map
+## 4. Linux → Starlings subsystem map
 
 The Linux analogy describes module boundaries, not implementation maturity.
 Maturity is authoritative only in [the capability registry](capabilities.toml),

@@ -1,6 +1,6 @@
 # Production observability contract
 
-AgentOS telemetry contract v1 defines the names, types, units, and complete
+Starlings telemetry contract v1 defines the names, types, units, and complete
 bounded label sets of every Prometheus family exported by the kernel. The
 machine-readable source of truth is
 [`observability/telemetry-contract-v1.toml`](../observability/telemetry-contract-v1.toml);

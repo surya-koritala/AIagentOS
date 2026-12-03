@@ -25,7 +25,7 @@ pub fn run(args: &[String]) -> i32 {
             0
         }
         Some(other) => {
-            eprintln!("agent policy: unknown subcommand '{other}'\n");
+            eprintln!("starlings policy: unknown subcommand '{other}'\n");
             usage();
             2
         }
@@ -45,7 +45,7 @@ fn load(path: Option<&String>) -> Result<PolicyDocument, i32> {
     let path = match path {
         Some(p) => p,
         None => {
-            eprintln!("agent policy: missing <file> argument\n");
+            eprintln!("starlings policy: missing <file> argument\n");
             usage();
             return Err(2);
         }
@@ -110,7 +110,7 @@ fn explain(args: &[String]) -> i32 {
     ) {
         (Some(s), Some(a), Some(o)) => (s, a, o),
         _ => {
-            eprintln!("agent policy explain: requires --subject, --action and --object\n");
+            eprintln!("starlings policy explain: requires --subject, --action and --object\n");
             usage();
             return 2;
         }

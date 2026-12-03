@@ -151,7 +151,7 @@ async fn main() {
     // document (the SELinux checkpolicy/sesearch analogue) — see docs/POLICY.md.
     let argv: Vec<String> = std::env::args().collect();
     if argv.len() == 2 && matches!(argv[1].as_str(), "--version" | "-V") {
-        println!("agent {}", env!("CARGO_PKG_VERSION"));
+        println!("starlings {}", env!("CARGO_PKG_VERSION"));
         return;
     }
     // `policy` claims its own arguments first, so `starlings policy --help` reaches
@@ -171,7 +171,7 @@ async fn main() {
         return;
     }
     if let Some(unknown) = unrecognized_flag(&argv) {
-        eprintln!("agent: unrecognized option '{unknown}'\n\n{USAGE}");
+        eprintln!("starlings: unrecognized option '{unknown}'\n\n{USAGE}");
         std::process::exit(2);
     }
 

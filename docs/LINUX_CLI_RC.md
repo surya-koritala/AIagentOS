@@ -2,7 +2,7 @@
 
 The restricted release candidate is the first public installation profile that
 is qualified from its final downloadable binaries. It supports one
-**Ubuntu 22.04 x86_64** host, one `agent-server`, and the first-party CLI/TUI.
+**Ubuntu 22.04 x86_64** host, one `starlings-server`, and the first-party CLI/TUI.
 It is a governed agent runtime on Linux, not a replacement for the Linux
 kernel.
 
@@ -20,7 +20,7 @@ after:
 1. the tag is annotated, points at the exact checked-out commit, and GitHub
    reports its cryptographic signature as verified;
 2. full release-blocking CI and the governed-execution acceptance test pass;
-3. `agent`, `agent-server`, `agentctl`, and `agent-tui` build twice with
+3. `starlings`, `starlings-server`, `starlingsctl`, and `starlings-tui` build twice with
    byte-for-byte identical output;
 4. the deterministic archive and exact-binary SBOM receive keyless Sigstore
    signatures and GitHub build provenance;
@@ -52,11 +52,11 @@ Missing or mixed evidence prevents publication.
 Install `gh`, `cosign`, `sha256sum`, and `unzip`, then set the exact tag:
 
 ```bash
-export AGENTOS_RC=vX.Y.Z-rc.N
-mkdir "agentos-${AGENTOS_RC}"
-cd "agentos-${AGENTOS_RC}"
-gh release download "$AGENTOS_RC" \
-  --repo surya-koritala/AIagentOS
+export STARLINGS_RC=vX.Y.Z-rc.N
+mkdir "starlings-${STARLINGS_RC}"
+cd "starlings-${STARLINGS_RC}"
+gh release download "$STARLINGS_RC" \
+  --repo surya-koritala/starlings
 sha256sum --check SHA256SUMS
 ```
 
@@ -64,8 +64,8 @@ Verify the final archive against the exact Phase 1 publication workflow
 identity:
 
 ```bash
-identity="https://github.com/surya-koritala/AIagentOS/.github/workflows/phase1-promotion-qualification.yml@refs/tags/${AGENTOS_RC}"
-archive="agentos-${AGENTOS_RC}-x86_64-unknown-linux-gnu.zip"
+identity="https://github.com/surya-koritala/starlings/.github/workflows/phase1-promotion-qualification.yml@refs/tags/${STARLINGS_RC}"
+archive="starlings-${STARLINGS_RC}-x86_64-unknown-linux-gnu.zip"
 for asset in \
   "$archive" \
   linux-cli-rc-qualification.json \
@@ -80,9 +80,9 @@ for asset in \
     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
     "$asset"
   gh attestation verify "$asset" \
-    --repo surya-koritala/AIagentOS \
-    --signer-workflow surya-koritala/AIagentOS/.github/workflows/phase1-promotion-qualification.yml \
-    --source-ref "refs/tags/${AGENTOS_RC}" \
+    --repo surya-koritala/starlings \
+    --signer-workflow surya-koritala/starlings/.github/workflows/phase1-promotion-qualification.yml \
+    --source-ref "refs/tags/${STARLINGS_RC}" \
     --cert-identity "$identity" \
     --deny-self-hosted-runners
 done
@@ -167,10 +167,10 @@ are satisfied.
 Install without overwriting an existing binary:
 
 ```bash
-install_root="$HOME/.local/lib/agentos/${AGENTOS_RC}"
+install_root="$HOME/.local/lib/starlings/${STARLINGS_RC}"
 mkdir -p "$install_root" "$HOME/.local/bin"
 unzip "$archive" -d "$install_root"
-for binary in agent agent-server agentctl agent-tui; do
+for binary in starlings starlings-server starlingsctl starlings-tui; do
   test ! -e "$HOME/.local/bin/$binary"
   ln -s "$install_root/$binary" "$HOME/.local/bin/$binary"
 done
@@ -187,23 +187,23 @@ Use separate private directories for live data, backups, and key custody. The
 storage key and backup signing key are intentionally absent from backups.
 
 ```bash
-install -d -m 0700 "$HOME/.local/share/agentos" \
-  "$HOME/.local/share/agentos/backups" \
-  "$HOME/.config/agentos" \
-  "$HOME/.config/agentos/keys"
-agentctl storage-key-generate rc-storage-1 \
-  "$HOME/.config/agentos/keys/storage.json"
-agentctl backup-key-generate rc-backup-1 \
-  "$HOME/.config/agentos/keys/backup.pk8" \
-  "$HOME/.config/agentos/keys/backup-trust.json"
+install -d -m 0700 "$HOME/.local/share/starlings" \
+  "$HOME/.local/share/starlings/backups" \
+  "$HOME/.config/starlings" \
+  "$HOME/.config/starlings/keys"
+starlingsctl storage-key-generate rc-storage-1 \
+  "$HOME/.config/starlings/keys/storage.json"
+starlingsctl backup-key-generate rc-backup-1 \
+  "$HOME/.config/starlings/keys/backup.pk8" \
+  "$HOME/.config/starlings/keys/backup-trust.json"
 ```
 
 Create a CA and a localhost certificate whose private keys remain owner-only:
 
 ```bash
-tls="$HOME/.config/agentos/keys"
+tls="$HOME/.config/starlings/keys"
 openssl req -x509 -newkey rsa:3072 -nodes -sha256 -days 365 \
-  -subj "/CN=AIagentOS local CA" \
+  -subj "/CN=Starlings local CA" \
   -keyout "$tls/ca.key" -out "$tls/ca.pem"
 openssl req -newkey rsa:3072 -nodes -sha256 -subj "/CN=localhost" \
   -keyout "$tls/server.key" -out "$tls/server.csr"
@@ -217,12 +217,12 @@ openssl x509 -req -in "$tls/server.csr" \
 chmod 0600 "$tls/ca.key" "$tls/server.key"
 ```
 
-Create `$HOME/.config/agentos/config.toml` using absolute paths:
+Create `$HOME/.config/starlings/config.toml` using absolute paths:
 
 ```toml
 llm_provider = "local"
 default_model = "not-qualified"
-data_dir = "/home/USER/.local/share/agentos"
+data_dir = "/home/USER/.local/share/starlings"
 setup_complete = true
 permission_profile = "standard"
 
@@ -231,41 +231,41 @@ local = "http://127.0.0.1:11434"
 
 [backup]
 enabled = true
-root = "/home/USER/.local/share/agentos/backups"
+root = "/home/USER/.local/share/starlings/backups"
 interval_seconds = 3600
 run_on_start = true
 keep_latest = 24
 max_age_seconds = 604800
-signing_key_path = "/home/USER/.config/agentos/keys/backup.pk8"
+signing_key_path = "/home/USER/.config/starlings/keys/backup.pk8"
 signing_key_id = "rc-backup-1"
 
 [storage_encryption]
 required = true
-key_path = "/home/USER/.config/agentos/keys/storage.json"
+key_path = "/home/USER/.config/starlings/keys/storage.json"
 ```
 
 Generate a random token, retain it in a secret manager or owner-only runtime
 file, and start the server:
 
 ```bash
-export AGENT_SERVER_CONFIG="$HOME/.config/agentos/config.toml"
-export AGENT_SERVER_TOKEN="$(openssl rand -base64 32)"
-export AGENT_SERVER_TLS_CERT="$tls/server.pem"
-export AGENT_SERVER_TLS_KEY="$tls/server.key"
-agent-server 127.0.0.1:7777
+export STARLINGS_SERVER_CONFIG="$HOME/.config/starlings/config.toml"
+export STARLINGS_SERVER_TOKEN="$(openssl rand -base64 32)"
+export STARLINGS_SERVER_TLS_CERT="$tls/server.pem"
+export STARLINGS_SERVER_TLS_KEY="$tls/server.key"
+starlings-server 127.0.0.1:7777
 ```
 
 In the operator shell, load the same token without printing it and configure
 the verified client profile:
 
 ```bash
-export AGENTOS_ADDR=127.0.0.1:7777
-export AGENTOS_TLS_CA="$HOME/.config/agentos/keys/ca.pem"
-export AGENTOS_TLS_SERVER_NAME=localhost
-agentctl protocol
-agentctl create first-agent "verify governed operation" stub standard 3
-agentctl list
-agentctl gate-stats
+export STARLINGS_ADDR=127.0.0.1:7777
+export STARLINGS_TLS_CA="$HOME/.config/starlings/keys/ca.pem"
+export STARLINGS_TLS_SERVER_NAME=localhost
+starlingsctl protocol
+starlingsctl create first-agent "verify governed operation" stub standard 3
+starlingsctl list
+starlingsctl gate-stats
 ```
 
 ## Backup and fresh-host recovery
@@ -273,18 +273,18 @@ agentctl gate-stats
 Create and authenticate a recovery point:
 
 ```bash
-backup_root="$HOME/.local/share/agentos/backups"
-agentctl backup-create "$backup_root" before-upgrade
-agentctl backup-anchor-create \
+backup_root="$HOME/.local/share/starlings/backups"
+starlingsctl backup-create "$backup_root" before-upgrade
+starlingsctl backup-anchor-create \
   "$backup_root/before-upgrade" \
-  "$HOME/.config/agentos/keys/backup-trust.json" \
-  "$HOME/.config/agentos/keys/before-upgrade.anchor.json" \
-  --storage-key "$HOME/.config/agentos/keys/storage.json"
-agentctl backup-verify \
+  "$HOME/.config/starlings/keys/backup-trust.json" \
+  "$HOME/.config/starlings/keys/before-upgrade.anchor.json" \
+  --storage-key "$HOME/.config/starlings/keys/storage.json"
+starlingsctl backup-verify \
   "$backup_root/before-upgrade" \
-  --storage-key "$HOME/.config/agentos/keys/storage.json" \
-  --require-signature "$HOME/.config/agentos/keys/backup-trust.json" \
-  --require-anchor "$HOME/.config/agentos/keys/before-upgrade.anchor.json"
+  --storage-key "$HOME/.config/starlings/keys/storage.json" \
+  --require-signature "$HOME/.config/starlings/keys/backup-trust.json" \
+  --require-anchor "$HOME/.config/starlings/keys/before-upgrade.anchor.json"
 ```
 
 Copy the backup, public trust root, anchor, and storage key through independent
@@ -292,7 +292,7 @@ protected channels. On a stopped fresh host, create a config that names an
 empty absolute `data_dir`, then run:
 
 ```bash
-agentctl backup-disaster-recover \
+starlingsctl backup-disaster-recover \
   /recovery/backups/before-upgrade \
   /recovery/config.toml \
   /recovery/backup-trust.json \
@@ -302,7 +302,7 @@ agentctl backup-disaster-recover \
 
 Accept recovery only when the JSON report says
 `"enforcement_rearmed": true`. Start the recovered server with the fresh-host
-config and verify `agentctl list` plus `agentctl gate-stats`.
+config and verify `starlingsctl list` plus `starlingsctl gate-stats`.
 
 Local backups remain in the same host failure domain. They do not satisfy the
 remote immutable-backup or measured RPO/RTO requirements in issue #123.

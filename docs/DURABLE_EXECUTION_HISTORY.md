@@ -58,7 +58,7 @@ older binaries must not open it. Cloning was introduced in schema 9.
 ## Public agent cloning
 
 `CloneAgent`, `KernelClient::clone_agent`, and
-`agentctl clone PARENT_ID CHILD_UUID NAME [CAPABILITY_DROP_CSV]` create a new
+`starlingsctl clone PARENT_ID CHILD_UUID NAME [CAPABILITY_DROP_CSV]` create a new
 Running agent from an idle Running or Paused parent. An active or queued provider
 turn, live tool binding, retained generation checkpoint, transient namespace
 membership, or moved cgroup is incompatible. A checkpoint from another provider
@@ -101,7 +101,7 @@ Stale, missing or mismatched ownership proofs fail before creation.
 The in-process `fork_conversation` storage primitive remains available to kernel
 callers that already serialize the parent against execution and teardown. The
 public lifecycle path supplies those locks and durable reconciliation for
-[#393](https://github.com/surya-koritala/AIagentOS/issues/393).
+[#393](https://github.com/surya-koritala/starlings/issues/393).
 
 Latency, allocated database growth and sampled RSS are compared with eager
 history copy in the retained [fixture measurement record](

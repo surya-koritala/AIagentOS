@@ -117,15 +117,15 @@ jobs:
         run: |
           docker info --format '{{json .SecurityOptions}}' | grep -qi rootless
           docker pull "${QUALIFICATION_IMAGE}"
-          echo "AGENTOS_SANDBOX_TEST_IMAGE=${QUALIFICATION_IMAGE}" >> "$GITHUB_ENV"
+          echo "STARLINGS_SANDBOX_TEST_IMAGE=${QUALIFICATION_IMAGE}" >> "$GITHUB_ENV"
       - name: Exercise live breakout, cancellation, and crash cleanup
         env:
           # Rust test processes run from the package directory, so use an
           # absolute workspace path that the following workflow steps share.
-          AGENTOS_SANDBOX_EVIDENCE_PATH: ${{ github.workspace }}/target/qualification/rootless-sandbox-crash.json
+          STARLINGS_SANDBOX_EVIDENCE_PATH: ${{ github.workspace }}/target/qualification/rootless-sandbox-crash.json
         run: |
           mkdir -p target/qualification
-          cargo test -p kernel \
+          cargo test -p starlings-kernel \
             docker_sandbox::tests::live_rootless_container_blocks_escape_and_cleans_cancellation_and_crash \
             --locked -- --ignored --exact --nocapture
       - name: Verify exact-source sandbox evidence
@@ -135,7 +135,7 @@ jobs:
           test "$(jq -r .qualification_class target/qualification/rootless-sandbox-crash.json)" = "live_rootless_linux_sandbox"
           test "$(jq -r .source.commit target/qualification/rootless-sandbox-crash.json)" = "$GITHUB_SHA"
           test "$(jq -r .source.dirty target/qualification/rootless-sandbox-crash.json)" = "false"
-          test "$(jq -r .environment.image target/qualification/rootless-sandbox-crash.json)" = "$AGENTOS_SANDBOX_TEST_IMAGE"
+          test "$(jq -r .environment.image target/qualification/rootless-sandbox-crash.json)" = "$STARLINGS_SANDBOX_TEST_IMAGE"
           test "$(jq '[.checks[] | select(. == true)] | length' target/qualification/rootless-sandbox-crash.json)" = "12"
       - name: Retain rootless sandbox qualification evidence
         if: always()
@@ -157,12 +157,12 @@ jobs:
           toolchain: 1.97.1
       - name: Exercise a controlled live egress topology
         env:
-          AGENTOS_NETWORK_TEST_HOST: rebind.agentos.invalid
-          AGENTOS_NETWORK_PUBLIC_ADDRESS: 11.0.0.1:80
-          AGENTOS_NETWORK_PRIVATE_ADDRESS: 127.0.0.1:80
-          AGENTOS_NETWORK_SWITCH_READY: ${{ github.workspace }}/target/qualification/network-switch-ready
-          AGENTOS_NETWORK_SWITCH_COMPLETE: ${{ github.workspace }}/target/qualification/network-switch-complete
-          AGENTOS_NETWORK_EVIDENCE_PATH: ${{ github.workspace }}/target/qualification/network-egress.json
+          STARLINGS_NETWORK_TEST_HOST: rebind.starlings.invalid
+          STARLINGS_NETWORK_PUBLIC_ADDRESS: 11.0.0.1:80
+          STARLINGS_NETWORK_PRIVATE_ADDRESS: 127.0.0.1:80
+          STARLINGS_NETWORK_SWITCH_READY: ${{ github.workspace }}/target/qualification/network-switch-ready
+          STARLINGS_NETWORK_SWITCH_COMPLETE: ${{ github.workspace }}/target/qualification/network-switch-complete
+          STARLINGS_NETWORK_EVIDENCE_PATH: ${{ github.workspace }}/target/qualification/network-egress.json
         run: |
           set -euo pipefail
           mkdir -p target/qualification
@@ -178,26 +178,26 @@ jobs:
           trap cleanup EXIT
           sudo ip address add 11.0.0.1/32 dev lo
           sudo sysctl -q -w net.ipv4.ip_unprivileged_port_start=0
-          printf '11.0.0.1 rebind.agentos.invalid\n' | sudo tee -a /etc/hosts >/dev/null
-          cargo test -p kernel --features qualification \
+          printf '11.0.0.1 rebind.starlings.invalid\n' | sudo tee -a /etc/hosts >/dev/null
+          cargo test -p starlings-kernel --features qualification \
             sandbox::tests::live_network_egress_blocks_ssrf_redirects_and_dns_rebinding \
             --locked --no-run
           (
             for _ in $(seq 1 400); do
-              if test -f "${AGENTOS_NETWORK_SWITCH_READY}"; then
+              if test -f "${STARLINGS_NETWORK_SWITCH_READY}"; then
                 break
               fi
               sleep 0.025
             done
-            test -f "${AGENTOS_NETWORK_SWITCH_READY}"
-            grep -v 'rebind.agentos.invalid' /etc/hosts > target/qualification/hosts-rebound
-            printf '127.0.0.1 rebind.agentos.invalid\n' >> target/qualification/hosts-rebound
+            test -f "${STARLINGS_NETWORK_SWITCH_READY}"
+            grep -v 'rebind.starlings.invalid' /etc/hosts > target/qualification/hosts-rebound
+            printf '127.0.0.1 rebind.starlings.invalid\n' >> target/qualification/hosts-rebound
             sudo cp target/qualification/hosts-rebound /etc/hosts
-            touch "${AGENTOS_NETWORK_SWITCH_COMPLETE}"
+            touch "${STARLINGS_NETWORK_SWITCH_COMPLETE}"
           ) &
           switch_pid=$!
           env HTTP_PROXY=http://127.0.0.1:80 CARGO_NET_OFFLINE=true \
-            cargo test -p kernel --features qualification \
+            cargo test -p starlings-kernel --features qualification \
             sandbox::tests::live_network_egress_blocks_ssrf_redirects_and_dns_rebinding \
             --locked -- --ignored --exact --nocapture
           wait "${switch_pid}"
@@ -250,7 +250,7 @@ jobs:
               -name chrome-headless-shell -perm -u+x -print -quit
           )"
           test -n "${browser_executable}"
-          profile=/etc/apparmor.d/agentos-chromium-qualification
+          profile=/etc/apparmor.d/starlings-chromium-qualification
           {
             printf 'abi <abi/4.0>,\n\n'
             printf 'include <tunables/global>\n\n'
@@ -261,9 +261,9 @@ jobs:
           sudo apparmor_parser -r "${profile}"
           sudo grep -F "${browser_executable} (unconfined)" \
             /sys/kernel/security/apparmor/profiles
-          printf 'AGENTOS_QUALIFICATION_CHROME=%s\n' "${browser_executable}" \
+          printf 'STARLINGS_QUALIFICATION_CHROME=%s\n' "${browser_executable}" \
             >> "${GITHUB_ENV}"
-          printf 'AGENTOS_QUALIFICATION_APPARMOR_PROFILE=%s\n' "${profile}" \
+          printf 'STARLINGS_QUALIFICATION_APPARMOR_PROFILE=%s\n' "${profile}" \
             >> "${GITHUB_ENV}"
       - uses: Swatinem/rust-cache@f0d9c3887740aee45f6153b24b3a6b815192ec16 # v2
         with:
@@ -303,8 +303,8 @@ jobs:
             capability_registry::provider_matrix_names_every_resource_provider_status_and_platform_contract \
             provider-matrix
           browser_test=playwright::tests::live_browser_denies_downloads_isolates_sessions_and_removes_profiles
-          browser_executable="${AGENTOS_QUALIFICATION_CHROME}"
-          browser_profile="${AGENTOS_QUALIFICATION_APPARMOR_PROFILE}"
+          browser_executable="${STARLINGS_QUALIFICATION_CHROME}"
+          browser_profile="${STARLINGS_QUALIFICATION_APPARMOR_PROFILE}"
           test -x "${browser_executable}"
           test -f "${browser_profile}"
           {
@@ -313,8 +313,8 @@ jobs:
               "$(sha256sum "${browser_profile}" | cut -d ' ' -f 1)"
             printf 'browser_sandbox=userns_apparmor_profile\n'
             "${browser_executable}" --version
-            env AGENTOS_TEST_CHROME="${browser_executable}" \
-              cargo test -p resources --features browser --locked "${browser_test}" \
+            env STARLINGS_TEST_CHROME="${browser_executable}" \
+              cargo test -p starlings-resources --features browser --locked "${browser_test}" \
               -- --ignored --exact --nocapture
           } 2>&1 | tee target/qualification/provider-core-logs/browser-profile.log
       - name: Derive exact-source core provider evidence from test events
@@ -408,7 +408,7 @@ jobs:
             --slurpfile core "$core" \
             '{
               schema_version: 1,
-              suite: "agentos-v1-provider-security-suite",
+              suite: "starlings-v1-provider-security-suite",
               generated_at: $generated_at,
               qualification_class: "combined_live_linux_provider_security",
               production_claim_allowed: false,
@@ -491,8 +491,8 @@ jobs:
           # safety and concurrency while allowing that deterministic host call.
           MIRIFLAGS: -Zmiri-disable-isolation
         run: |
-          cargo miri test -p kernel cgroups::tests
-          cargo miri test -p kernel permissions::tests
+          cargo miri test -p starlings-kernel cgroups::tests
+          cargo miri test -p starlings-kernel permissions::tests
 
   address-sanitizer:
     name: Address sanitizer
@@ -507,10 +507,10 @@ jobs:
         env:
           RUSTFLAGS: -Zsanitizer=address
         run: |
-          cargo test -p kernel --target x86_64-unknown-linux-gnu cgroups::tests -- --test-threads=1
-          cargo test -p kernel --target x86_64-unknown-linux-gnu permissions::tests -- --test-threads=1
-          cargo test -p kernel --target x86_64-unknown-linux-gnu auth::tests -- --test-threads=1
-          cargo test -p kernel --target x86_64-unknown-linux-gnu syscall_gate::tests -- --test-threads=1
+          cargo test -p starlings-kernel --target x86_64-unknown-linux-gnu cgroups::tests -- --test-threads=1
+          cargo test -p starlings-kernel --target x86_64-unknown-linux-gnu permissions::tests -- --test-threads=1
+          cargo test -p starlings-kernel --target x86_64-unknown-linux-gnu auth::tests -- --test-threads=1
+          cargo test -p starlings-kernel --target x86_64-unknown-linux-gnu syscall_gate::tests -- --test-threads=1
 
   fuzz:
     name: Wire-protocol fuzz smoke

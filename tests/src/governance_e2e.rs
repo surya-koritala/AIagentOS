@@ -1,6 +1,6 @@
 //! Governed multi-agent execution — the product-thesis proof, offline.
 //!
-//! This is the end-to-end demonstration that AI Agent OS *contains and audits*
+//! This is the end-to-end demonstration that Starlings *contains and audits*
 //! policy-violating agents while compliant agents keep working. It boots a real
 //! `AgentKernelImpl`, creates several agents through the live `create_agent_full`
 //! path, and drives the *same* `SyscallGate::check_tool_call` chokepoint that

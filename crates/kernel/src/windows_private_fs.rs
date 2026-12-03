@@ -524,7 +524,7 @@ pub(crate) fn write_config(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if path.try_exists()? {
         protect_path(path, false)?;
     }
-    let stage: PathBuf = parent.join(format!(".agentos-config-{}.stage", uuid::Uuid::new_v4()));
+    let stage: PathBuf = parent.join(format!(".starlings-config-{}.stage", uuid::Uuid::new_v4()));
     let result = (|| {
         let mut output = create_new_file(&stage)?;
         output.write_all(bytes)?;
@@ -881,7 +881,7 @@ mod tests {
     #[test]
     fn windows_private_foreign_owner_is_rejected_before_acl_repair() {
         use windows_sys::Win32::Storage::FileSystem::WRITE_OWNER;
-        const CHILD: &str = "AIAGENTOS_WINDOWS_FOREIGN_OWNER_TEST";
+        const CHILD: &str = "STARLINGS_WINDOWS_FOREIGN_OWNER_TEST";
         if std::env::var_os(CHILD).is_none() {
             let status = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "windows_private_fs::tests::windows_private_foreign_owner_is_rejected_before_acl_repair", "--nocapture"])
@@ -1062,7 +1062,7 @@ mod tests {
 
     #[test]
     fn windows_private_publication_survives_process_exit() {
-        const ROOT: &str = "AIAGENTOS_WINDOWS_PUBLICATION_CRASH_TEST";
+        const ROOT: &str = "STARLINGS_WINDOWS_PUBLICATION_CRASH_TEST";
         if let Some(root) = std::env::var_os(ROOT) {
             let root = PathBuf::from(root);
             let stage = root.join("stage");

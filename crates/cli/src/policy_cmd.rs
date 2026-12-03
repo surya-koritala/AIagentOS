@@ -1,18 +1,18 @@
-//! `agent policy …` — the operator-facing policy authoring surface.
+//! `starlings policy …` — the operator-facing policy authoring surface.
 //!
 //! These subcommands let an operator validate and dry-run a declarative policy
 //! document (see `docs/POLICY.md`) *without* booting a kernel or touching the
 //! database — the SELinux `checkpolicy` / `sesearch` analogue:
 //!
 //! ```text
-//! agent policy validate <file>
-//! agent policy explain  <file> --subject <S> --action <A> --object <O>
+//! starlings policy validate <file>
+//! starlings policy explain  <file> --subject <S> --action <A> --object <O>
 //! ```
 //!
 //! Returns the process exit code (0 = success, 2 = usage error, 1 = failure).
 
-use agent_cli::policy;
 use kernel::policy::PolicyDocument;
+use starlings_cli::policy;
 
 /// Dispatch a `policy` subcommand. `args` is the full process argv; this is
 /// only called when `args[1] == "policy"`. Returns the exit code to use.
@@ -35,8 +35,8 @@ pub fn run(args: &[String]) -> i32 {
 fn usage() {
     eprintln!(
         "Usage:\n  \
-         agent policy validate <file>\n  \
-         agent policy explain  <file> --subject <S> --action <A> --object <O>\n\n\
+         starlings policy validate <file>\n  \
+         starlings policy explain  <file> --subject <S> --action <A> --object <O>\n\n\
          Validate or dry-run a declarative policy document (see docs/POLICY.md)."
     );
 }

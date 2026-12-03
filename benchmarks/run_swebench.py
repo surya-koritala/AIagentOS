@@ -1,5 +1,5 @@
 """
-SWE-bench evaluation harness for AI Agent OS.
+SWE-bench evaluation harness for Starlings.
 Runs the full SWE-bench Verified dataset against our agent.
 """
 import json
@@ -27,9 +27,9 @@ Only modify files that need to be changed. Be precise."""
 
     env = os.environ.copy()
     result = subprocess.run(
-        ["cargo", "run", "-q", "--package", "agent-cli", "--", "-c", prompt],
+        ["cargo", "run", "-q", "--package", "starlings-cli", "--", "-c", prompt],
         capture_output=True, text=True, timeout=300,
-        cwd="/home/surya/AI Agent OS", env=env
+        cwd="/home/surya/Starlings", env=env
     )
     return result.stdout
 
@@ -43,7 +43,7 @@ def generate_patch(repo_path, original_commit):
 
 def main():
     print("=" * 60)
-    print("  SWE-bench Full Evaluation — AI Agent OS")
+    print("  SWE-bench Full Evaluation — Starlings")
     print("=" * 60)
 
     # Load dataset
@@ -72,7 +72,7 @@ def main():
             output = run_agent(issue, f"/tmp/swe_repos/{repo}")
             results.append({
                 "instance_id": instance_id,
-                "model_name_or_path": "ai-agent-os-gpt5.4",
+                "model_name_or_path": "starlings-gpt5.4",
                 "model_patch": output[:5000] if output else "",
                 "status": "completed"
             })

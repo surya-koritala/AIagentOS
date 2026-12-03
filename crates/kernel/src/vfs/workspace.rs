@@ -12,7 +12,7 @@ use std::{
 use uuid::Uuid;
 
 pub const MAX_WORKSPACE_TRANSFER_BYTES: usize = 1024 * 1024;
-pub(crate) const CONTEXT_PARAMETER: &str = "_agentos_workspace_context";
+pub(crate) const CONTEXT_PARAMETER: &str = "_starlings_workspace_context";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

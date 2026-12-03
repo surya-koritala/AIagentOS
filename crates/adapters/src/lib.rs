@@ -1,4 +1,4 @@
-//! LLM Provider Adapters for the AI Agent OS.
+//! LLM Provider Adapters for the Starlings.
 
 /// Convert an untrusted provider usage counter without allowing narrowing to
 /// wrap a large JSON integer into an apparently small charge.

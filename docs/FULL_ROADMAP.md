@@ -167,7 +167,7 @@ Linux isn't just a kernel. It's a kernel + userspace + ecosystem. Here's EVERYTH
 
 ### Q5: Core Utilities (Months 13-15)
 
-#### Month 13: agentctl (systemctl equivalent)
+#### Month 13: starlingsctl (systemctl equivalent)
 - start, stop, restart, status, enable, disable
 - list-units, list-dependencies
 - show (detailed info)

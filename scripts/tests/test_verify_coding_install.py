@@ -45,7 +45,7 @@ class CodingInstallTests(unittest.TestCase):
         if command[1] == "--version":
             text = f"{name} 0.4.0-rc.1\n"
         elif command[1] == "--help":
-            text = "agent-code fixture --image IMAGE --data-dir DIR"
+            text = "starlings-code fixture --image IMAGE --data-dir DIR"
         elif command[1] == "fixture":
             value = copy.deepcopy(self.completed)
             value["status"] = "paused"

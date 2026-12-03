@@ -3,7 +3,7 @@
 //! loop, and the [`KernelClient`] calls; this module owns *what the UI shows and
 //! how keys mutate it*.
 
-use agent_sdk::{
+use starlings_sdk::{
     AgentSummary, ClusterCertificateRolloutAudit, ClusterMembershipAudit, GateStats,
     GenerationCheckpointSummary, InstalledPackage, KernelClient, LifecycleResult,
     MessageStreamEvent, NodeControlAudit, NodeLoad, OperatorAgentSnapshot, OperatorPackageSnapshot,

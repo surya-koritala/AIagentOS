@@ -17,7 +17,7 @@ fn arb_workspace() -> impl Strategy<Value = &'static str> {
 
 fn isolated_workspace(label: &str) -> PathBuf {
     std::env::temp_dir()
-        .join(format!("agentos-sandbox-prop-{}", uuid::Uuid::new_v4()))
+        .join(format!("starlings-sandbox-prop-{}", uuid::Uuid::new_v4()))
         .join(label)
 }
 

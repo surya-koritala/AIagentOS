@@ -8,14 +8,14 @@
 ## Installation
 
 ```bash
-git clone https://github.com/surya-koritala/AIagentOS.git
-cd AIagentOS
+git clone https://github.com/surya-koritala/starlings.git
+cd Starlings
 cargo build --release
 ```
 
 ## Configuration
 
-Create `~/.config/ai-agent-os/config.toml`:
+Create `~/.config/starlings/config.toml`:
 ```toml
 llm_provider = "azure-openai"
 default_model = "gpt-4o"
@@ -36,13 +36,13 @@ export AZURE_OPENAI_API_VERSION="2024-08-01-preview"
 
 ```bash
 # Interactive mode
-cargo run --package agent-cli
+cargo run --package starlings-cli
 
 # One-shot
-cargo run --package agent-cli -- -c "What files are in /tmp?"
+cargo run --package starlings-cli -- -c "What files are in /tmp?"
 
 # Pipe mode
-cat src/main.rs | cargo run --package agent-cli -- "Explain this code"
+cat src/main.rs | cargo run --package starlings-cli -- "Explain this code"
 ```
 
 ## Running the OS service
@@ -50,11 +50,11 @@ cat src/main.rs | cargo run --package agent-cli -- "Explain this code"
 The supported public entry point is the versioned syscall service:
 
 ```bash
-cargo run --package agent-cli --bin agent-server
+cargo run --package starlings-cli --bin starlings-server
 ```
 
-Rust applications should use `agent_sdk::Agent` or
-`agent_sdk::KernelClient`; see the book's
+Rust applications should use `starlings_sdk::Agent` or
+`starlings_sdk::KernelClient`; see the book's
 [Getting Started](../src/getting-started.md) guide for a current example.
 
 ## Next Steps

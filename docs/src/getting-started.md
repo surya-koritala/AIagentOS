@@ -11,8 +11,8 @@
 ## Clone and build
 
 ```bash
-git clone https://github.com/surya-koritala/AIagentOS.git
-cd AIagentOS
+git clone https://github.com/surya-koritala/starlings.git
+cd Starlings
 cargo build --release
 ```
 
@@ -32,8 +32,8 @@ desktop, dependency policy, critical coverage floors, and the container.
 Useful filters:
 
 ```bash
-cargo test --package kernel                 # one crate
-cargo test --package kernel execution       # filter by name substring
+cargo test --package starlings-kernel                 # one crate
+cargo test --package starlings-kernel execution       # filter by name substring
 cargo test --package integration-tests      # property + e2e tests
 ```
 
@@ -56,25 +56,25 @@ vars. See `.env.example` in the repo for the full set.
 
 ## Run the CLI
 
-The binary is `agent`, shipped by the `agent-cli` package:
+The binary is `starlings`, shipped by the `starlings-cli` package:
 
 ```bash
 # Interactive REPL
-cargo run --package agent-cli
+cargo run --package starlings-cli
 
 # One-shot
-cargo run --package agent-cli -- -c "do something"
+cargo run --package starlings-cli -- -c "do something"
 
 # Resume a conversation
-cargo run --package agent-cli -- --conversation <ID>
+cargo run --package starlings-cli -- --conversation <ID>
 
 # Pipe mode
-echo "input" | cargo run --package agent-cli -- "prompt"
+echo "input" | cargo run --package starlings-cli -- "prompt"
 ```
 
 ## Run the kernel as a syscall server
 
-`agent-server` boots the kernel from config, registers the configured provider,
+`starlings-server` boots the kernel from config, registers the configured provider,
 and serves the JSON syscall API (agent lifecycle, the `SendMessage` LLM turn,
 memory store/query, tool calls, and enforcement introspection). With a provider
 registered, `SendMessage` reaches a real backend; with none, the non-LLM
@@ -82,51 +82,51 @@ syscalls still work (keyless boot).
 
 ```bash
 # TCP, default 127.0.0.1:7777
-cargo run --package agent-cli --bin agent-server
+cargo run --package starlings-cli --bin starlings-server
 
 # Remote TCP requires both authentication and TLS
-AGENT_SERVER_TOKEN="replace-with-a-secret" \
-AGENT_SERVER_TLS_CERT=/etc/agentos/server.crt \
-AGENT_SERVER_TLS_KEY=/etc/agentos/server.key \
-cargo run --package agent-cli --bin agent-server -- 0.0.0.0:7777
+STARLINGS_SERVER_TOKEN="replace-with-a-secret" \
+STARLINGS_SERVER_TLS_CERT=/etc/starlings/server.crt \
+STARLINGS_SERVER_TLS_KEY=/etc/starlings/server.key \
+cargo run --package starlings-cli --bin starlings-server -- 0.0.0.0:7777
 
 # Optional live rotation: atomically replace the PEM files, then atomically
 # replace this pre-created trigger file with new content. Add
-# AGENT_SERVER_TLS_CLIENT_CA and AGENT_SERVER_TLS_CLIENT_CRL for fail-closed
+# STARLINGS_SERVER_TLS_CLIENT_CA and STARLINGS_SERVER_TLS_CLIENT_CRL for fail-closed
 # mTLS client authentication and individual certificate revocation.
-AGENT_SERVER_TLS_RELOAD_TRIGGER=/run/agentos/tls.reload \
-AGENT_SERVER_TLS_RELOAD_INTERVAL_SECONDS=5 \
-AGENT_SERVER_TOKEN="replace-with-a-secret" \
-AGENT_SERVER_TLS_CERT=/etc/agentos/server.crt \
-AGENT_SERVER_TLS_KEY=/etc/agentos/server.key \
-cargo run --package agent-cli --bin agent-server -- 0.0.0.0:7777
+STARLINGS_SERVER_TLS_RELOAD_TRIGGER=/run/starlings/tls.reload \
+STARLINGS_SERVER_TLS_RELOAD_INTERVAL_SECONDS=5 \
+STARLINGS_SERVER_TOKEN="replace-with-a-secret" \
+STARLINGS_SERVER_TLS_CERT=/etc/starlings/server.crt \
+STARLINGS_SERVER_TLS_KEY=/etc/starlings/server.key \
+cargo run --package starlings-cli --bin starlings-server -- 0.0.0.0:7777
 
 # Unix-domain socket instead of TCP
-AGENT_SERVER_UNIX=/tmp/agent.sock cargo run --package agent-cli --bin agent-server
+STARLINGS_SERVER_UNIX=/tmp/agent.sock cargo run --package starlings-cli --bin starlings-server
 
 # Require a shared-secret token before any syscall
-AGENT_SERVER_TOKEN=secret cargo run --package agent-cli --bin agent-server
+STARLINGS_SERVER_TOKEN=secret cargo run --package starlings-cli --bin starlings-server
 ```
 
 Drive a protected service through the SDK-backed operator CLI or TUI. Prefer
 the environment variable so a token is not retained in shell history:
 
 ```bash
-AGENT_SERVER_TOKEN=secret cargo run --package agent-cli --bin agentctl -- list
-AGENT_SERVER_TOKEN=secret cargo run --package agent-tui -- --addr 127.0.0.1:7777
+STARLINGS_SERVER_TOKEN=secret cargo run --package starlings-cli --bin starlingsctl -- list
+STARLINGS_SERVER_TOKEN=secret cargo run --package starlings-tui -- --addr 127.0.0.1:7777
 ```
 
-For a remote TLS listener, `agentctl` and `agent-tui` use the same non-secret
+For a remote TLS listener, `starlingsctl` and `starlings-tui` use the same non-secret
 connection profile. The CA bundle and DNS name are both required; disabling
 certificate or hostname verification is not supported:
 
 ```bash
-AGENTOS_ADDR=agentos.example.com:7777 \
-AGENTOS_TLS_CA=/etc/agentos/client-ca.pem \
-AGENTOS_TLS_SERVER_NAME=agentos.example.com \
-AGENTOS_CONNECT_TIMEOUT_MS=10000 \
-AGENT_SERVER_TOKEN=secret \
-cargo run --package agent-cli --bin agentctl -- list
+STARLINGS_ADDR=starlings.example.com:7777 \
+STARLINGS_TLS_CA=/etc/starlings/client-ca.pem \
+STARLINGS_TLS_SERVER_NAME=starlings.example.com \
+STARLINGS_CONNECT_TIMEOUT_MS=10000 \
+STARLINGS_SERVER_TOKEN=secret \
+cargo run --package starlings-cli --bin starlingsctl -- list
 ```
 
 The profile negotiates the wire version before use and reports incompatible
@@ -142,29 +142,29 @@ The server has three explicit caller modes:
 - The default loopback listener and a Unix-domain socket are trusted local
   system/operator interfaces. Without a configured token they have full system
   authority, so do not expose or proxy them to untrusted clients.
-- `AGENT_SERVER_TOKEN` is a trusted system/operator shared secret and also has
+- `STARLINGS_SERVER_TOKEN` is a trusted system/operator shared secret and also has
   full system authority. On a non-loopback bind, TLS is mandatory so that secret
   and all requests are encrypted in transit.
 - An issued tenant API key or session resolves to its complete user, tenant,
   role, and credential identity. Every request is re-authorized; tenant callers
   cannot use system operations or address another tenant's agents.
 
-`agent-server` refuses open or plaintext non-loopback listeners and non-loopback
-metrics listeners. `AGENT_SERVER_ALLOW_INSECURE_REMOTE=1` exists only for an
+`starlings-server` refuses open or plaintext non-loopback listeners and non-loopback
+metrics listeners. `STARLINGS_SERVER_ALLOW_INSECURE_REMOTE=1` exists only for an
 explicit development environment or a separately secured network boundary; it
 turns off that startup guard and is not a production configuration.
 
 ## Drive the kernel from the Rust SDK
 
-`agent-sdk` is the ergonomic, Rust-only face of the syscall server. It reuses the
+`starlings-sdk` is the ergonomic, Rust-only face of the syscall server. It reuses the
 kernel's wire types and adds `KernelClient` (a typed client) and an `Agent`
-builder. Connect to a running `agent-server` and drive it through typed async
+builder. Connect to a running `starlings-server` and drive it through typed async
 methods:
 
 ```rust
-use agent_sdk::Agent;
+use starlings_sdk::Agent;
 
-# async fn run() -> Result<(), agent_sdk::SdkError> {
+# async fn run() -> Result<(), starlings_sdk::SdkError> {
 let mut agent = Agent::builder()
     .name("alpha")
     .task("summarize the docs")

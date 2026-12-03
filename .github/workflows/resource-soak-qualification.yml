@@ -22,7 +22,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
-  AGENTOS_QUALIFICATION_ENVIRONMENT: ${{ inputs.environment_id }}
+  STARLINGS_QUALIFICATION_ENVIRONMENT: ${{ inputs.environment_id }}
 
 jobs:
   qualification-plan:
@@ -30,13 +30,13 @@ jobs:
     uses: ./.github/workflows/protected-qualification-plan.yml
     with:
       profile: resource-soak
-      enabled: ${{ vars.AGENTOS_CAPACITY_QUALIFICATION_ENABLED }}
+      enabled: ${{ vars.STARLINGS_CAPACITY_QUALIFICATION_ENABLED }}
 
   target-resource-soak:
     name: Exact-commit 24-hour resource and leak soak
     needs: qualification-plan
     if: needs.qualification-plan.outputs.ready == 'true'
-    runs-on: [self-hosted, linux, x64, agentos-capacity]
+    runs-on: [self-hosted, linux, x64, starlings-capacity]
     timeout-minutes: 1500
     environment: capacity-qualification
     steps:
@@ -70,7 +70,7 @@ jobs:
           test "$(jq -r .source.dirty target/qualification/resource-soak.json)" = "false"
           test "$(jq -r .source.commit target/qualification/resource-soak.json)" = "$GITHUB_SHA"
           test "$(jq -r .environment.os target/qualification/resource-soak.json)" = "linux"
-          test "$(jq -r .environment.environment_id target/qualification/resource-soak.json)" = "$AGENTOS_QUALIFICATION_ENVIRONMENT"
+          test "$(jq -r .environment.environment_id target/qualification/resource-soak.json)" = "$STARLINGS_QUALIFICATION_ENVIRONMENT"
           jq -e '.configuration.duration_seconds >= 86400' target/qualification/resource-soak.json
           jq -e '.result.elapsed_seconds >= 86400' target/qualification/resource-soak.json
       - name: Publish summary
@@ -79,7 +79,7 @@ jobs:
           {
             printf '### Target resource and leak soak\n\n'
             printf -- '- Commit: `%s`\n' "$GITHUB_SHA"
-            printf -- '- Environment: `%s`\n' "$AGENTOS_QUALIFICATION_ENVIRONMENT"
+            printf -- '- Environment: `%s`\n' "$STARLINGS_QUALIFICATION_ENVIRONMENT"
             if test -f target/qualification/resource-soak.json; then
               printf -- '- Passed: `%s`\n' \
                 "$(jq -r .result.passed target/qualification/resource-soak.json)"

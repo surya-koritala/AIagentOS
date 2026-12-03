@@ -105,8 +105,8 @@ The reviewer identifier must differ from both operator and harness identifiers.
 
 Configure a protected GitHub environment named
 `destructive-storage-qualification`, a dedicated self-hosted runner labeled
-`agentos-destructive-storage`, and the environment variable
-`AGENTOS_STORAGE_PROFILE_EVIDENCE_DIR`. The directory must be outside the
+`starlings-destructive-storage`, and the environment variable
+`STARLINGS_STORAGE_PROFILE_EVIDENCE_DIR`. The directory must be outside the
 checkout and readable only by the qualification principal.
 
 Dispatch `.github/workflows/storage-profile-qualification.yml` with:

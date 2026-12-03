@@ -1,4 +1,4 @@
-//! Tauri command handlers for the AI Agent OS desktop app.
+//! Tauri command handlers for the Starlings desktop app.
 
 use crate::{
     credentials::{
@@ -192,7 +192,7 @@ pub async fn stream_message(
     request_id: String,
     agent_id: String,
     message: String,
-    on_event: Channel<agent_sdk::MessageStreamEvent>,
+    on_event: Channel<starlings_sdk::MessageStreamEvent>,
 ) -> Result<serde_json::Value, String> {
     let output = state
         .client

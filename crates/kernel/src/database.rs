@@ -134,7 +134,7 @@ mod tests {
     #[test]
     fn query_sqlite_select() {
         let path =
-            std::env::temp_dir().join(format!("test_db_agent_os_{}.db", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("test_db_starlings_{}.db", uuid::Uuid::new_v4()));
         let path_text = path.to_string_lossy().into_owned();
         let conn = rusqlite::Connection::open(&path).unwrap();
         conn.execute(

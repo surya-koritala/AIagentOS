@@ -906,7 +906,7 @@ fn record_deleted_rows(
 
 #[cfg(test)]
 fn crash_erasure_after_step_for_test(step: &str) {
-    if std::env::var("AIAGENTOS_TEST_EXIT_ERASURE_AFTER_STEP").as_deref() == Ok(step) {
+    if std::env::var("STARLINGS_TEST_EXIT_ERASURE_AFTER_STEP").as_deref() == Ok(step) {
         std::process::exit(87);
     }
 }
@@ -917,7 +917,7 @@ fn crash_erasure_after_step_for_test(_step: &str) {}
 
 #[cfg(test)]
 fn crash_multi_table_mutation_after_step_for_test(step: &str) {
-    if std::env::var("AIAGENTOS_TEST_EXIT_MULTI_TABLE_AFTER_STEP").as_deref() == Ok(step) {
+    if std::env::var("STARLINGS_TEST_EXIT_MULTI_TABLE_AFTER_STEP").as_deref() == Ok(step) {
         std::process::exit(86);
     }
 }
@@ -935,7 +935,7 @@ thread_local! {
 
 #[cfg(test)]
 fn crash_quota_mutation_after_step_for_test(statement: &str) {
-    let target = std::env::var("AIAGENTOS_TEST_EXIT_QUOTA_AFTER_STEP")
+    let target = std::env::var("STARLINGS_TEST_EXIT_QUOTA_AFTER_STEP")
         .ok()
         .and_then(|value| value.parse::<usize>().ok());
     QUOTA_MUTATION_STEP_FOR_TEST.with(|counter| {
@@ -7898,7 +7898,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
 
         let root = std::env::temp_dir().join(format!(
-            "aiagentos-checkpoint-permissions-{}",
+            "starlings-checkpoint-permissions-{}",
             uuid::Uuid::new_v4()
         ));
         std::fs::create_dir_all(&root).unwrap();
@@ -9374,9 +9374,9 @@ mod tests {
             let child = std::process::Command::new(std::env::current_exe().unwrap())
                 .arg("--ignored")
                 .arg("user_erasure_crash_child_only")
-                .env("AIAGENTOS_TEST_ERASURE_DB", &database.path)
-                .env("AIAGENTOS_TEST_ERASURE_USER", &user)
-                .env("AIAGENTOS_TEST_EXIT_ERASURE_AFTER_STEP", step)
+                .env("STARLINGS_TEST_ERASURE_DB", &database.path)
+                .env("STARLINGS_TEST_ERASURE_USER", &user)
+                .env("STARLINGS_TEST_EXIT_ERASURE_AFTER_STEP", step)
                 .status()
                 .unwrap();
             assert_eq!(
@@ -9438,10 +9438,10 @@ mod tests {
     #[test]
     #[ignore = "child-process helper for user-erasure crash regression"]
     fn user_erasure_crash_child_only() {
-        let Some(database) = std::env::var_os("AIAGENTOS_TEST_ERASURE_DB") else {
+        let Some(database) = std::env::var_os("STARLINGS_TEST_ERASURE_DB") else {
             return;
         };
-        let user = std::env::var("AIAGENTOS_TEST_ERASURE_USER")
+        let user = std::env::var("STARLINGS_TEST_ERASURE_USER")
             .expect("user erasure crash helper requires a user id");
         let manager = SqliteContextManager::new(std::path::Path::new(&database)).unwrap();
         let _ = manager.erase_user_data(&user).unwrap();
@@ -9492,9 +9492,9 @@ mod tests {
             let child = std::process::Command::new(std::env::current_exe().unwrap())
                 .arg("--ignored")
                 .arg("tenant_erasure_crash_child_only")
-                .env("AIAGENTOS_TEST_ERASURE_DB", &database.path)
-                .env("AIAGENTOS_TEST_ERASURE_TENANT", tenant)
-                .env("AIAGENTOS_TEST_EXIT_ERASURE_AFTER_STEP", step)
+                .env("STARLINGS_TEST_ERASURE_DB", &database.path)
+                .env("STARLINGS_TEST_ERASURE_TENANT", tenant)
+                .env("STARLINGS_TEST_EXIT_ERASURE_AFTER_STEP", step)
                 .status()
                 .unwrap();
             assert_eq!(
@@ -9602,10 +9602,10 @@ mod tests {
     #[test]
     #[ignore = "child-process helper for tenant-erasure crash regression"]
     fn tenant_erasure_crash_child_only() {
-        let Some(database) = std::env::var_os("AIAGENTOS_TEST_ERASURE_DB") else {
+        let Some(database) = std::env::var_os("STARLINGS_TEST_ERASURE_DB") else {
             return;
         };
-        let tenant = std::env::var("AIAGENTOS_TEST_ERASURE_TENANT")
+        let tenant = std::env::var("STARLINGS_TEST_ERASURE_TENANT")
             .expect("tenant erasure crash helper requires a tenant id");
         let manager = SqliteContextManager::new(std::path::Path::new(&database)).unwrap();
         let _ = manager.erase_tenant_data(&tenant).unwrap();
@@ -9644,9 +9644,9 @@ mod tests {
             let child = std::process::Command::new(std::env::current_exe().unwrap())
                 .arg("--ignored")
                 .arg("agent_erasure_crash_child_only")
-                .env("AIAGENTOS_TEST_ERASURE_DB", &database.path)
-                .env("AIAGENTOS_TEST_ERASURE_AGENT", agent.to_string())
-                .env("AIAGENTOS_TEST_EXIT_ERASURE_AFTER_STEP", step)
+                .env("STARLINGS_TEST_ERASURE_DB", &database.path)
+                .env("STARLINGS_TEST_ERASURE_AGENT", agent.to_string())
+                .env("STARLINGS_TEST_EXIT_ERASURE_AFTER_STEP", step)
                 .status()
                 .unwrap();
             assert_eq!(
@@ -9704,10 +9704,10 @@ mod tests {
     #[test]
     #[ignore = "child-process helper for agent-erasure crash regression"]
     fn agent_erasure_crash_child_only() {
-        let Some(database) = std::env::var_os("AIAGENTOS_TEST_ERASURE_DB") else {
+        let Some(database) = std::env::var_os("STARLINGS_TEST_ERASURE_DB") else {
             return;
         };
-        let agent = std::env::var("AIAGENTOS_TEST_ERASURE_AGENT")
+        let agent = std::env::var("STARLINGS_TEST_ERASURE_AGENT")
             .ok()
             .and_then(|value| uuid::Uuid::parse_str(&value).ok())
             .expect("agent erasure crash helper requires a valid agent id");
@@ -9958,7 +9958,7 @@ mod tests {
         fn new(label: &str) -> Self {
             Self {
                 path: std::env::temp_dir().join(format!(
-                    "aiagentos-quota-{label}-{}.db",
+                    "starlings-quota-{label}-{}.db",
                     uuid::Uuid::new_v4()
                 )),
             }
@@ -10365,9 +10365,9 @@ mod tests {
                 let child = std::process::Command::new(std::env::current_exe().unwrap())
                     .arg("--ignored")
                     .arg("context_multi_table_mutation_crash_child_only")
-                    .env("AIAGENTOS_TEST_MULTI_TABLE_DB", &database.path)
-                    .env("AIAGENTOS_TEST_MULTI_TABLE_OPERATION", operation)
-                    .env("AIAGENTOS_TEST_EXIT_MULTI_TABLE_AFTER_STEP", step)
+                    .env("STARLINGS_TEST_MULTI_TABLE_DB", &database.path)
+                    .env("STARLINGS_TEST_MULTI_TABLE_OPERATION", operation)
+                    .env("STARLINGS_TEST_EXIT_MULTI_TABLE_AFTER_STEP", step)
                     .status()
                     .unwrap();
                 assert_eq!(
@@ -10395,10 +10395,10 @@ mod tests {
     #[test]
     #[ignore = "child-process helper for context multi-table crash regression"]
     fn context_multi_table_mutation_crash_child_only() {
-        let Some(database) = std::env::var_os("AIAGENTOS_TEST_MULTI_TABLE_DB") else {
+        let Some(database) = std::env::var_os("STARLINGS_TEST_MULTI_TABLE_DB") else {
             return;
         };
-        let operation = std::env::var("AIAGENTOS_TEST_MULTI_TABLE_OPERATION")
+        let operation = std::env::var("STARLINGS_TEST_MULTI_TABLE_OPERATION")
             .expect("multi-table crash helper requires an operation");
         run_context_multi_table_operation(std::path::Path::new(&database), &operation);
         panic!("multi-table crash helper did not terminate at the requested statement");
@@ -10681,9 +10681,9 @@ mod tests {
                 let child = std::process::Command::new(std::env::current_exe().unwrap())
                     .arg("--ignored")
                     .arg("quota_multi_table_mutation_crash_child_only")
-                    .env("AIAGENTOS_TEST_QUOTA_CRASH_DB", &database.path)
-                    .env("AIAGENTOS_TEST_QUOTA_CRASH_OPERATION", operation)
-                    .env("AIAGENTOS_TEST_EXIT_QUOTA_AFTER_STEP", step.to_string())
+                    .env("STARLINGS_TEST_QUOTA_CRASH_DB", &database.path)
+                    .env("STARLINGS_TEST_QUOTA_CRASH_OPERATION", operation)
+                    .env("STARLINGS_TEST_EXIT_QUOTA_AFTER_STEP", step.to_string())
                     .status()
                     .unwrap();
                 assert_eq!(
@@ -10717,10 +10717,10 @@ mod tests {
     #[test]
     #[ignore = "child-process helper for quota multi-table crash regression"]
     fn quota_multi_table_mutation_crash_child_only() {
-        let Some(database) = std::env::var_os("AIAGENTOS_TEST_QUOTA_CRASH_DB") else {
+        let Some(database) = std::env::var_os("STARLINGS_TEST_QUOTA_CRASH_DB") else {
             return;
         };
-        let operation = std::env::var("AIAGENTOS_TEST_QUOTA_CRASH_OPERATION")
+        let operation = std::env::var("STARLINGS_TEST_QUOTA_CRASH_OPERATION")
             .expect("quota crash helper requires an operation");
         run_quota_multi_table_operation(std::path::Path::new(&database), &operation);
         panic!("quota crash helper did not terminate at the requested mutation");
@@ -11790,7 +11790,7 @@ mod tests {
         let error = SqliteContextManager::new(&database.path)
             .err()
             .expect("an unrelated application database must be rejected");
-        assert!(error.to_string().contains("is not an AI Agent OS store"));
+        assert!(error.to_string().contains("is not an Starlings store"));
         let connection = Connection::open(&database.path).unwrap();
         let contexts_exist = connection
             .query_row(
@@ -11819,7 +11819,7 @@ mod tests {
             .expect("an unrelated unowned database must not be adopted");
         assert!(error
             .to_string()
-            .contains("has no recognized AI Agent OS legacy tables"));
+            .contains("has no recognized Starlings legacy tables"));
         let connection = Connection::open(&database.path).unwrap();
         let contexts_exist = connection
             .query_row(

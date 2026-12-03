@@ -15,7 +15,7 @@ The durable OpenRaft storage-v2 implementation in
 `crates/kernel/src/cluster_consensus.rs` and the bounded mTLS peer/election
 runtime in `crates/kernel/src/cluster_runtime.rs` form the optional quorum
 authority. Under strict, default-off `[cluster_raft]` configuration,
-`agent-server` routes public membership and ownership mutations through the
+`starlings-server` routes public membership and ownership mutations through the
 replicated deterministic state machine and serves linearizable reads, including
 transparent follower forwarding. The disabled default retains the designated
 single SQLite authority. Application-listener leaves have a bounded replicated
@@ -62,7 +62,7 @@ crates/
   kernel/      # The OS kernel — ~60 modules, each maps to a Linux subsystem
   adapters/    # 9 LLM provider adapters + centralized streaming
   resources/   # Resource providers (filesystem, network, application, browser, …)
-  cli/         # `agent` binary (REPL/one-shot) + `agent-server` binary
+  cli/         # `starlings` binary (REPL/one-shot) + `starlings-server` binary
   sdk/         # Rust client SDK: KernelClient, ClusterClient, agent patterns
   tui/         # Ratatui terminal UI over the SDK
   tauri-app/   # Desktop app (Rust backend + Svelte/Vite frontend)
@@ -131,7 +131,7 @@ which CI verifies against every public kernel module.
 | `cgroups`, `budget`, `rate_limit`, `metrics` | Resource control and accounting | `resource-accounting` |
 | `syscall_gate`, `custom_tools` | Tool enforcement chokepoint | `tool-governance` |
 | `init_system`, `runtime` | systemd-style service boot and supervision | `init-supervisor` |
-| SDK-backed `crates/cli/src/bin/agentctl.rs`, `agentps`, `procfs`, `observability`, `event_loop`, `sysctl` | typed control, audit, events, tunables | `operator-control` |
+| SDK-backed `crates/cli/src/bin/starlingsctl.rs`, `agentps`, `procfs`, `observability`, `event_loop`, `sysctl` | typed control, audit, events, tunables | `operator-control` |
 | `syscall_server`, `mcp`, `mcp_server`; experimental `syscall_interface` | Versioned JSON/TLS ABI and MCP; numbered prototype outside v1 | `syscall-vfs`, `wire-protocol` |
 | `agentpkg`, `package`, `agent_package`, `marketplace`, `agent_hub`, `tool_registry_share` | apt-like packages and registry | `package-trust` |
 | `execution` | resumable think→act→observe loop | `turn-checkpoints` |
@@ -333,8 +333,8 @@ This single protocol is the seam every client speaks to.
 
 | Surface | Crate | Notes |
 |---|---|---|
-| **Service** (primary) | `cli` `agent-server` bin | the kernel over the wire protocol |
-| **CLI** | `cli` `agent` bin | REPL, one-shot (`-c`), resume (`--conversation`), pipe |
+| **Service** (primary) | `cli` `starlings-server` bin | the kernel over the wire protocol |
+| **CLI** | `cli` `starlings` bin | REPL, one-shot (`-c`), resume (`--conversation`), pipe |
 | **Rust SDK** | `sdk` | `KernelClient` (storage/snapshot/memory/node/package, `connect_tls`) |
 | **Cluster** | `sdk::cluster` | `ClusterClient`, N nodes, `Placement::{LeastLoaded, RoundRobin}` |
 | **Agent patterns** | `sdk::patterns` | `ReActLoop`, `PlannerExecutor` |
@@ -342,9 +342,9 @@ This single protocol is the seam every client speaks to.
 | **Desktop** | `tauri-app` | Svelte/Vite frontend + Rust backend |
 | **MCP server** | `kernel::mcp_server` | JSON-RPC `initialize`/`tools.list`/`tools.call`, gate-enforced |
 
-The chosen **primary entry surface is the service** (`agent-server` + SDK/TUI as
+The chosen **primary entry surface is the service** (`starlings-server` + SDK/TUI as
 the lens). `boot()` starts the scheduler observer automatically. The CLI, Tauri
-app, and `agent-server` construct from config and then explicitly call
+app, and `starlings-server` construct from config and then explicitly call
 `start_runtime`; new entry points must follow one of those two complete paths.
 
 ---

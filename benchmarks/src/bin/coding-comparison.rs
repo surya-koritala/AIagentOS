@@ -1,6 +1,5 @@
 //! Operator-only comparison; every process strategy remains rootless-contained.
 
-use agent_sdk::KernelClient;
 use coding_agent::fixture;
 use coding_agent::io::JobIo;
 use coding_agent::provider::{ProposalProvider, ProviderAudit};
@@ -12,6 +11,7 @@ use kernel::connector::{LlmProviderAdapter, LlmRequestOptions, StandardMessage};
 use kernel::sandbox::SandboxManagerImpl;
 use kernel::{AgentConfig, AgentKernelImpl, IsolationLevel, Priority};
 use serde_json::{json, Value};
+use starlings_sdk::KernelClient;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -256,13 +256,13 @@ async fn governed(strategy: &str, campaign: &Campaign) -> Result<Value, Error> {
         let _ = io.control.kill_agent(selected.to_string()).await;
         let _ = io
             .control
-            .erase_agent_data(selected, agent_sdk::CONFIRM_DATA_ERASURE)
+            .erase_agent_data(selected, starlings_sdk::CONFIRM_DATA_ERASURE)
             .await;
     }
     let _ = io.control.kill_agent(parent.to_string()).await;
     let _ = io
         .control
-        .erase_agent_data(parent, agent_sdk::CONFIRM_DATA_ERASURE)
+        .erase_agent_data(parent, starlings_sdk::CONFIRM_DATA_ERASURE)
         .await;
     let _ = io.client.close().await;
     let _ = io.control.close().await;

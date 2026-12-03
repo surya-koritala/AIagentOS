@@ -67,14 +67,14 @@ Mutation retries remain explicit after an indeterminate transport failure.
 Fenced deployments use the existing `FencedAgentMutation` envelope.
 
 ```bash
-agentctl vfs-workspace-mounts AGENT_ID
-agentctl vfs-workspace-open AGENT_ID /workspace/src directory read,write,list,stat
-agentctl vfs-open-at AGENT_ID DIRECTORY_HANDLE main.rs file read,write,stat
-agentctl vfs-read AGENT_ID FILE_HANDLE
-agentctl vfs-stat AGENT_ID FILE_HANDLE
-agentctl vfs-write AGENT_ID FILE_HANDLE ./replacement.rs
-agentctl vfs-dup AGENT_ID FILE_HANDLE read
-agentctl vfs-close AGENT_ID FILE_HANDLE
+starlingsctl vfs-workspace-mounts AGENT_ID
+starlingsctl vfs-workspace-open AGENT_ID /workspace/src directory read,write,list,stat
+starlingsctl vfs-open-at AGENT_ID DIRECTORY_HANDLE main.rs file read,write,stat
+starlingsctl vfs-read AGENT_ID FILE_HANDLE
+starlingsctl vfs-stat AGENT_ID FILE_HANDLE
+starlingsctl vfs-write AGENT_ID FILE_HANDLE ./replacement.rs
+starlingsctl vfs-dup AGENT_ID FILE_HANDLE read
+starlingsctl vfs-close AGENT_ID FILE_HANDLE
 ```
 
 `vfs-write` reads an explicit local operator source file, or `-` for stdin, and
@@ -84,5 +84,5 @@ a partial chunk as a complete file.
 
 Namespace mount administration and revocation are described in
 [Namespace mounts](NAMESPACE_MOUNTS.md). Memory/KV/IPC mounts and full qualification remain in
-[#392](https://github.com/surya-koritala/AIagentOS/issues/392). Native process
+[#392](https://github.com/surya-koritala/starlings/issues/392). Native process
 isolation and platform durability gaps retain their existing support status.

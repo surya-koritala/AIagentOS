@@ -1,21 +1,21 @@
-//! AI Agent OS — CLI (headless terminal agent)
+//! Starlings — CLI (headless terminal agent)
 //!
 //! Usage:
-//!   agent                        # Interactive session
-//!   agent --version              # Print the exact build version and exit
-//!   agent --conversation ID      # Resume conversation
-//!   agent -c "do something"      # One-shot command
-//!   echo "text" | agent "prompt" # Pipe mode
+//!   starlings                        # Interactive session
+//!   starlings --version              # Print the exact build version and exit
+//!   starlings --conversation ID      # Resume conversation
+//!   starlings -c "do something"      # One-shot command
+//!   echo "text" | starlings "prompt" # Pipe mode
 
 use std::io::{self, BufRead, Read, Write};
 use std::sync::Arc;
 
-use agent_cli::providers::register_providers;
 use kernel::config::Config;
 use kernel::connector::AgentConnector;
 use kernel::execution::{AgentExecutor, StreamEvent};
 use kernel::resources::ResourceBroker;
 use kernel::{AgentConfig, AgentKernelImpl, Priority};
+use starlings_cli::providers::register_providers;
 use tokio::sync::mpsc;
 
 mod logging;
@@ -37,16 +37,16 @@ fn project_context() -> String {
     ctx
 }
 
-/// Canonical `agent` usage text, mirroring the module documentation above.
+/// Canonical `starlings` usage text, mirroring the module documentation above.
 const USAGE: &str = "\
-AI Agent OS — headless terminal agent.
+Starlings — headless terminal agent.
 
 USAGE:
-  agent                          Interactive session
-  agent \"prompt\"                 One-shot prompt (also reads piped stdin)
-  agent -c \"do something\"        One-shot command
-  agent --conversation ID        Resume a stored conversation
-  agent policy <ARGS...>         Validate or dry-run a policy document (offline)
+  starlings                          Interactive session
+  starlings \"prompt\"                 One-shot prompt (also reads piped stdin)
+  starlings -c \"do something\"        One-shot command
+  starlings --conversation ID        Resume a stored conversation
+  starlings policy <ARGS...>         Validate or dry-run a policy document (offline)
 
 OPTIONS:
   -c <COMMAND>                   Run one command and exit
@@ -55,10 +55,10 @@ OPTIONS:
   -V, --version                  Print the exact build version and exit
 
 Provider, data directory, and permission profile come from the environment and
-configuration file; see .env.example and docs/PROVIDERS.md. `agentctl` is the
+configuration file; see .env.example and docs/PROVIDERS.md. `starlingsctl` is the
 canonical operator client for an already-running kernel.";
 
-/// Options `agent` understands. Anything else beginning with `-` is a usage
+/// Options `starlings` understands. Anything else beginning with `-` is a usage
 /// error: without this the argument fell through and was treated as a prompt,
 /// so a typo booted the kernel and persisted an agent row.
 const KNOWN_FLAGS: [&str; 6] = ["-c", "--conversation", "-h", "--help", "-V", "--version"];
@@ -147,14 +147,14 @@ fn handle_slash(cmd: &str, executor: &AgentExecutor, kernel: &AgentKernelImpl) -
 #[tokio::main]
 async fn main() {
     // Offline subcommands that don't need a kernel/DB are dispatched before any
-    // initialization. `agent policy …` validates/dry-runs a declarative policy
+    // initialization. `starlings policy …` validates/dry-runs a declarative policy
     // document (the SELinux checkpolicy/sesearch analogue) — see docs/POLICY.md.
     let argv: Vec<String> = std::env::args().collect();
     if argv.len() == 2 && matches!(argv[1].as_str(), "--version" | "-V") {
         println!("agent {}", env!("CARGO_PKG_VERSION"));
         return;
     }
-    // `policy` claims its own arguments first, so `agent policy --help` reaches
+    // `policy` claims its own arguments first, so `starlings policy --help` reaches
     // the policy usage rather than this one.
     if argv.get(1).map(String::as_str) == Some("policy") {
         std::process::exit(policy_cmd::run(&argv));
@@ -296,7 +296,7 @@ async fn main() {
 
     // Interactive mode
     eprintln!(
-        "\x1b[36m⚡ AI Agent OS\x1b[0m \x1b[90m({})\x1b[0m",
+        "\x1b[36m⚡ Starlings\x1b[0m \x1b[90m({})\x1b[0m",
         config.llm_provider
     );
     eprintln!(

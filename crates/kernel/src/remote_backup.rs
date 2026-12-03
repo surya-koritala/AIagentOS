@@ -473,7 +473,7 @@ impl<'a> S3Client<'a> {
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(15 * 60))
             .redirect(reqwest::redirect::Policy::none())
-            .user_agent(concat!("aiagentos/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("starlings/", env!("CARGO_PKG_VERSION")))
             .build()
             .map_err(|error| {
                 remote_error(format!("failed to initialize object-store client: {error}"))
@@ -1373,7 +1373,7 @@ mod tests {
     impl TempDirectory {
         fn new() -> Self {
             let path = std::env::temp_dir().join(format!(
-                "agentos-remote-backup-test-{}",
+                "starlings-remote-backup-test-{}",
                 uuid::Uuid::new_v4()
             ));
             create_private_directory(&path).unwrap();

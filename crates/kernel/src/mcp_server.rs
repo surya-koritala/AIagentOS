@@ -4,7 +4,7 @@
 //! [`crate::mcp`] (which connects *out* to external tool servers). Here the
 //! kernel speaks MCP itself. Any client can negotiate with `initialize`, but it
 //! must bind the connection to an authenticated, tenant-owned agent through
-//! `agentos/authenticate` before it can list (`tools/list`) or invoke
+//! `starlings/authenticate` before it can list (`tools/list`) or invoke
 //! (`tools/call`) tools.
 //!
 //! It is modeled on [`crate::syscall_server`]: a server struct holding an
@@ -35,6 +35,10 @@ use crate::auth::Role;
 use crate::resources::ResourceBroker;
 use crate::wire_io::{graceful_close_framed, read_bounded_line, write_bounded_json};
 use crate::{AgentId, AgentKernelImpl};
+
+/// Authentication method name used by MCP clients written before the
+/// Starlings rename. Accepted as an alias of `starlings/authenticate`.
+const LEGACY_AUTHENTICATE_METHOD: &str = "agentos/authenticate";
 
 /// Default simultaneous MCP connection limit.
 pub use crate::wire_io::DEFAULT_MAX_CONNECTIONS as DEFAULT_MCP_MAX_CONNECTIONS;
@@ -92,7 +96,7 @@ pub struct JsonRpcRequest {
 impl std::fmt::Debug for JsonRpcRequest {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut params = self.params.clone();
-        if self.method == "agentos/authenticate" {
+        if self.method == "starlings/authenticate" || self.method == LEGACY_AUTHENTICATE_METHOD {
             if let Some(object) = params.as_mut().and_then(Value::as_object_mut) {
                 if object.contains_key("token") {
                     object.insert("token".into(), json!("[REDACTED]"));
@@ -174,7 +178,7 @@ enum ConnectionIdentity {
 ///
 /// This stateless entry point starts unauthenticated. The TCP server uses the
 /// same dispatcher with connection-local identity state so a successful
-/// `agentos/authenticate` binds subsequent requests to one agent.
+/// `starlings/authenticate` binds subsequent requests to one agent.
 ///
 /// Returns `None` for a notification (a request with no `id`), which by the
 /// JSON-RPC spec must not produce a response.
@@ -206,7 +210,9 @@ async fn dispatch_for_connection(
         // MCP 2024-11-05 permits ping before initialization. It has no
         // parameters or side effects and promptly returns an empty result.
         "ping" => Ok(json!({})),
-        "agentos/authenticate" => handle_authenticate(kernel, identity, req.params).await,
+        "starlings/authenticate" | LEGACY_AUTHENTICATE_METHOD => {
+            handle_authenticate(kernel, identity, req.params).await
+        }
         "tools/list" | "tools/call" => {
             handle_authenticated_method(kernel, identity, &req.method, req.params).await
         }
@@ -272,7 +278,7 @@ async fn handle_authenticate(
     ) && kernel.syscall_gate.pid_of(agent_id).is_some();
     if !owns_agent {
         tracing::warn!(
-            target: "agentos::authorization",
+            target: "starlings::authorization",
             user_id = %principal.user_id,
             tenant_id = %principal.tenant_id,
             agent_id = %agent_id,
@@ -372,7 +378,7 @@ fn handle_initialize(params: Option<Value>) -> Result<Value, (i64, String)> {
     Ok(json!({
         "protocolVersion": PROTOCOL_VERSION,
         "capabilities": { "tools": { "listChanged": false } },
-        "serverInfo": { "name": "ai-agent-os-kernel", "version": env!("CARGO_PKG_VERSION") }
+        "serverInfo": { "name": "starlings-kernel", "version": env!("CARGO_PKG_VERSION") }
     }))
 }
 
@@ -709,7 +715,7 @@ impl McpClient {
         agent_id: AgentId,
     ) -> std::io::Result<JsonRpcResponse> {
         self.request(
-            "agentos/authenticate",
+            "starlings/authenticate",
             Some(json!({
                 "token": token.into(),
                 "agent_id": agent_id,
@@ -862,7 +868,7 @@ mod tests {
         assert!(resp.error.is_none(), "initialize errored: {:?}", resp.error);
         let result = resp.result.expect("initialize result");
         assert_eq!(result["protocolVersion"], PROTOCOL_VERSION);
-        assert_eq!(result["serverInfo"]["name"], "ai-agent-os-kernel");
+        assert_eq!(result["serverInfo"]["name"], "starlings-kernel");
         assert!(result["capabilities"]["tools"].is_object());
     }
 
@@ -1296,7 +1302,7 @@ mod tests {
         let auth = JsonRpcRequest {
             jsonrpc: "2.0".into(),
             id: Some(json!(1)),
-            method: "agentos/authenticate".into(),
+            method: "starlings/authenticate".into(),
             params: Some(json!({"token": "secret-token", "agent_id": "agent"})),
         };
         let rendered = format!("{auth:?}");

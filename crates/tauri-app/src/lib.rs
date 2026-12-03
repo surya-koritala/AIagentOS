@@ -1,4 +1,4 @@
-//! Backend client for the AI Agent OS desktop application.
+//! Backend client for the Starlings desktop application.
 //!
 //! The desktop UI is a client of the public syscall service. Even though the
 //! packaged application hosts its kernel in the same process, it reaches that
@@ -10,7 +10,9 @@ use std::sync::Arc;
 #[cfg(feature = "desktop-shell")]
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use agent_sdk::{
+use kernel::{syscall_gate::GateStats, syscall_server::SyscallServer, AgentKernelImpl};
+use serde::Serialize;
+use starlings_sdk::{
     AgentEnforcementInfo, ClusterCertificateRolloutAudit, ClusterMembershipAudit,
     ConnectionProfile, GenerationCheckpointSummary, InstalledPackage, KernelClient,
     LifecycleResult, MessageResult, MessageStreamEvent, NodeControlAudit, OperatorAgentSnapshot,
@@ -18,8 +20,6 @@ use agent_sdk::{
     OperatorTunable, OperatorTunableAudit, ProviderSummary, SdkError, ServiceHistoryEntry,
     ServiceRuntimeInfo,
 };
-use kernel::{syscall_gate::GateStats, syscall_server::SyscallServer, AgentKernelImpl};
-use serde::Serialize;
 use tokio::sync::Mutex;
 
 #[cfg(feature = "desktop-shell")]
@@ -935,7 +935,6 @@ impl Drop for DesktopUpdateInstallGuard<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use agent_sdk::{PackageArchive, PackagePayload, PackageSigningKey};
     use kernel::auth::Role;
     use kernel::connector::{
         LlmProviderAdapter, LlmRequestOptions, LlmResponse, LlmSession, ProviderCapabilities,
@@ -946,6 +945,7 @@ mod tests {
         ServiceDef, ServicePolicyConfig, ServiceType,
     };
     use kernel::{ConnectorError, ProviderId};
+    use starlings_sdk::{PackageArchive, PackagePayload, PackageSigningKey};
 
     struct BlockingStreamAdapter {
         id: ProviderId,
@@ -1163,7 +1163,7 @@ mod tests {
             .generation;
         control
             .set_node_availability(
-                agent_sdk::NodeAvailability::Draining,
+                starlings_sdk::NodeAvailability::Draining,
                 generation,
                 "desktop system-audit regression",
             )
@@ -1182,7 +1182,7 @@ mod tests {
             .await
             .expect("bounded system audit over public wire");
         assert!(view.node_control.iter().any(|entry| {
-            entry.current == agent_sdk::NodeAvailability::Draining
+            entry.current == starlings_sdk::NodeAvailability::Draining
                 && entry.reason == "desktop system-audit regression"
         }));
         assert!(view.cluster_membership.is_some());
@@ -1205,7 +1205,7 @@ mod tests {
             .expect_err("tenant admin cannot read global system audit");
         assert_eq!(
             denied.wire_code(),
-            Some(agent_sdk::WireErrorCode::AuthorizationDenied)
+            Some(starlings_sdk::WireErrorCode::AuthorizationDenied)
         );
         server_task.abort();
     }
@@ -1276,7 +1276,10 @@ mod tests {
             .expect("stream cancellation timeout")
             .expect("stream task")
             .expect_err("cancelled stream must fail");
-        assert_eq!(error.wire_code(), Some(agent_sdk::WireErrorCode::Cancelled));
+        assert_eq!(
+            error.wire_code(),
+            Some(starlings_sdk::WireErrorCode::Cancelled)
+        );
         assert!(!client
             .cancel_request("desktop-request", &agent_id)
             .await
@@ -1328,7 +1331,7 @@ mod tests {
             .expect_err("tenant admin cannot control system services");
         assert_eq!(
             denied.wire_code(),
-            Some(agent_sdk::WireErrorCode::AuthorizationDenied)
+            Some(starlings_sdk::WireErrorCode::AuthorizationDenied)
         );
 
         let started = client
@@ -1413,7 +1416,7 @@ mod tests {
             .expect_err("tenant admin cannot mutate system tunables");
         assert_eq!(
             denied.wire_code(),
-            Some(agent_sdk::WireErrorCode::AuthorizationDenied)
+            Some(starlings_sdk::WireErrorCode::AuthorizationDenied)
         );
 
         let changed = client

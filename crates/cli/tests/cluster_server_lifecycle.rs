@@ -22,7 +22,7 @@ struct TestRoot(PathBuf);
 impl TestRoot {
     fn new() -> Self {
         let path =
-            std::env::temp_dir().join(format!("agentos-server-raft-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("starlings-server-raft-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&path).expect("create test root");
         Self(path)
     }
@@ -58,7 +58,7 @@ fn write_cluster_config(
     application_addr: std::net::SocketAddr,
 ) -> PathBuf {
     let ca = test_ca();
-    let server_name = "node-1.agentos.test";
+    let server_name = "node-1.starlings.test";
     let server_key = KeyPair::generate().expect("generate server key");
     let mut server_params =
         CertificateParams::new(vec![server_name.into()]).expect("server params");
@@ -108,7 +108,7 @@ fn write_cluster_config(
             node_id: 1,
             authority_cluster_id: "00000000-0000-0000-0000-000000000100".into(),
             listen_addr: listen_addr.to_string(),
-            cluster_name: "agent-server-lifecycle-test".into(),
+            cluster_name: "starlings-server-lifecycle-test".into(),
             members: vec![ClusterRaftMemberConfig {
                 node_id: 1,
                 application_node_id: identity.node_id,
@@ -140,7 +140,7 @@ fn write_cluster_config(
 }
 
 #[test]
-fn agent_server_owns_configured_raft_startup_and_sigterm_shutdown() {
+fn starlings_server_owns_configured_raft_startup_and_sigterm_shutdown() {
     let root = TestRoot::new();
     let reserved = TcpListener::bind("127.0.0.1:0").expect("reserve Raft port");
     let raft_addr = reserved.local_addr().expect("Raft address");
@@ -152,12 +152,12 @@ fn agent_server_owns_configured_raft_startup_and_sigterm_shutdown() {
     drop(application_reserved);
     let config_path = write_cluster_config(&root.0, raft_addr, application_addr);
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_agent-server"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_starlings-server"))
         .arg(application_addr.to_string())
-        .env("AGENT_SERVER_CONFIG", &config_path)
+        .env("STARLINGS_SERVER_CONFIG", &config_path)
         .stderr(Stdio::piped())
         .spawn()
-        .expect("spawn agent-server");
+        .expect("spawn starlings-server");
     let stderr = child.stderr.take().expect("server stderr");
     let (lines_tx, lines_rx) = mpsc::channel();
     std::thread::spawn(move || {
@@ -175,7 +175,7 @@ fn agent_server_owns_configured_raft_startup_and_sigterm_shutdown() {
         }
         match lines_rx.recv_timeout(remaining.min(Duration::from_millis(250))) {
             Ok(line) => {
-                let ready = line.contains("agent-server listening on tcp:");
+                let ready = line.contains("starlings-server listening on tcp:");
                 output.push(line);
                 if ready {
                     break true;
@@ -183,7 +183,7 @@ fn agent_server_owns_configured_raft_startup_and_sigterm_shutdown() {
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 if let Some(status) = child.try_wait().expect("poll child") {
-                    output.push(format!("agent-server exited early with {status}"));
+                    output.push(format!("starlings-server exited early with {status}"));
                     break false;
                 }
             }
@@ -193,14 +193,17 @@ fn agent_server_owns_configured_raft_startup_and_sigterm_shutdown() {
     if !listening {
         let _ = child.kill();
         let _ = child.wait();
-        panic!("agent-server did not become ready:\n{}", output.join("\n"));
+        panic!(
+            "starlings-server did not become ready:\n{}",
+            output.join("\n")
+        );
     }
     let voter_status = output
         .iter()
         .find(|line| line.contains("voter generation"))
         .unwrap_or_else(|| {
             panic!(
-                "agent-server did not publish converged voter status:\n{}",
+                "starlings-server did not publish converged voter status:\n{}",
                 output.join("\n")
             )
         });
@@ -284,7 +287,7 @@ fn agent_server_owns_configured_raft_startup_and_sigterm_shutdown() {
             let _ = child.kill();
             let _ = child.wait();
             panic!(
-                "agent-server did not shut down after SIGTERM:\n{}",
+                "starlings-server did not shut down after SIGTERM:\n{}",
                 output.join("\n")
             );
         }
@@ -292,7 +295,7 @@ fn agent_server_owns_configured_raft_startup_and_sigterm_shutdown() {
     };
     assert!(
         status.success(),
-        "agent-server shutdown failed with {status}:\n{}",
+        "starlings-server shutdown failed with {status}:\n{}",
         output.join("\n")
     );
 }

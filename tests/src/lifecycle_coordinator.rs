@@ -212,8 +212,12 @@ async fn lifecycle_events_and_metrics_report_bounded_outcomes() {
             + snapshot.lifecycle.kill.failed
     );
     let prometheus = snapshot.render_prometheus();
-    assert!(prometheus.contains("agentos_lifecycle_duration_seconds_count{operation=\"pause\"} 2"));
-    assert!(prometheus.contains("agentos_lifecycle_duration_seconds_count{operation=\"resume\"} 1"));
+    assert!(
+        prometheus.contains("starlings_lifecycle_duration_seconds_count{operation=\"pause\"} 2")
+    );
+    assert!(
+        prometheus.contains("starlings_lifecycle_duration_seconds_count{operation=\"resume\"} 1")
+    );
 
     let mut observed = Vec::new();
     let mut missing_failed = false;
@@ -258,7 +262,7 @@ async fn lifecycle_events_and_metrics_report_bounded_outcomes() {
 #[test]
 fn paused_state_survives_restart_but_terminal_agents_are_not_readmitted() {
     let root = std::env::temp_dir().join(format!(
-        "aiagentos-lifecycle-restart-{}",
+        "starlings-lifecycle-restart-{}",
         uuid::Uuid::new_v4()
     ));
     std::fs::create_dir_all(&root).unwrap();
@@ -312,7 +316,7 @@ fn paused_state_survives_restart_but_terminal_agents_are_not_readmitted() {
 #[test]
 fn restart_resolves_interrupted_lifecycle_states_without_readmission() {
     let root = std::env::temp_dir().join(format!(
-        "aiagentos-lifecycle-interrupted-{}",
+        "starlings-lifecycle-interrupted-{}",
         uuid::Uuid::new_v4()
     ));
     std::fs::create_dir_all(&root).unwrap();
@@ -327,8 +331,8 @@ fn restart_resolves_interrupted_lifecycle_states_without_readmission() {
         SandboxManagerImpl::managed_root().join(uuid::Uuid::new_v4().to_string());
     std::fs::create_dir_all(&interrupted_workspace).unwrap();
     std::fs::write(
-        interrupted_workspace.join(".aiagentos-managed"),
-        b"managed-by=aiagentos\n",
+        interrupted_workspace.join(".starlings-managed"),
+        b"managed-by=starlings\n",
     )
     .unwrap();
     let interrupted_sandbox = serde_json::to_string(&SandboxConfig {

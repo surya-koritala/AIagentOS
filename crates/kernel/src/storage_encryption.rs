@@ -321,7 +321,7 @@ pub fn load_storage_encryption_key(path: &Path) -> Result<StorageEncryptionKey, 
     StorageEncryptionKey::from_bytes(document.key_id.clone(), bytes)
 }
 
-/// Encrypt an existing plaintext AIagentOS database in place while offline.
+/// Encrypt an existing plaintext Starlings database in place while offline.
 ///
 /// The caller must retain the supplied key independently. The process acquires
 /// the same exclusive storage lease as the kernel, checkpoints WAL, verifies
@@ -349,7 +349,7 @@ pub fn encrypt_existing_database(
     })?;
     let metadata = prepare_database_for_rekey(&connection).map_err(|error| {
         storage_error(format!(
-            "database is not a verified plaintext AIagentOS store: {error}"
+            "database is not a verified plaintext Starlings store: {error}"
         ))
     })?;
     let stage = migration_companion_path(database_path, "encrypted", "staging")?;
@@ -498,7 +498,7 @@ pub fn encrypt_existing_database(
 /// Recover an interrupted offline plaintext-to-encrypted migration.
 ///
 /// Recovery is deliberately conservative: every surviving database is opened
-/// read-only and must match the journaled AIagentOS installation identity
+/// read-only and must match the journaled Starlings installation identity
 /// before any file is published or removed. Unknown, symlinked, corrupt, or
 /// identity-mismatched files fail closed for operator inspection.
 pub fn recover_interrupted_encryption_migration(
@@ -670,7 +670,7 @@ pub fn recover_interrupted_encryption_migration(
     ))
 }
 
-/// Rotate an encrypted AIagentOS database to a new independently retained key.
+/// Rotate an encrypted Starlings database to a new independently retained key.
 ///
 /// Rotation is deliberately offline and refuses to run while a kernel owns the
 /// database lease. A wrong current key fails before any write.
@@ -1006,7 +1006,7 @@ fn require_matching_migration_identity(
 ) -> Result<(), ContextError> {
     if actual != expected {
         return Err(storage_error(format!(
-            "{label} does not match the journaled AIagentOS installation identity"
+            "{label} does not match the journaled Starlings installation identity"
         )));
     }
     Ok(())
@@ -1334,7 +1334,7 @@ fn storage_error(message: impl Into<String>) -> ContextError {
 
 #[cfg(test)]
 fn abort_encryption_migration_after_rollback_for_test() {
-    if std::env::var_os("AIAGENTOS_TEST_EXIT_ENCRYPT_AFTER_ROLLBACK").is_some() {
+    if std::env::var_os("STARLINGS_TEST_EXIT_ENCRYPT_AFTER_ROLLBACK").is_some() {
         std::process::exit(86);
     }
 }
@@ -1348,7 +1348,7 @@ mod tests {
     impl TestDirectory {
         fn new() -> Self {
             let path = std::env::temp_dir().join(format!(
-                "agentos-storage-encryption-{}",
+                "starlings-storage-encryption-{}",
                 uuid::Uuid::new_v4()
             ));
             create_private_directory_all(&path).unwrap();
@@ -1608,8 +1608,8 @@ mod tests {
         let child = std::process::Command::new(std::env::current_exe().unwrap())
             .arg("--ignored")
             .arg("encryption_migration_process_exit_helper")
-            .env("AIAGENTOS_TEST_EXIT_ENCRYPT_AFTER_ROLLBACK", "1")
-            .env("AIAGENTOS_TEST_ENCRYPT_DATABASE", &database_path)
+            .env("STARLINGS_TEST_EXIT_ENCRYPT_AFTER_ROLLBACK", "1")
+            .env("STARLINGS_TEST_ENCRYPT_DATABASE", &database_path)
             .status()
             .unwrap();
         assert_eq!(child.code(), Some(86));
@@ -1712,7 +1712,7 @@ mod tests {
     #[test]
     #[ignore = "child-process helper for interrupted migration regression"]
     fn encryption_migration_process_exit_helper() {
-        let Some(database_path) = std::env::var_os("AIAGENTOS_TEST_ENCRYPT_DATABASE") else {
+        let Some(database_path) = std::env::var_os("STARLINGS_TEST_ENCRYPT_DATABASE") else {
             return;
         };
         let key = fixed_key("crash-recovery-key", 0x44);

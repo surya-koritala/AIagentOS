@@ -1,18 +1,18 @@
 # syntax=docker/dockerfile:1
 #
-# AI Agent OS — minimal runtime image.
+# Starlings — minimal runtime image.
 #
 # Builds ONLY the two packages that matter for a headless container:
-#   * agent-cli   -> binaries `agent` (the interactive/one-shot CLI) and
-#                    `agent-server` (the long-lived JSON syscall wire service)
+#   * starlings-cli   -> binaries `starlings` (the interactive/one-shot CLI) and
+#                    `starlings-server` (the long-lived JSON syscall wire service)
 #   * os-benchmark -> binaries `os-demo`, `os-benchmark`, `stress-test`
 #
-# `agent-server` lives at crates/cli/src/bin/agent-server.rs, so `-p agent-cli`
+# `starlings-server` lives at crates/cli/src/bin/starlings-server.rs, so `-p starlings-cli`
 # already compiles it — the runtime stage just has to COPY it in.
 #
 # crates/tauri-app is deliberately NOT built — it needs GTK/WebKit/libsoup
 # system libraries that have no place in a slim runtime image. Targeting
-# `-p agent-cli -p os-benchmark` means Cargo never compiles tauri-app even
+# `-p starlings-cli -p os-benchmark` means Cargo never compiles tauri-app even
 # though it is a workspace member.
 #
 # Linkage facts that drive the apt deps:
@@ -49,7 +49,7 @@ COPY . .
 # tauri-app and its GTK/WebKit deps). Cargo.lock is committed, so --locked is
 # safe and reproducible.
 RUN cargo build --release --locked \
-        -p agent-cli \
+        -p starlings-cli \
         -p os-benchmark
 
 ############################
@@ -60,7 +60,7 @@ FROM debian:bookworm-20260918-slim@sha256:3783cc01769c7b2b1b83a5c5ad96c815348e28
 # Runtime system deps:
 #   libssl3         -> libssl.so.3 / libcrypto.so.3 (reqwest native-tls)
 #   ca-certificates -> trust store for HTTPS calls to LLM providers
-#   netcat-openbsd  -> tiny `nc` used by the agent-server container's
+#   netcat-openbsd  -> tiny `nc` used by the starlings-server container's
 #                      healthcheck to send a real newline-JSON syscall and read
 #                      the reply (a port-open probe is not enough).
 RUN apt-get update \
@@ -72,15 +72,15 @@ RUN apt-get update \
 
 # Non-root user. HOME=/data so the `dirs` crate resolves XDG paths under the
 # mounted volume; we also pin XDG_* explicitly so config + db live in /data.
-RUN useradd --create-home --home-dir /data --uid 10001 --shell /usr/sbin/nologin agentos \
-    && mkdir -p /data/config/ai-agent-os /data/share/ai-agent-os /backups /keys \
-    && chown -R agentos:agentos /data /backups /keys
+RUN useradd --create-home --home-dir /data --uid 10001 --shell /usr/sbin/nologin starlings \
+    && mkdir -p /data/config/starlings /data/share/starlings /backups /keys \
+    && chown -R starlings:starlings /data /backups /keys
 
-# Copy the produced binaries from the builder. `agent-server` is the primary
+# Copy the produced binaries from the builder. `starlings-server` is the primary
 # wire-service entry surface (long-lived JSON syscall protocol over TCP).
-COPY --from=builder /build/target/release/agent         /usr/local/bin/agent
-COPY --from=builder /build/target/release/agent-server  /usr/local/bin/agent-server
-COPY --from=builder /build/target/release/agentctl       /usr/local/bin/agentctl
+COPY --from=builder /build/target/release/starlings         /usr/local/bin/starlings
+COPY --from=builder /build/target/release/starlings-server  /usr/local/bin/starlings-server
+COPY --from=builder /build/target/release/starlingsctl       /usr/local/bin/starlingsctl
 COPY --from=builder /build/target/release/os-demo       /usr/local/bin/os-demo
 COPY --from=builder /build/target/release/os-benchmark  /usr/local/bin/os-benchmark
 COPY --from=builder /build/target/release/stress-test   /usr/local/bin/stress-test
@@ -91,13 +91,13 @@ COPY --from=builder /build/target/release/stress-test   /usr/local/bin/stress-te
 COPY docker/entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN chmod +x /usr/local/bin/entrypoint.sh
 
-USER agentos
+USER starlings
 ENV HOME=/data \
     XDG_CONFIG_HOME=/data/config \
     XDG_DATA_HOME=/data/share \
     # Defaults the entrypoint uses to render config.toml. Override in compose.
-    AGENTOS_LLM_PROVIDER=local \
-    AGENTOS_MODEL=llama3.2 \
+    STARLINGS_LLM_PROVIDER=local \
+    STARLINGS_MODEL=llama3.2 \
     OLLAMA_BASE_URL=http://localhost:11434
 
 # /data holds config.toml + encrypted agent_os.db. Backups and the operator-

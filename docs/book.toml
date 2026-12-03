@@ -12,8 +12,8 @@ create-missing = false
 [output.html]
 default-theme = "navy"
 preferred-dark-theme = "navy"
-git-repository-url = "https://github.com/surya-koritala/AIagentOS"
-edit-url-template = "https://github.com/surya-koritala/AIagentOS/edit/main/docs/{path}"
+git-repository-url = "https://github.com/surya-koritala/starlings"
+edit-url-template = "https://github.com/surya-koritala/starlings/edit/main/docs/{path}"
 
 [output.html.fold]
 enable = true

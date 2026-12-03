@@ -3,7 +3,7 @@
 //! These tests are the proof that the Linux-mapped subsystems are load-bearing
 //! on the runtime path: registering an agent with the kernel and exercising
 //! the syscall gate must produce the right denials for capability, MAC, and
-//! cgroup violations. If any of these flake, the "AI Agent OS" framing is
+//! cgroup violations. If any of these flake, the "Starlings" framing is
 //! broken — these are the contract.
 
 use std::sync::Arc;

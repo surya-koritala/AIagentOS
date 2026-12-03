@@ -22,7 +22,7 @@ pub enum Error {
     #[error("uncertain {0}; explicit retry approval is required")]
     Uncertain(String),
     #[error(transparent)]
-    Sdk(#[from] agent_sdk::SdkError),
+    Sdk(#[from] starlings_sdk::SdkError),
     #[error(transparent)]
     Json(#[from] serde_json::Error),
     #[error(transparent)]

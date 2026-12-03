@@ -728,12 +728,12 @@ fn user_facing_status_docs_defer_to_the_registry() {
 fn canonical_client_contract_is_explicit_and_honest() {
     let protocol = read_workspace_file("docs/PROTOCOL.md");
     for required in [
-        "There is one canonical operator client: **`agentctl`**",
-        "There is one canonical programmatic client: **`agent_sdk::KernelClient`**",
-        "| `agentctl` | Canonical headless operator client |",
-        "| `agent-tui` | Focused interactive operator view |",
+        "There is one canonical operator client: **`starlingsctl`**",
+        "There is one canonical programmatic client: **`starlings_sdk::KernelClient`**",
+        "| `starlingsctl` | Canonical headless operator client |",
+        "| `starlings-tui` | Focused interactive operator view |",
         "| Tauri/Svelte desktop | Focused end-user/operator application |",
-        "| `agent` | Embedded single-agent developer shell |",
+        "| `starlings` | Embedded single-agent developer shell |",
         "Not an operator client and not a feature-parity target.",
         "“Parity” means behavioral parity for an operation a surface exposes",
         "Missing breadth is not called parity.",
@@ -749,9 +749,9 @@ fn canonical_client_contract_is_explicit_and_honest() {
         interactive.contains("AgentKernelImpl::from_config"),
         "embedded agent shell changed shape; revisit its documented client role"
     );
-    let agentctl = read_workspace_file("crates/cli/src/bin/agentctl.rs");
+    let starlingsctl = read_workspace_file("crates/cli/src/bin/starlingsctl.rs");
     assert!(
-        agentctl.contains("OperatorClient::connect_profile"),
+        starlingsctl.contains("OperatorClient::connect_profile"),
         "canonical operator client no longer uses the shared public client"
     );
     for command in [
@@ -769,16 +769,16 @@ fn canonical_client_contract_is_explicit_and_honest() {
         "cluster-certificate-rollout-audit [LIMIT]",
     ] {
         assert!(
-            agentctl.contains(command),
+            starlingsctl.contains(command),
             "canonical operator client lost policy/audit command {command:?}"
         );
     }
     assert!(
-        agentctl.contains("policy::explain_file")
-            && agentctl.contains(".gate_stats()")
-            && agentctl.contains(".node_control_audit(limit)")
-            && agentctl.contains(".cluster_membership_audit(limit)")
-            && agentctl.contains(".cluster_certificate_rollout_audit(limit)"),
+        starlingsctl.contains("policy::explain_file")
+            && starlingsctl.contains(".gate_stats()")
+            && starlingsctl.contains(".node_control_audit(limit)")
+            && starlingsctl.contains(".cluster_membership_audit(limit)")
+            && starlingsctl.contains(".cluster_certificate_rollout_audit(limit)"),
         "canonical policy/audit commands must use the shared policy and SDK paths"
     );
     for surface in ["crates/tui/src/lib.rs", "crates/tauri-app/src/lib.rs"] {
@@ -791,7 +791,7 @@ fn canonical_client_contract_is_explicit_and_honest() {
 
 #[test]
 fn high_risk_client_actions_keep_target_bound_confirmation() {
-    let agentctl = read_workspace_file("crates/cli/src/bin/agentctl.rs");
+    let starlingsctl = read_workspace_file("crates/cli/src/bin/starlingsctl.rs");
     for contract in [
         "kill AGENT_ID --confirm AGENT_ID",
         "erase-agent AGENT_ID --confirm AGENT_ID",
@@ -803,7 +803,7 @@ fn high_risk_client_actions_keep_target_bound_confirmation() {
         "require_target_confirmation(&mut args, &tenant_id)",
     ] {
         assert!(
-            agentctl.contains(contract),
+            starlingsctl.contains(contract),
             "canonical CLI lost target-bound destructive contract {contract:?}"
         );
     }
@@ -1319,7 +1319,7 @@ fn desktop_stream_and_checkpoint_controls_stay_on_the_public_wire_boundary() {
 
     let commands = read_workspace_file("crates/tauri-app/src/commands.rs");
     for contract in [
-        "Channel<agent_sdk::MessageStreamEvent>",
+        "Channel<starlings_sdk::MessageStreamEvent>",
         "pub async fn cancel_message",
         "pub async fn list_checkpoints",
         "pub async fn resume_checkpoint",
@@ -1660,7 +1660,7 @@ fn desktop_release_foundation_is_versioned_and_fail_closed() {
     let tauri_config = read_workspace_file("crates/tauri-app/tauri.conf.json");
     for contract in [
         "\"createUpdaterArtifacts\": true",
-        "https://github.com/surya-koritala/AIagentOS/releases/latest/download/latest.json",
+        "https://github.com/surya-koritala/starlings/releases/latest/download/latest.json",
         "\"installMode\": \"passive\"",
     ] {
         assert!(
@@ -1748,7 +1748,7 @@ fn restricted_linux_cli_rc_release_contract_is_fail_closed() {
         "pull_request_target",
         "self-hosted",
         "continue-on-error: true",
-        "AGENT_SERVER_ALLOW_INSECURE_REMOTE",
+        "STARLINGS_SERVER_ALLOW_INSECURE_REMOTE",
         "gh release create",
     ] {
         assert!(
@@ -1763,8 +1763,8 @@ fn restricted_linux_cli_rc_release_contract_is_fail_closed() {
         "EXPECTED_ARCHIVE_NAMES",
         "archive contains duplicate entries",
         "storage-encrypt",
-        "AGENT_SERVER_TLS_CERT",
-        "AGENTOS_TLS_CA",
+        "STARLINGS_SERVER_TLS_CERT",
+        "STARLINGS_TLS_CA",
         "wrong-token",
         "backup-anchor-create",
         "tampered-backup",
@@ -1814,11 +1814,11 @@ fn phase1_promotion_contract_is_exact_reviewed_and_fail_closed() {
         "phase1_review_run_id:",
         "environment_id:",
         "profile: phase1-promotion",
-        "enabled: ${{ vars.AGENTOS_CAPACITY_QUALIFICATION_ENABLED }}",
-        "runs-on: [self-hosted, linux, x64, agentos-capacity]",
+        "enabled: ${{ vars.STARLINGS_CAPACITY_QUALIFICATION_ENABLED }}",
+        "runs-on: [self-hosted, linux, x64, starlings-capacity]",
         "environment: capacity-qualification",
         "PHASE1_CAMPAIGN_RUN_ID: ${{ inputs.phase1_campaign_run_id }}",
-        "test \"$GITHUB_REF\" = \"refs/tags/${AGENTOS_RELEASE_CANDIDATE}\"",
+        "test \"$GITHUB_REF\" = \"refs/tags/${STARLINGS_RELEASE_CANDIDATE}\"",
         ".github/workflows/linux-cli-rc.yml",
         "test \"$(jq -r .conclusion <<<\"$metadata\")\" = \"success\"",
         "name: qualified-linux-cli-rc-bundle",
@@ -1971,7 +1971,7 @@ fn phase1_promotion_contract_is_exact_reviewed_and_fail_closed() {
     let review_workflow = read_workspace_file(".github/workflows/phase1-independent-review.yml");
     for contract in [
         "profile: phase1-independent-review",
-        "runs-on: [self-hosted, linux, x64, agentos-review]",
+        "runs-on: [self-hosted, linux, x64, starlings-review]",
         "environment: phase1-review",
         "phase1_campaign_run_id:",
         "scripts/phase1_campaign_provenance.py",
@@ -2171,21 +2171,21 @@ fn release_blocking_workflows_keep_their_security_contract() {
         "dispatch_configuration_only",
         "\"infrastructure_verified\": False",
         "\"production_claim_allowed\": False",
-        "AGENTOS_CAPACITY_QUALIFICATION_ENABLED",
-        "AGENTOS_MODEL_QUALIFICATION_ENABLED",
-        "AGENTOS_DESTRUCTIVE_STORAGE_QUALIFICATION_ENABLED",
-        "AGENTOS_EXTERNAL_DATA_QUALIFICATION_ENABLED",
-        "AGENTOS_PHASE1_REVIEW_ENABLED",
+        "STARLINGS_CAPACITY_QUALIFICATION_ENABLED",
+        "STARLINGS_MODEL_QUALIFICATION_ENABLED",
+        "STARLINGS_DESTRUCTIVE_STORAGE_QUALIFICATION_ENABLED",
+        "STARLINGS_EXTERNAL_DATA_QUALIFICATION_ENABLED",
+        "STARLINGS_PHASE1_REVIEW_ENABLED",
         "capacity-qualification",
         "model-qualification",
         "destructive-storage-qualification",
         "external-data-qualification",
         "phase1-review",
-        "agentos-capacity",
-        "agentos-model",
-        "agentos-destructive-storage",
-        "agentos-external-data",
-        "agentos-review",
+        "starlings-capacity",
+        "starlings-model",
+        "starlings-destructive-storage",
+        "starlings-external-data",
+        "starlings-review",
     ] {
         assert!(
             protected_plan.contains(proof),
@@ -2213,47 +2213,47 @@ fn release_blocking_workflows_keep_their_security_contract() {
         (
             ".github/workflows/capacity-qualification.yml",
             "capacity-baseline",
-            "AGENTOS_CAPACITY_QUALIFICATION_ENABLED",
+            "STARLINGS_CAPACITY_QUALIFICATION_ENABLED",
         ),
         (
             ".github/workflows/resource-soak-qualification.yml",
             "resource-soak",
-            "AGENTOS_CAPACITY_QUALIFICATION_ENABLED",
+            "STARLINGS_CAPACITY_QUALIFICATION_ENABLED",
         ),
         (
             ".github/workflows/target-remote-backup-qualification.yml",
             "target-remote-backup",
-            "AGENTOS_CAPACITY_QUALIFICATION_ENABLED",
+            "STARLINGS_CAPACITY_QUALIFICATION_ENABLED",
         ),
         (
             ".github/workflows/release-slo-qualification.yml",
             "release-slo",
-            "AGENTOS_CAPACITY_QUALIFICATION_ENABLED",
+            "STARLINGS_CAPACITY_QUALIFICATION_ENABLED",
         ),
         (
             ".github/workflows/game-day-qualification.yml",
             "game-day",
-            "AGENTOS_CAPACITY_QUALIFICATION_ENABLED",
+            "STARLINGS_CAPACITY_QUALIFICATION_ENABLED",
         ),
         (
             ".github/workflows/on-device-qualification.yml",
             "on-device",
-            "AGENTOS_MODEL_QUALIFICATION_ENABLED",
+            "STARLINGS_MODEL_QUALIFICATION_ENABLED",
         ),
         (
             ".github/workflows/phase1-independent-review.yml",
             "phase1-independent-review",
-            "AGENTOS_PHASE1_REVIEW_ENABLED",
+            "STARLINGS_PHASE1_REVIEW_ENABLED",
         ),
         (
             ".github/workflows/storage-profile-qualification.yml",
             "storage-profile",
-            "AGENTOS_DESTRUCTIVE_STORAGE_QUALIFICATION_ENABLED",
+            "STARLINGS_DESTRUCTIVE_STORAGE_QUALIFICATION_ENABLED",
         ),
         (
             ".github/workflows/external-deletion-qualification.yml",
             "external-deletion",
-            "AGENTOS_EXTERNAL_DATA_QUALIFICATION_ENABLED",
+            "STARLINGS_EXTERNAL_DATA_QUALIFICATION_ENABLED",
         ),
     ] {
         let contents = read_workspace_file(workflow);
@@ -2284,11 +2284,11 @@ fn release_blocking_workflows_keep_their_security_contract() {
         "target remote-backup qualification must remain an explicit protected gate"
     );
     for proof in [
-        "runs-on: [self-hosted, linux, x64, agentos-capacity]",
+        "runs-on: [self-hosted, linux, x64, starlings-capacity]",
         "environment: capacity-qualification",
-        "refs/tags/${AGENTOS_RELEASE_CANDIDATE}^{commit}",
-        "AGENTOS_TARGET_REMOTE_ENDPOINT: ${{ vars.AGENTOS_TARGET_REMOTE_ENDPOINT }}",
-        "AWS_ACCESS_KEY_ID: ${{ secrets.AGENTOS_TARGET_REMOTE_ACCESS_KEY_ID }}",
+        "refs/tags/${STARLINGS_RELEASE_CANDIDATE}^{commit}",
+        "STARLINGS_TARGET_REMOTE_ENDPOINT: ${{ vars.STARLINGS_TARGET_REMOTE_ENDPOINT }}",
+        "AWS_ACCESS_KEY_ID: ${{ secrets.STARLINGS_TARGET_REMOTE_ACCESS_KEY_ID }}",
         "--mode target-service",
         "--expected-commit \"$GITHUB_SHA\"",
         "target_remote_object_store_recovery",
@@ -2304,7 +2304,7 @@ fn release_blocking_workflows_keep_their_security_contract() {
     }
     assert!(
         target_remote_protected_job
-            .contains("AWS_ACCESS_KEY_ID: ${{ secrets.AGENTOS_TARGET_REMOTE_ACCESS_KEY_ID }}"),
+            .contains("AWS_ACCESS_KEY_ID: ${{ secrets.STARLINGS_TARGET_REMOTE_ACCESS_KEY_ID }}"),
         "target remote credentials must remain scoped to the protected self-hosted job"
     );
 
@@ -2317,11 +2317,11 @@ fn release_blocking_workflows_keep_their_security_contract() {
         "destructive storage qualification must remain an explicit protected gate"
     );
     for proof in [
-        "runs-on: [self-hosted, linux, x64, agentos-destructive-storage]",
+        "runs-on: [self-hosted, linux, x64, starlings-destructive-storage]",
         "environment: destructive-storage-qualification",
-        "AGENTOS_STORAGE_PROFILE_EVIDENCE_DIR: ${{ vars.AGENTOS_STORAGE_PROFILE_EVIDENCE_DIR }}",
+        "STARLINGS_STORAGE_PROFILE_EVIDENCE_DIR: ${{ vars.STARLINGS_STORAGE_PROFILE_EVIDENCE_DIR }}",
         "single-node-linux-rootless-container-cli",
-        "refs/tags/${AGENTOS_RELEASE_CANDIDATE}^{commit}",
+        "refs/tags/${STARLINGS_RELEASE_CANDIDATE}^{commit}",
         "scripts/storage_profile_qualification.py --validate",
         "--expected-commit \"$GITHUB_SHA\"",
         "--require-eligible",
@@ -2348,11 +2348,11 @@ fn release_blocking_workflows_keep_their_security_contract() {
         "external deletion qualification must remain an explicit protected gate"
     );
     for proof in [
-        "runs-on: [self-hosted, linux, x64, agentos-external-data]",
+        "runs-on: [self-hosted, linux, x64, starlings-external-data]",
         "environment: external-data-qualification",
-        "AGENTOS_EXTERNAL_DELETION_EVIDENCE_DIR: ${{ vars.AGENTOS_EXTERNAL_DELETION_EVIDENCE_DIR }}",
+        "STARLINGS_EXTERNAL_DELETION_EVIDENCE_DIR: ${{ vars.STARLINGS_EXTERNAL_DELETION_EVIDENCE_DIR }}",
         "single-node-linux-rootless-container-cli",
-        "refs/tags/${AGENTOS_RELEASE_CANDIDATE}^{commit}",
+        "refs/tags/${STARLINGS_RELEASE_CANDIDATE}^{commit}",
         "scripts/external_deletion_qualification.py --validate",
         "--expected-commit \"$GITHUB_SHA\"",
         "--require-eligible",
@@ -2380,7 +2380,7 @@ fn release_blocking_workflows_keep_their_security_contract() {
         "QUALIFICATION_MODEL: ${{ vars[matrix.model_variable] }}",
         "QUALIFICATION_API_KEY: ${{ secrets[matrix.credential_secret] }}",
         "QUALIFICATION_ENDPOINT: ${{ secrets[matrix.endpoint_secret] }}",
-        "AGENTOS_LIVE_PROVIDER_SET",
+        "STARLINGS_LIVE_PROVIDER_SET",
         "live_provider_qualification_plan.py",
         "fromJSON(needs.qualification-plan.outputs.matrix)",
         "cancel-in-progress: true",
@@ -2429,9 +2429,9 @@ fn release_blocking_workflows_keep_their_security_contract() {
     for proof in [
         "environment: model-qualification",
         "ref: ${{ github.sha }}",
-        "AGENTOS_GGUF_MODEL: ${{ vars.AGENTOS_GGUF_MODEL }}",
-        "AGENTOS_TOKENIZER: ${{ vars.AGENTOS_TOKENIZER }}",
-        "AGENTOS_ON_DEVICE_HARDWARE_ID",
+        "STARLINGS_GGUF_MODEL: ${{ vars.STARLINGS_GGUF_MODEL }}",
+        "STARLINGS_TOKENIZER: ${{ vars.STARLINGS_TOKENIZER }}",
+        "STARLINGS_ON_DEVICE_HARDWARE_ID",
         "refs/tags/$RELEASE_CANDIDATE^{commit}",
         "--example on_device_qualification",
         "--expected-commit \"$GITHUB_SHA\"",

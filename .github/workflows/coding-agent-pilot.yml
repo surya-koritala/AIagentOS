@@ -99,7 +99,7 @@ jobs:
             > target/coding-pilot/result.json 2> target/coding-pilot/events.jsonl
           git diff --exit-code -- fixtures/coding-agent/utf8-budget
           jq -e '.evidence_class == "reviewed_live_comparison" and .status == "completed" and .containment_in_every_strategy == true and (.results | length == 3) and all(.results[]; .completed == true and any(.tests[]; .exit_code == 0 and .kind == "isolated_process"))' target/coding-pilot/result.json
-          test -z "$(docker ps -aq --filter label=aiagentos.sandbox=true)"
+          test -z "$(docker ps -aq --filter label=starlings.sandbox=true)"
       - name: Missing provider credentials are not a passing task
         if: steps.plan.outputs.run_live != 'true'
         run: |

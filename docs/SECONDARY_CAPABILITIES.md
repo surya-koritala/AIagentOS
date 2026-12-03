@@ -1,7 +1,7 @@
 # Secondary Capability Disposition
 
 This inventory is the v1 disposition for supporting modules tracked by
-[issue #128](https://github.com/surya-koritala/AIagentOS/issues/128). A public
+[issue #128](https://github.com/surya-koritala/starlings/issues/128). A public
 Rust module is not automatically a supported remote/runtime capability. Only a
 row with a live path may be advertised as part of the governed runtime.
 

@@ -25,9 +25,9 @@ permissions:
   contents: read
 
 env:
-  AGENTOS_RELEASE_CANDIDATE: ${{ inputs.release_candidate }}
-  AGENTOS_QUALIFICATION_ENVIRONMENT: ${{ inputs.environment_id }}
-  AGENTOS_PHASE1_REVIEW_DIR: ${{ vars.AGENTOS_PHASE1_REVIEW_DIR }}
+  STARLINGS_RELEASE_CANDIDATE: ${{ inputs.release_candidate }}
+  STARLINGS_QUALIFICATION_ENVIRONMENT: ${{ inputs.environment_id }}
+  STARLINGS_PHASE1_REVIEW_DIR: ${{ vars.STARLINGS_PHASE1_REVIEW_DIR }}
   PHASE1_CAMPAIGN_RUN_ID: ${{ inputs.phase1_campaign_run_id }}
 
 jobs:
@@ -36,13 +36,13 @@ jobs:
     uses: ./.github/workflows/protected-qualification-plan.yml
     with:
       profile: phase1-independent-review
-      enabled: ${{ vars.AGENTOS_PHASE1_REVIEW_ENABLED }}
+      enabled: ${{ vars.STARLINGS_PHASE1_REVIEW_ENABLED }}
 
   authenticated-independent-review:
     name: Authenticated exact-RC independent review
     needs: qualification-plan
     if: needs.qualification-plan.outputs.ready == 'true'
-    runs-on: [self-hosted, linux, x64, agentos-review]
+    runs-on: [self-hosted, linux, x64, starlings-review]
     timeout-minutes: 20
     environment: phase1-review
     permissions:
@@ -62,12 +62,12 @@ jobs:
           python3 scripts/phase1_review_provenance.py --validate
       - name: Bind dispatch, annotated tag, checkout, actor, and fresh attempt
         run: |
-          [[ "$AGENTOS_RELEASE_CANDIDATE" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-rc\.[1-9][0-9]*$ ]]
+          [[ "$STARLINGS_RELEASE_CANDIDATE" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-rc\.[1-9][0-9]*$ ]]
           [[ "$GITHUB_ACTOR" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,38}$ ]]
           test "$GITHUB_RUN_ATTEMPT" = "1"
-          test "$GITHUB_REF" = "refs/tags/${AGENTOS_RELEASE_CANDIDATE}"
-          test "$(git cat-file -t "$AGENTOS_RELEASE_CANDIDATE")" = "tag"
-          test "$(git rev-list -n 1 "$AGENTOS_RELEASE_CANDIDATE")" = "$GITHUB_SHA"
+          test "$GITHUB_REF" = "refs/tags/${STARLINGS_RELEASE_CANDIDATE}"
+          test "$(git cat-file -t "$STARLINGS_RELEASE_CANDIDATE")" = "tag"
+          test "$(git rev-list -n 1 "$STARLINGS_RELEASE_CANDIDATE")" = "$GITHUB_SHA"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git diff --quiet
           git diff --cached --quiet
@@ -88,16 +88,16 @@ jobs:
           test "$(jq -r .head_sha <<<"$current")" = "$GITHUB_SHA"
           test "$(jq -r .status <<<"$current")" = "completed"
           test "$(jq -r .conclusion <<<"$current")" = "success"
-          artifact_name="phase1-campaign-${AGENTOS_RELEASE_CANDIDATE}-${GITHUB_SHA}"
+          artifact_name="phase1-campaign-${STARLINGS_RELEASE_CANDIDATE}-${GITHUB_SHA}"
           gh run download "$PHASE1_CAMPAIGN_RUN_ID" \
             --repo "$GITHUB_REPOSITORY" \
             --name "$artifact_name" \
             --dir "$campaign_dir"
           python3 scripts/phase1_campaign_provenance.py \
             --campaign "$campaign_dir/campaign.json" \
-            --release-candidate "$AGENTOS_RELEASE_CANDIDATE" \
+            --release-candidate "$STARLINGS_RELEASE_CANDIDATE" \
             --expected-commit "$GITHUB_SHA" \
-            --expected-environment "$AGENTOS_QUALIFICATION_ENVIRONMENT" \
+            --expected-environment "$STARLINGS_QUALIFICATION_ENVIRONMENT" \
             --expected-campaign-run-id "$PHASE1_CAMPAIGN_RUN_ID" \
             --plan-output target/phase1/campaign/plan.json
           metadata_file="$(jq -r .run.metadata_file \
@@ -114,9 +114,9 @@ jobs:
           metadata_file="$(jq -r .run.metadata_file "$plan")"
           python3 scripts/phase1_campaign_provenance.py \
             --campaign target/phase1/campaign/artifact/campaign.json \
-            --release-candidate "$AGENTOS_RELEASE_CANDIDATE" \
+            --release-candidate "$STARLINGS_RELEASE_CANDIDATE" \
             --expected-commit "$GITHUB_SHA" \
-            --expected-environment "$AGENTOS_QUALIFICATION_ENVIRONMENT" \
+            --expected-environment "$STARLINGS_QUALIFICATION_ENVIRONMENT" \
             --expected-campaign-run-id "$PHASE1_CAMPAIGN_RUN_ID" \
             --plan "$plan" \
             --repository "$GITHUB_REPOSITORY" \
@@ -126,11 +126,11 @@ jobs:
             --output target/qualification/phase1-campaign-provenance.json
       - name: Require the reviewer-controlled evidence drop
         run: |
-          test -n "$AGENTOS_PHASE1_REVIEW_DIR"
-          [[ "$AGENTOS_PHASE1_REVIEW_DIR" = /* ]]
-          test -d "$AGENTOS_PHASE1_REVIEW_DIR"
-          test ! -L "$AGENTOS_PHASE1_REVIEW_DIR"
-          review_dir="$(realpath "$AGENTOS_PHASE1_REVIEW_DIR")"
+          test -n "$STARLINGS_PHASE1_REVIEW_DIR"
+          [[ "$STARLINGS_PHASE1_REVIEW_DIR" = /* ]]
+          test -d "$STARLINGS_PHASE1_REVIEW_DIR"
+          test ! -L "$STARLINGS_PHASE1_REVIEW_DIR"
+          review_dir="$(realpath "$STARLINGS_PHASE1_REVIEW_DIR")"
           case "$review_dir" in
             "$GITHUB_WORKSPACE"|"$GITHUB_WORKSPACE"/*)
               echo "Review evidence must remain outside the source checkout" >&2
@@ -150,14 +150,14 @@ jobs:
             --campaign-provenance \
               target/qualification/phase1-campaign-provenance.json \
             --observation \
-              "${AGENTOS_PHASE1_REVIEW_DIR}/phase1-review-observation.json" \
+              "${STARLINGS_PHASE1_REVIEW_DIR}/phase1-review-observation.json" \
             --actor "$GITHUB_ACTOR" \
             --repository "$GITHUB_REPOSITORY" \
             --run-id "$GITHUB_RUN_ID" \
             --run-attempt "$GITHUB_RUN_ATTEMPT" \
-            --release-candidate "$AGENTOS_RELEASE_CANDIDATE" \
+            --release-candidate "$STARLINGS_RELEASE_CANDIDATE" \
             --expected-commit "$GITHUB_SHA" \
-            --expected-environment "$AGENTOS_QUALIFICATION_ENVIRONMENT" \
+            --expected-environment "$STARLINGS_QUALIFICATION_ENVIRONMENT" \
             --expected-campaign-run-id "$PHASE1_CAMPAIGN_RUN_ID" \
             --output target/qualification/phase1-review.json \
             --require-approved
@@ -176,7 +176,7 @@ jobs:
             printf '### Restricted Phase 1 independent review\n\n'
             printf -- '- Commit: `%s`\n' "$GITHUB_SHA"
             printf -- '- Release candidate: `%s`\n' \
-              "$AGENTOS_RELEASE_CANDIDATE"
+              "$STARLINGS_RELEASE_CANDIDATE"
             printf -- '- Decision: `%s`\n' "$(jq -r .decision "$report")"
             printf -- '- Review attempt: `%s`\n' \
               "$(jq -r .review_workflow.run_attempt "$report")"

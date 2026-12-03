@@ -3,10 +3,10 @@
 //! Installs a `tracing_subscriber` fmt subscriber so the kernel's existing
 //! `tracing::info!/warn!` lines (persistence, auth, …) actually emit. Driven by
 //! `RUST_LOG` (env-filter), defaulting to `info`. Set `LOG_FORMAT=json` (or
-//! `AGENT_LOG_FORMAT=json`) to emit machine-readable JSON for log ingestion;
+//! `STARLINGS_LOG_FORMAT=json`) to emit machine-readable JSON for log ingestion;
 //! any other value (or unset) keeps the human-readable format.
 //!
-//! Shared by both `main.rs` (the `agent` CLI) and `bin/agent-server.rs` via a
+//! Shared by both `main.rs` (the `starlings` CLI) and `bin/starlings-server.rs` via a
 //! `#[path]` include, so the two entry points initialize logging identically.
 
 use tracing_subscriber::EnvFilter;
@@ -39,13 +39,13 @@ pub fn init_logging() {
 }
 
 /// Read the requested log format from `LOG_FORMAT`, falling back to
-/// `AGENT_LOG_FORMAT`. Returns the lowercased value, or `None` if unset/empty.
+/// `STARLINGS_LOG_FORMAT`. Returns the lowercased value, or `None` if unset/empty.
 fn log_format() -> Option<String> {
     let raw = std::env::var("LOG_FORMAT")
         .ok()
         .filter(|s| !s.is_empty())
         .or_else(|| {
-            std::env::var("AGENT_LOG_FORMAT")
+            std::env::var("STARLINGS_LOG_FORMAT")
                 .ok()
                 .filter(|s| !s.is_empty())
         });

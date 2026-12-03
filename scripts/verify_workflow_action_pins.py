@@ -90,7 +90,7 @@ def remote_pin_failures(
             headers={
                 "Accept": "application/vnd.github+json",
                 "Authorization": f"Bearer {token}",
-                "User-Agent": "AIagentOS-action-pin-verifier",
+                "User-Agent": "Starlings-action-pin-verifier",
                 "X-GitHub-Api-Version": "2022-11-28",
             },
         )

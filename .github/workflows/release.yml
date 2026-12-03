@@ -148,7 +148,7 @@ jobs:
       - name: Generate desktop bundle CycloneDX SBOM
         run: >-
           syft dir:target/${{ matrix.target }}/release/bundle
-          -o "cyclonedx-json=dist/agentos-${ARTIFACT_VERSION}-desktop-${{ matrix.platform }}.cdx.json"
+          -o "cyclonedx-json=dist/starlings-${ARTIFACT_VERSION}-desktop-${{ matrix.platform }}.cdx.json"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: release-desktop-${{ matrix.platform }}
@@ -213,13 +213,13 @@ jobs:
           echo "RUSTFLAGS=${rustflags}" >> "$GITHUB_ENV"
       - name: Build twice from clean target directories at one stable path
         run: |
-          CARGO_TARGET_DIR=target-repro cargo build --release --locked --target "${{ matrix.target }}" -p agent-cli --bins -p agent-tui -p coding-agent --bin agent-code
+          CARGO_TARGET_DIR=target-repro cargo build --release --locked --target "${{ matrix.target }}" -p starlings-cli --bins -p starlings-tui -p coding-agent --bin starlings-code
           mv target-repro target-a
-          CARGO_TARGET_DIR=target-repro cargo build --release --locked --target "${{ matrix.target }}" -p agent-cli --bins -p agent-tui -p coding-agent --bin agent-code
+          CARGO_TARGET_DIR=target-repro cargo build --release --locked --target "${{ matrix.target }}" -p starlings-cli --bins -p starlings-tui -p coding-agent --bin starlings-code
       - name: Prove binaries are byte-for-byte reproducible
         run: |
           reproducible=1
-          for binary in agent agent-server agent-tui agentctl agent-code; do
+          for binary in starlings starlings-server starlings-tui starlingsctl starlings-code; do
             first="target-a/${{ matrix.target }}/release/${binary}${{ matrix.extension }}"
             second="target-repro/${{ matrix.target }}/release/${binary}${{ matrix.extension }}"
             if ! cmp -s "$first" "$second"; then
@@ -233,7 +233,7 @@ jobs:
       - name: Verify native architecture and exact executable versions
         if: runner.os != 'Windows'
         run: |
-          for binary in agent agent-server agent-tui agentctl agent-code; do
+          for binary in starlings starlings-server starlings-tui starlingsctl starlings-code; do
             path="target-a/${{ matrix.target }}/release/${binary}"
             file "$path"
             case "${{ matrix.target }}" in
@@ -247,10 +247,10 @@ jobs:
       - name: Create deterministic archive
         run: |
           mkdir -p dist/stage
-          for binary in agent agent-server agent-tui agentctl agent-code; do
+          for binary in starlings starlings-server starlings-tui starlingsctl starlings-code; do
             cp "target-a/${{ matrix.target }}/release/${binary}${{ matrix.extension }}" dist/stage/
           done
-          artifact="agentos-${ARTIFACT_VERSION}-${{ matrix.target }}.zip"
+          artifact="starlings-${ARTIFACT_VERSION}-${{ matrix.target }}.zip"
           python - "$artifact" <<'PY'
           import pathlib, stat, sys, zipfile
           name = sys.argv[1]
@@ -266,7 +266,7 @@ jobs:
       - uses: anchore/sbom-action/download-syft@3ad7283483fc7af8ff2b4ea19663c2d5ca935e26 # v0.24.2
       - name: Generate CycloneDX SBOM
         run: |
-          artifact="agentos-${ARTIFACT_VERSION}-${{ matrix.target }}"
+          artifact="starlings-${ARTIFACT_VERSION}-${{ matrix.target }}"
           syft dir:dist/stage -o "cyclonedx-json=dist/${artifact}.cdx.json"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -283,14 +283,14 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Build pinned-base agent-server image
-        run: docker build --pull -t agentos:${ARTIFACT_VERSION} .
+      - name: Build pinned-base starlings-server image
+        run: docker build --pull -t starlings:${ARTIFACT_VERSION} .
       - name: Verify non-root boot and durable application data
         run: |
-          docker volume create agentos-release-data
-          docker run -d --name agentos-release -p 127.0.0.1:7777:7777 \
-            -e AGENT_SERVER_ALLOW_INSECURE_REMOTE=1 -v agentos-release-data:/data \
-            agentos:${ARTIFACT_VERSION} agent-server 0.0.0.0:7777
+          docker volume create starlings-release-data
+          docker run -d --name starlings-release -p 127.0.0.1:7777:7777 \
+            -e STARLINGS_SERVER_ALLOW_INSECURE_REMOTE=1 -v starlings-release-data:/data \
+            starlings:${ARTIFACT_VERSION} starlings-server 0.0.0.0:7777
           for i in $(seq 1 30); do
             if printf '{"op":"node_info"}\n' | nc -w2 127.0.0.1 7777 | grep -q '"status":"node_info"'; then
               healthy=1
@@ -299,12 +299,12 @@ jobs:
             sleep 2
           done
           test "${healthy:-0}" = "1"
-          test "$(docker exec agentos-release id -u)" = "10001"
+          test "$(docker exec starlings-release id -u)" = "10001"
           create_reply="$(printf '{"op":"create_agent","name":"release-persistence","task":"qualification","provider":"stub","profile":"standard","priority":3}\n' | nc -w5 127.0.0.1 7777)"
           agent_id="$(jq -er 'select(.status == "agent_created") | .id' <<< "$create_reply")"
           put_reply="$(printf '{"op":"storage_put","agent_id":"%s","key":"release-proof","value":"survived"}\n' "$agent_id" | nc -w5 127.0.0.1 7777)"
           test "$(jq -r .status <<< "$put_reply")" = "storage_ok"
-          docker restart agentos-release
+          docker restart starlings-release
           for i in $(seq 1 30); do
             if printf '{"op":"node_info"}\n' | nc -w2 127.0.0.1 7777 | grep -q '"status":"node_info"'; then
               restarted=1
@@ -318,18 +318,18 @@ jobs:
           test "$(jq -r .value <<< "$get_reply")" = "survived"
       - uses: anchore/sbom-action/download-syft@3ad7283483fc7af8ff2b4ea19663c2d5ca935e26 # v0.24.2
       - name: Generate container SPDX SBOM
-        run: syft agentos:${ARTIFACT_VERSION} -o spdx-json=agentos-${ARTIFACT_VERSION}-container.spdx.json
+        run: syft starlings:${ARTIFACT_VERSION} -o spdx-json=starlings-${ARTIFACT_VERSION}-container.spdx.json
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: release-container
-          path: agentos-${{ env.ARTIFACT_VERSION }}-container.spdx.json
+          path: starlings-${{ env.ARTIFACT_VERSION }}-container.spdx.json
           if-no-files-found: error
       - name: Diagnostics and cleanup
         if: always()
         run: |
-          docker logs agentos-release || true
-          docker rm -f agentos-release || true
-          docker volume rm agentos-release-data || true
+          docker logs starlings-release || true
+          docker rm -f starlings-release || true
+          docker volume rm starlings-release-data || true
 
   assemble:
     name: Checksums, signatures, and provenance

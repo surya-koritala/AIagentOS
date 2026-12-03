@@ -96,11 +96,11 @@ installation.
 The public Rust SDK exposes the complete authenticated lifecycle:
 
 ```rust,no_run
-use agent_sdk::{KernelClient, PackageArchive, PackageSigningKey};
+use starlings_sdk::{KernelClient, PackageArchive, PackageSigningKey};
 
 # async fn example(
 #     client: &mut KernelClient,
-#     payload: agent_sdk::PackagePayload,
+#     payload: starlings_sdk::PackagePayload,
 # ) -> Result<(), Box<dyn std::error::Error>> {
 let (signer, _pkcs8_secret) =
     PackageSigningKey::generate("publisher-user-id", "release-2026")?;

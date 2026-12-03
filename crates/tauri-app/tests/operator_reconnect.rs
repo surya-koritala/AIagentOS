@@ -1,9 +1,9 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use agent_sdk::KernelClient;
 use kernel::syscall_server::SyscallServer;
 use kernel::AgentKernelImpl;
+use starlings_sdk::KernelClient;
 use tauri_app::DesktopClient;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};

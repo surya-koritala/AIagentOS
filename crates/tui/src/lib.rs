@@ -1,13 +1,13 @@
-//! `agent-tui` — Rust terminal UI for AI Agent OS.
+//! `starlings-tui` — Rust terminal UI for Starlings.
 //!
 //! The library exposes the render-free [`app`] state machine (so it can be
-//! unit/integration tested); the `agent-tui` binary (`src/main.rs`) wires it to
+//! unit/integration tested); the `starlings-tui` binary (`src/main.rs`) wires it to
 //! a terminal and the kernel syscall server.
 
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 
-use agent_sdk::{ConnectionProfile, KernelClient, MessageResult, MessageStreamEvent, SdkError};
+use starlings_sdk::{ConnectionProfile, KernelClient, MessageResult, MessageStreamEvent, SdkError};
 use tokio::sync::Mutex;
 
 pub mod app;

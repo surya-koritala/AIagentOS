@@ -1798,7 +1798,7 @@ mod tests {
         let agent = uuid::Uuid::new_v4();
         permissions.assign_profile(agent, &"full-access".into());
         let root = std::env::temp_dir().join(format!(
-            "agentos-cancel-filesystem-{}",
+            "starlings-cancel-filesystem-{}",
             uuid::Uuid::new_v4()
         ));
         let sandbox = sandboxes
@@ -2021,7 +2021,7 @@ mod tests {
             .unwrap();
         let agent = uuid::Uuid::new_v4();
         perms.assign_profile(agent, &"full-access".to_string());
-        let root = std::env::temp_dir().join(format!("agentos-broker-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("starlings-broker-{}", uuid::Uuid::new_v4()));
         let sandbox = sandboxes
             .create_sandbox(
                 agent,
@@ -2066,8 +2066,10 @@ mod tests {
             .unwrap();
         let agent = uuid::Uuid::new_v4();
         perms.assign_profile(agent, &"full-access".to_string());
-        let root =
-            std::env::temp_dir().join(format!("agentos-broker-relative-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!(
+            "starlings-broker-relative-{}",
+            uuid::Uuid::new_v4()
+        ));
         let sandbox = sandboxes
             .create_sandbox(
                 agent,
@@ -2122,9 +2124,9 @@ mod tests {
         let agent = uuid::Uuid::new_v4();
         perms.assign_profile(agent, &"full-access".to_string());
         let root =
-            std::env::temp_dir().join(format!("agentos-broker-trusted-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("starlings-broker-trusted-{}", uuid::Uuid::new_v4()));
         let outside = std::env::temp_dir().join(format!(
-            "agentos-broker-trusted-outside-{}",
+            "starlings-broker-trusted-outside-{}",
             uuid::Uuid::new_v4()
         ));
         let sandbox = sandboxes
@@ -2226,7 +2228,7 @@ mod tests {
         let agent = uuid::Uuid::new_v4();
         permissions.assign_profile(agent, &"full-access".into());
         let root =
-            std::env::temp_dir().join(format!("agentos-private-dns-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("starlings-private-dns-{}", uuid::Uuid::new_v4()));
         let sandbox = sandboxes
             .create_sandbox(
                 agent,
@@ -2291,7 +2293,7 @@ mod tests {
         let untrusted = uuid::Uuid::new_v4();
         permissions.assign_profile(untrusted, &"full-access".into());
         let untrusted_root = std::env::temp_dir().join(format!(
-            "agentos-untrusted-surfaces-{}",
+            "starlings-untrusted-surfaces-{}",
             uuid::Uuid::new_v4()
         ));
         let untrusted_sandbox = sandboxes
@@ -2352,8 +2354,10 @@ mod tests {
 
         let trusted = uuid::Uuid::new_v4();
         permissions.assign_profile(trusted, &"full-access".into());
-        let trusted_root =
-            std::env::temp_dir().join(format!("agentos-trusted-surfaces-{}", uuid::Uuid::new_v4()));
+        let trusted_root = std::env::temp_dir().join(format!(
+            "starlings-trusted-surfaces-{}",
+            uuid::Uuid::new_v4()
+        ));
         let trusted_sandbox = sandboxes
             .create_sandbox(
                 trusted,
@@ -2509,8 +2513,10 @@ mod tests {
 
         let agent = uuid::Uuid::new_v4();
         permissions.assign_profile(agent, &"standard".into());
-        let root =
-            std::env::temp_dir().join(format!("agentos-approved-delete-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!(
+            "starlings-approved-delete-{}",
+            uuid::Uuid::new_v4()
+        ));
         let sandbox = sandboxes
             .create_sandbox(
                 agent,

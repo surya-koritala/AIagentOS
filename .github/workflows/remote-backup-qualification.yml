@@ -16,8 +16,8 @@ env:
   QUALIFICATION_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
   MINIO_SOURCE_COMMIT: 7aac2a2c5b7c882e68c1ce017d8256be2feea27f
   MC_SOURCE_COMMIT: 77f82e18b5401a65958f1619df6ebb994634bd88
-  AWS_ACCESS_KEY_ID: agentosqualifier
-  AWS_SECRET_ACCESS_KEY: agentosqualificationsecret
+  AWS_ACCESS_KEY_ID: starlingsqualifier
+  AWS_SECRET_ACCESS_KEY: starlingsqualificationsecret
   AWS_REGION: us-east-1
 
 concurrency:
@@ -54,17 +54,17 @@ jobs:
               --target "minio-${component}" \
               --build-arg "MINIO_SOURCE_COMMIT=$MINIO_SOURCE_COMMIT" \
               --build-arg "MC_SOURCE_COMMIT=$MC_SOURCE_COMMIT" \
-              --tag "agentos-minio-${component}:qualification" .
+              --tag "starlings-minio-${component}:qualification" .
             digest="$(docker image inspect --format '{{.Id}}' \
-              "agentos-minio-${component}:qualification")"
+              "starlings-minio-${component}:qualification")"
             [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
             printf '%s=%s\n' "$component" "$digest" >> "$GITHUB_OUTPUT"
           done
           jq -n \
             --arg server_commit "$MINIO_SOURCE_COMMIT" \
             --arg client_commit "$MC_SOURCE_COMMIT" \
-            --arg server_image "$(docker image inspect --format '{{.Id}}' agentos-minio-server:qualification)" \
-            --arg client_image "$(docker image inspect --format '{{.Id}}' agentos-minio-client:qualification)" \
+            --arg server_image "$(docker image inspect --format '{{.Id}}' starlings-minio-server:qualification)" \
+            --arg client_image "$(docker image inspect --format '{{.Id}}' starlings-minio-client:qualification)" \
             '{server_source_commit: $server_commit, client_source_commit: $client_commit,
               server_image_digest: $server_image, client_image_digest: $client_image}' \
             > target/qualification/minio-fixture-build.json
@@ -73,12 +73,12 @@ jobs:
           MINIO_SERVER_IMAGE: ${{ steps.minio-images.outputs.server }}
           MINIO_CLIENT_IMAGE: ${{ steps.minio-images.outputs.client }}
         run: |
-          docker volume create agentos-remote-backup-data
-          docker run -d --name agentos-remote-backup \
+          docker volume create starlings-remote-backup-data
+          docker run -d --name starlings-remote-backup \
             -p 127.0.0.1:9000:9000 \
             -e "MINIO_ROOT_USER=$AWS_ACCESS_KEY_ID" \
             -e "MINIO_ROOT_PASSWORD=$AWS_SECRET_ACCESS_KEY" \
-            -v agentos-remote-backup-data:/data \
+            -v starlings-remote-backup-data:/data \
             "$MINIO_SERVER_IMAGE" server /data --address :9000
           for attempt in $(seq 1 60); do
             if curl --fail --silent --show-error \
@@ -91,7 +91,7 @@ jobs:
           test "${ready:-0}" = "1"
           docker run --rm --network host \
             -e "MC_HOST_target=http://${AWS_ACCESS_KEY_ID}:${AWS_SECRET_ACCESS_KEY}@127.0.0.1:9000" \
-            "$MINIO_CLIENT_IMAGE" mb --with-lock target/agentos-qualified-backups
+            "$MINIO_CLIENT_IMAGE" mb --with-lock target/starlings-qualified-backups
       - name: Publish, hide current keys, and recover exact locked versions
         env:
           MINIO_SERVER_IMAGE: ${{ steps.minio-images.outputs.server }}
@@ -102,7 +102,7 @@ jobs:
             --bin remote-backup-qualification -- \
             --mode disposable-minio \
             --endpoint http://127.0.0.1:9000 \
-            --bucket agentos-qualified-backups \
+            --bucket starlings-qualified-backups \
             --prefix "${QUALIFICATION_SHA}/recovery-001" \
             --region "$AWS_REGION" \
             --state-dir target/qualification/remote-backup-state \
@@ -157,6 +157,6 @@ jobs:
       - name: Diagnostics and cleanup
         if: always()
         run: |
-          docker logs agentos-remote-backup || true
-          docker rm -f agentos-remote-backup || true
-          docker volume rm agentos-remote-backup-data || true
+          docker logs starlings-remote-backup || true
+          docker rm -f starlings-remote-backup || true
+          docker volume rm starlings-remote-backup-data || true

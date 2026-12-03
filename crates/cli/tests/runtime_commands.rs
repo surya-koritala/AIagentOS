@@ -110,8 +110,8 @@ impl LlmProviderAdapter for CliTestAdapter {
     }
 }
 
-fn agentctl(addr: &str, token: Option<&str>, arguments: &[&str]) -> Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_agentctl"));
+fn starlingsctl(addr: &str, token: Option<&str>, arguments: &[&str]) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_starlingsctl"));
     command.arg("--addr").arg(addr);
     if let Some(token) = token {
         command.arg("--token").arg(token);
@@ -119,7 +119,7 @@ fn agentctl(addr: &str, token: Option<&str>, arguments: &[&str]) -> Output {
     command
         .args(arguments)
         .output()
-        .expect("run agentctl command")
+        .expect("run starlingsctl command")
 }
 
 fn assert_success(output: &Output, command: &str) {
@@ -146,7 +146,7 @@ fn pause_stream_and_get_checkpoint(
     agent_id: &str,
     request_id: &str,
 ) -> String {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_agentctl"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_starlingsctl"))
         .arg("--addr")
         .arg(address)
         .arg("--token")
@@ -163,7 +163,7 @@ fn pause_stream_and_get_checkpoint(
         serde_json::from_str(&started).expect("checkpoint started frame JSON");
     assert_eq!(started["event"]["event"], "started");
 
-    let paused = agentctl(address, Some(token), &["pause", agent_id]);
+    let paused = starlingsctl(address, Some(token), &["pause", agent_id]);
     assert_success(&paused, "pause active stream");
     assert_eq!(String::from_utf8_lossy(&paused.stdout).trim(), "Paused");
 
@@ -190,7 +190,7 @@ fn pause_stream_and_get_checkpoint(
         .as_str()
         .is_some_and(|content| content.starts_with("Paused at durable checkpoint ")));
 
-    let checkpoints = agentctl(address, Some(token), &["checkpoints", agent_id]);
+    let checkpoints = starlingsctl(address, Some(token), &["checkpoints", agent_id]);
     assert_success(&checkpoints, "list durable checkpoint");
     let checkpoints = parse_json(&checkpoints);
     let checkpoints = checkpoints.as_array().expect("checkpoint array");
@@ -202,7 +202,7 @@ fn pause_stream_and_get_checkpoint(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn canonical_agentctl_covers_tenant_runtime_streams_and_operations_views() {
+async fn canonical_starlingsctl_covers_tenant_runtime_streams_and_operations_views() {
     let kernel = Arc::new(AgentKernelImpl::new().expect("kernel"));
     for (id, delayed_calls_per_provider) in [
         ("cli-fast", 0),
@@ -220,20 +220,20 @@ async fn canonical_agentctl_covers_tenant_runtime_streams_and_operations_views()
     }
 
     let tenant = kernel
-        .create_tenant("agentctl-runtime")
+        .create_tenant("starlingsctl-runtime")
         .await
         .expect("tenant");
     let user = kernel
         .register_user(
             &tenant,
             "operator",
-            "operator@agentctl-runtime.test",
+            "operator@starlingsctl-runtime.test",
             Role::User,
         )
         .await
         .expect("user");
     let token = kernel
-        .issue_api_key(&user, "agentctl-runtime")
+        .issue_api_key(&user, "starlingsctl-runtime")
         .await
         .expect("API key");
     let foreign = kernel
@@ -254,7 +254,7 @@ async fn canonical_agentctl_covers_tenant_runtime_streams_and_operations_views()
     let address = server.local_addr().expect("server address").to_string();
     let server_task = tokio::spawn(server.serve());
 
-    let created = agentctl(
+    let created = starlingsctl(
         &address,
         Some(&token),
         &[
@@ -279,13 +279,13 @@ async fn canonical_agentctl_covers_tenant_runtime_streams_and_operations_views()
         Some(tenant.clone()),
     );
 
-    let list = agentctl(&address, Some(&token), &["list"]);
+    let list = starlingsctl(&address, Some(&token), &["list"]);
     assert_success(&list, "list");
     let list_text = String::from_utf8_lossy(&list.stdout);
     assert!(list_text.contains(&agent_id));
     assert!(!list_text.contains(&foreign.id.to_string()));
 
-    let inspect = agentctl(&address, Some(&token), &["inspect"]);
+    let inspect = starlingsctl(&address, Some(&token), &["inspect"]);
     assert_success(&inspect, "inspect");
     let inspect_json = parse_json(&inspect);
     assert_eq!(inspect_json["scope"], format!("tenant:{tenant}"));
@@ -295,14 +295,14 @@ async fn canonical_agentctl_covers_tenant_runtime_streams_and_operations_views()
     assert!(inspect_json["services"].is_null());
     assert!(inspect_json["system_metrics"].is_null());
 
-    let capabilities = agentctl(&address, Some(&token), &["capabilities", &agent_id]);
+    let capabilities = starlingsctl(&address, Some(&token), &["capabilities", &agent_id]);
     assert_success(&capabilities, "capabilities");
     let capabilities = parse_json(&capabilities);
     assert!(capabilities["pid"].as_u64().is_some());
     assert!(capabilities["capabilities"].is_array());
     assert!(capabilities["namespaces"].is_array());
 
-    let providers = agentctl(&address, Some(&token), &["providers"]);
+    let providers = starlingsctl(&address, Some(&token), &["providers"]);
     assert_success(&providers, "providers");
     let providers = parse_json(&providers);
     assert!(providers
@@ -313,17 +313,17 @@ async fn canonical_agentctl_covers_tenant_runtime_streams_and_operations_views()
             && provider["available"] == true
             && provider["capabilities"]["native_streaming"] == true));
 
-    let message = agentctl(
+    let message = starlingsctl(
         &address,
         Some(&token),
-        &["message", &agent_id, "hello from agentctl"],
+        &["message", &agent_id, "hello from starlingsctl"],
     );
     assert_success(&message, "message");
     let message = parse_json(&message);
     assert_eq!(message["content"], "response from cli-fast");
     assert_eq!(message["tokens"], 7);
 
-    let stream = agentctl(
+    let stream = starlingsctl(
         &address,
         Some(&token),
         &["stream", "runtime-stream-1", &agent_id, "stream this"],
@@ -345,11 +345,11 @@ async fn canonical_agentctl_covers_tenant_runtime_streams_and_operations_views()
         "completed"
     );
 
-    let checkpoints = agentctl(&address, Some(&token), &["checkpoints", &agent_id]);
+    let checkpoints = starlingsctl(&address, Some(&token), &["checkpoints", &agent_id]);
     assert_success(&checkpoints, "checkpoints");
     assert_eq!(parse_json(&checkpoints), serde_json::json!([]));
 
-    let protocol = agentctl(&address, Some(&token), &["protocol"]);
+    let protocol = starlingsctl(&address, Some(&token), &["protocol"]);
     assert_success(&protocol, "protocol");
     let protocol = parse_json(&protocol);
     assert_eq!(
@@ -360,17 +360,17 @@ async fn canonical_agentctl_covers_tenant_runtime_streams_and_operations_views()
         .as_array()
         .is_some_and(|items| !items.is_empty()));
 
-    let metrics = agentctl(&address, None, &["metrics"]);
+    let metrics = starlingsctl(&address, None, &["metrics"]);
     assert_success(&metrics, "metrics");
     let metrics = String::from_utf8_lossy(&metrics.stdout);
-    assert!(metrics.contains("# TYPE agentos_agents gauge"));
-    assert!(metrics.contains("# TYPE agentos_syscall_gate_total counter"));
-    let denied_metrics = agentctl(&address, Some(&token), &["metrics"]);
+    assert!(metrics.contains("# TYPE starlings_agents gauge"));
+    assert!(metrics.contains("# TYPE starlings_syscall_gate_total counter"));
+    let denied_metrics = starlingsctl(&address, Some(&token), &["metrics"]);
     assert!(!denied_metrics.status.success());
     assert!(denied_metrics.stdout.is_empty());
     assert!(String::from_utf8_lossy(&denied_metrics.stderr).contains("AuthorizationDenied"));
 
-    let checkpoint_created = agentctl(
+    let checkpoint_created = starlingsctl(
         &address,
         Some(&token),
         &[
@@ -400,7 +400,7 @@ async fn canonical_agentctl_covers_tenant_runtime_streams_and_operations_views()
     })
     .await
     .expect("checkpoint pause task");
-    let resumed = agentctl(
+    let resumed = starlingsctl(
         &address,
         Some(&token),
         &["checkpoint-resume", &checkpoint_agent_id, &checkpoint_id],
@@ -414,7 +414,7 @@ async fn canonical_agentctl_covers_tenant_runtime_streams_and_operations_views()
         "response from cli-checkpoint-resume"
     );
 
-    let delete_created = agentctl(
+    let delete_created = starlingsctl(
         &address,
         Some(&token),
         &[
@@ -444,18 +444,18 @@ async fn canonical_agentctl_covers_tenant_runtime_streams_and_operations_views()
     })
     .await
     .expect("checkpoint delete pause task");
-    let deleted = agentctl(
+    let deleted = starlingsctl(
         &address,
         Some(&token),
         &["checkpoint-delete", &delete_agent_id, &delete_checkpoint_id],
     );
     assert_success(&deleted, "checkpoint-delete");
     assert_eq!(parse_json(&deleted)["deleted"], true);
-    let after_delete = agentctl(&address, Some(&token), &["checkpoints", &delete_agent_id]);
+    let after_delete = starlingsctl(&address, Some(&token), &["checkpoints", &delete_agent_id]);
     assert_success(&after_delete, "checkpoints after delete");
     assert_eq!(parse_json(&after_delete), serde_json::json!([]));
 
-    let slow_created = agentctl(
+    let slow_created = starlingsctl(
         &address,
         Some(&token),
         &[
@@ -476,7 +476,7 @@ async fn canonical_agentctl_covers_tenant_runtime_streams_and_operations_views()
     let cancellation_address = address.clone();
     let cancellation_token = token.clone();
     tokio::task::spawn_blocking(move || {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_agentctl"))
+        let mut child = Command::new(env!("CARGO_BIN_EXE_starlingsctl"))
             .arg("--addr")
             .arg(&cancellation_address)
             .arg("--token")
@@ -498,7 +498,7 @@ async fn canonical_agentctl_covers_tenant_runtime_streams_and_operations_views()
             serde_json::from_str(&started).expect("started frame JSON");
         assert_eq!(started["event"]["event"], "started");
 
-        let cancelled = agentctl(
+        let cancelled = starlingsctl(
             &cancellation_address,
             Some(&cancellation_token),
             &["cancel", "runtime-cancel-1", &slow_agent_id],
@@ -532,7 +532,7 @@ async fn canonical_agentctl_covers_tenant_runtime_streams_and_operations_views()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn agentctl_clone_creates_a_resumable_branch_with_attenuated_capabilities() {
+async fn starlingsctl_clone_creates_a_resumable_branch_with_attenuated_capabilities() {
     let kernel = Arc::new(AgentKernelImpl::new().unwrap());
     kernel
         .register_provider(Arc::new(CliTestAdapter {
@@ -546,21 +546,21 @@ async fn agentctl_clone_creates_a_resumable_branch_with_attenuated_capabilities(
         .unwrap();
     let address = server.local_addr().unwrap().to_string();
     let task = tokio::spawn(server.serve());
-    let created = agentctl(
+    let created = starlingsctl(
         &address,
         None,
         &["create", "CLI parent", "branch history", "cli-clone"],
     );
     assert_success(&created, "create parent");
     let parent = parse_json(&created)["id"].as_str().unwrap().to_string();
-    let message = agentctl(
+    let message = starlingsctl(
         &address,
         None,
         &["message", &parent, "original parent prompt"],
     );
     assert_success(&message, "parent message");
     let child = kernel::AgentId::new_v4().to_string();
-    let cloned = agentctl(
+    let cloned = starlingsctl(
         &address,
         None,
         &["clone", &parent, &child, "CLI branch", "CAP_EXEC"],
@@ -570,18 +570,18 @@ async fn agentctl_clone_creates_a_resumable_branch_with_attenuated_capabilities(
     assert_eq!(result["child_id"], child);
     assert_eq!(result["inherited_handles"], 0);
     assert!(result["snapshot"].is_object());
-    let capabilities = agentctl(&address, None, &["capabilities", &child]);
+    let capabilities = starlingsctl(&address, None, &["capabilities", &child]);
     assert_success(&capabilities, "child capabilities");
     assert!(!parse_json(&capabilities)["capabilities"]
         .as_array()
         .unwrap()
         .iter()
         .any(|cap| cap == "CAP_EXEC"));
-    let message = agentctl(&address, None, &["message", &child, "continue branch"]);
+    let message = starlingsctl(&address, None, &["message", &child, "continue branch"]);
     assert_success(&message, "child message");
     assert_eq!(parse_json(&message)["tokens"], 7);
     for id in [&parent, &child] {
-        assert_success(&agentctl(&address, None, &["stop", id]), "stop");
+        assert_success(&starlingsctl(&address, None, &["stop", id]), "stop");
     }
     task.abort();
     let _ = task.await;

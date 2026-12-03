@@ -4,7 +4,9 @@ fn main() {
     let version = std::env::args()
         .nth(1)
         .unwrap_or_else(|| {
-            eprintln!("usage: cargo run -p kernel --example export-wire-fixtures -- <version>");
+            eprintln!(
+                "usage: cargo run -p starlings-kernel --example export-wire-fixtures -- <version>"
+            );
             std::process::exit(2);
         })
         .parse::<u32>()

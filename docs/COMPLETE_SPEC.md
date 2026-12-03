@@ -264,12 +264,12 @@ This is the exhaustive list of everything that needs to exist for Starlings to b
 - [ ] Handle startup failures
 
 ### 6.3 Service Management
-- [ ] `agentctl start <name>` — start a service
-- [ ] `agentctl stop <name>` — stop a service
-- [ ] `agentctl restart <name>` — restart
-- [ ] `agentctl status` — show all services
-- [ ] `agentctl logs <name>` — show agent logs
-- [ ] `agentctl enable/disable` — auto-start on boot
+- [ ] `starlingsctl start <name>` — start a service
+- [ ] `starlingsctl stop <name>` — stop a service
+- [ ] `starlingsctl restart <name>` — restart
+- [ ] `starlingsctl status` — show all services
+- [ ] `starlingsctl logs <name>` — show agent logs
+- [ ] `starlingsctl enable/disable` — auto-start on boot
 
 ### 6.4 Restart Policies
 - [ ] `always` — restart unconditionally

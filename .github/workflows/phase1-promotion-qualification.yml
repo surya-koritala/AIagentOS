@@ -37,8 +37,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  AGENTOS_RELEASE_CANDIDATE: ${{ inputs.release_candidate }}
-  AGENTOS_QUALIFICATION_ENVIRONMENT: ${{ inputs.environment_id }}
+  STARLINGS_RELEASE_CANDIDATE: ${{ inputs.release_candidate }}
+  STARLINGS_QUALIFICATION_ENVIRONMENT: ${{ inputs.environment_id }}
   LINUX_CLI_RC_RUN_ID: ${{ inputs.linux_cli_rc_run_id }}
   PHASE1_CAMPAIGN_RUN_ID: ${{ inputs.phase1_campaign_run_id }}
   PHASE1_REVIEW_RUN_ID: ${{ inputs.phase1_review_run_id }}
@@ -49,13 +49,13 @@ jobs:
     uses: ./.github/workflows/protected-qualification-plan.yml
     with:
       profile: phase1-promotion
-      enabled: ${{ vars.AGENTOS_CAPACITY_QUALIFICATION_ENABLED }}
+      enabled: ${{ vars.STARLINGS_CAPACITY_QUALIFICATION_ENABLED }}
 
   exact-release-candidate-promotion:
     name: Exact-RC independently reviewed Phase 1 decision
     needs: qualification-plan
     if: needs.qualification-plan.outputs.ready == 'true'
-    runs-on: [self-hosted, linux, x64, agentos-capacity]
+    runs-on: [self-hosted, linux, x64, starlings-capacity]
     timeout-minutes: 20
     environment: capacity-qualification
     steps:
@@ -72,10 +72,10 @@ jobs:
           python3 scripts/linux_cli_rc_qualification.py --help >/dev/null
       - name: Bind dispatch, annotated tag, checkout, and release candidate
         run: |
-          [[ "$AGENTOS_RELEASE_CANDIDATE" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-rc\.[1-9][0-9]*$ ]]
-          test "$GITHUB_REF" = "refs/tags/${AGENTOS_RELEASE_CANDIDATE}"
-          test "$(git cat-file -t "$AGENTOS_RELEASE_CANDIDATE")" = "tag"
-          test "$(git rev-list -n 1 "$AGENTOS_RELEASE_CANDIDATE")" = "$GITHUB_SHA"
+          [[ "$STARLINGS_RELEASE_CANDIDATE" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-rc\.[1-9][0-9]*$ ]]
+          test "$GITHUB_REF" = "refs/tags/${STARLINGS_RELEASE_CANDIDATE}"
+          test "$(git cat-file -t "$STARLINGS_RELEASE_CANDIDATE")" = "tag"
+          test "$(git rev-list -n 1 "$STARLINGS_RELEASE_CANDIDATE")" = "$GITHUB_SHA"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git diff --quiet
           git diff --cached --quiet
@@ -109,16 +109,16 @@ jobs:
           test "$(jq -r .head_sha <<<"$current")" = "$GITHUB_SHA"
           test "$(jq -r .status <<<"$current")" = "completed"
           test "$(jq -r .conclusion <<<"$current")" = "success"
-          artifact_name="phase1-campaign-${AGENTOS_RELEASE_CANDIDATE}-${GITHUB_SHA}"
+          artifact_name="phase1-campaign-${STARLINGS_RELEASE_CANDIDATE}-${GITHUB_SHA}"
           gh run download "$PHASE1_CAMPAIGN_RUN_ID" \
             --repo "$GITHUB_REPOSITORY" \
             --name "$artifact_name" \
             --dir "$campaign_dir"
           python3 scripts/phase1_campaign_provenance.py \
             --campaign "$campaign_dir/campaign.json" \
-            --release-candidate "$AGENTOS_RELEASE_CANDIDATE" \
+            --release-candidate "$STARLINGS_RELEASE_CANDIDATE" \
             --expected-commit "$GITHUB_SHA" \
-            --expected-environment "$AGENTOS_QUALIFICATION_ENVIRONMENT" \
+            --expected-environment "$STARLINGS_QUALIFICATION_ENVIRONMENT" \
             --expected-campaign-run-id "$PHASE1_CAMPAIGN_RUN_ID" \
             --plan-output target/phase1/campaign/plan.json
           metadata_file="$(jq -r .run.metadata_file \
@@ -135,9 +135,9 @@ jobs:
           metadata_file="$(jq -r .run.metadata_file "$plan")"
           python3 scripts/phase1_campaign_provenance.py \
             --campaign target/phase1/campaign/artifact/campaign.json \
-            --release-candidate "$AGENTOS_RELEASE_CANDIDATE" \
+            --release-candidate "$STARLINGS_RELEASE_CANDIDATE" \
             --expected-commit "$GITHUB_SHA" \
-            --expected-environment "$AGENTOS_QUALIFICATION_ENVIRONMENT" \
+            --expected-environment "$STARLINGS_QUALIFICATION_ENVIRONMENT" \
             --expected-campaign-run-id "$PHASE1_CAMPAIGN_RUN_ID" \
             --plan "$plan" \
             --repository "$GITHUB_REPOSITORY" \
@@ -162,7 +162,7 @@ jobs:
           test "$(jq -r .head_sha <<<"$current")" = "$GITHUB_SHA"
           test "$(jq -r .status <<<"$current")" = "completed"
           test "$(jq -r .conclusion <<<"$current")" = "success"
-          artifact_name="phase1-independent-review-${AGENTOS_RELEASE_CANDIDATE}-${GITHUB_SHA}"
+          artifact_name="phase1-independent-review-${STARLINGS_RELEASE_CANDIDATE}-${GITHUB_SHA}"
           gh run download "$PHASE1_REVIEW_RUN_ID" \
             --repo "$GITHUB_REPOSITORY" \
             --name "$artifact_name" \
@@ -170,9 +170,9 @@ jobs:
           python3 scripts/phase1_review_provenance.py \
             --campaign target/phase1/campaign/artifact/campaign.json \
             --review "$review_dir/phase1-review.json" \
-            --release-candidate "$AGENTOS_RELEASE_CANDIDATE" \
+            --release-candidate "$STARLINGS_RELEASE_CANDIDATE" \
             --expected-commit "$GITHUB_SHA" \
-            --expected-environment "$AGENTOS_QUALIFICATION_ENVIRONMENT" \
+            --expected-environment "$STARLINGS_QUALIFICATION_ENVIRONMENT" \
             --expected-review-run-id "$PHASE1_REVIEW_RUN_ID" \
             --plan-output target/phase1/review/plan.json
           metadata_file="$(jq -r .run.metadata_file \
@@ -189,9 +189,9 @@ jobs:
           python3 scripts/phase1_review_provenance.py \
             --campaign target/phase1/campaign/artifact/campaign.json \
             --review target/phase1/review/artifact/phase1-review.json \
-            --release-candidate "$AGENTOS_RELEASE_CANDIDATE" \
+            --release-candidate "$STARLINGS_RELEASE_CANDIDATE" \
             --expected-commit "$GITHUB_SHA" \
-            --expected-environment "$AGENTOS_QUALIFICATION_ENVIRONMENT" \
+            --expected-environment "$STARLINGS_QUALIFICATION_ENVIRONMENT" \
             --expected-review-run-id "$PHASE1_REVIEW_RUN_ID" \
             --plan "$plan" \
             --repository "$GITHUB_REPOSITORY" \
@@ -203,9 +203,9 @@ jobs:
           mkdir -p target/phase1/provenance
           python3 scripts/phase1_workflow_provenance.py \
             --campaign target/phase1/campaign/artifact/campaign.json \
-            --release-candidate "$AGENTOS_RELEASE_CANDIDATE" \
+            --release-candidate "$STARLINGS_RELEASE_CANDIDATE" \
             --expected-commit "$GITHUB_SHA" \
-            --expected-environment "$AGENTOS_QUALIFICATION_ENVIRONMENT" \
+            --expected-environment "$STARLINGS_QUALIFICATION_ENVIRONMENT" \
             --expected-linux-cli-run-id "$LINUX_CLI_RC_RUN_ID" \
             --plan-output target/phase1/provenance/plan.json
       - name: Authenticate every workflow attempt and download every report artifact
@@ -250,9 +250,9 @@ jobs:
             done
           python3 scripts/phase1_workflow_provenance.py \
             --campaign target/phase1/campaign/artifact/campaign.json \
-            --release-candidate "$AGENTOS_RELEASE_CANDIDATE" \
+            --release-candidate "$STARLINGS_RELEASE_CANDIDATE" \
             --expected-commit "$GITHUB_SHA" \
-            --expected-environment "$AGENTOS_QUALIFICATION_ENVIRONMENT" \
+            --expected-environment "$STARLINGS_QUALIFICATION_ENVIRONMENT" \
             --expected-linux-cli-run-id "$LINUX_CLI_RC_RUN_ID" \
             --plan "$plan" \
             --repository "$GITHUB_REPOSITORY" \
@@ -272,11 +272,11 @@ jobs:
           report=target/phase1/linux-cli/linux-cli-rc-qualification.json
           evidence_report=target/phase1/campaign/artifact/linux-cli-rc-qualification.json
           cmp "$report" "$evidence_report"
-          archive="target/phase1/linux-cli/agentos-${AGENTOS_RELEASE_CANDIDATE}-x86_64-unknown-linux-gnu.zip"
+          archive="target/phase1/linux-cli/starlings-${STARLINGS_RELEASE_CANDIDATE}-x86_64-unknown-linux-gnu.zip"
           python3 scripts/linux_cli_rc_qualification.py validate-report \
             --report "$report" \
             --archive "$archive" \
-            --release-candidate "$AGENTOS_RELEASE_CANDIDATE" \
+            --release-candidate "$STARLINGS_RELEASE_CANDIDATE" \
             --commit "$GITHUB_SHA" \
             --release-registry tests/fixtures/storage/releases.toml \
             --released-schema-tag v0.3.0
@@ -293,9 +293,9 @@ jobs:
             --workflow-provenance \
               target/qualification/phase1-workflow-provenance.json \
             --evidence-dir target/phase1/campaign/artifact \
-            --release-candidate "$AGENTOS_RELEASE_CANDIDATE" \
+            --release-candidate "$STARLINGS_RELEASE_CANDIDATE" \
             --expected-commit "$GITHUB_SHA" \
-            --expected-environment "$AGENTOS_QUALIFICATION_ENVIRONMENT" \
+            --expected-environment "$STARLINGS_QUALIFICATION_ENVIRONMENT" \
             --expected-campaign-run-id "$PHASE1_CAMPAIGN_RUN_ID" \
             --output target/qualification/phase1-promotion.json \
             --require-eligible
@@ -306,7 +306,7 @@ jobs:
             printf '### Restricted Phase 1 promotion\n\n'
             printf -- '- Commit: `%s`\n' "$GITHUB_SHA"
             printf -- '- Release candidate: `%s`\n' \
-              "$AGENTOS_RELEASE_CANDIDATE"
+              "$STARLINGS_RELEASE_CANDIDATE"
             if test -f target/qualification/phase1-promotion.json; then
               printf -- '- Phase 1 ready: `%s`\n' \
                 "$(jq -r .phase1_release_candidate_ready \
@@ -350,9 +350,9 @@ jobs:
           fetch-depth: 0
       - name: Rebind publication to the exact annotated tag
         run: |
-          test "$GITHUB_REF" = "refs/tags/${AGENTOS_RELEASE_CANDIDATE}"
-          test "$(git cat-file -t "$AGENTOS_RELEASE_CANDIDATE")" = "tag"
-          test "$(git rev-list -n 1 "$AGENTOS_RELEASE_CANDIDATE")" = "$GITHUB_SHA"
+          test "$GITHUB_REF" = "refs/tags/${STARLINGS_RELEASE_CANDIDATE}"
+          test "$(git cat-file -t "$STARLINGS_RELEASE_CANDIDATE")" = "tag"
+          test "$(git rev-list -n 1 "$STARLINGS_RELEASE_CANDIDATE")" = "$GITHUB_SHA"
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: qualified-linux-cli-rc-bundle
@@ -388,7 +388,7 @@ jobs:
           test "$(jq -r .qualification_class "$report")" = \
             "restricted_phase1_promotion_decision"
           test "$(jq -r .release_candidate "$report")" = \
-            "$AGENTOS_RELEASE_CANDIDATE"
+            "$STARLINGS_RELEASE_CANDIDATE"
           test "$(jq -r .source.commit "$report")" = "$GITHUB_SHA"
           test "$(jq -r .source.dirty "$report")" = "false"
           test "$(jq -r .status "$report")" = "passed"
@@ -411,9 +411,9 @@ jobs:
           mkdir -p phase1-campaign-publisher
           python3 scripts/phase1_campaign_provenance.py \
             --campaign phase1-campaign/campaign.json \
-            --release-candidate "$AGENTOS_RELEASE_CANDIDATE" \
+            --release-candidate "$STARLINGS_RELEASE_CANDIDATE" \
             --expected-commit "$GITHUB_SHA" \
-            --expected-environment "$AGENTOS_QUALIFICATION_ENVIRONMENT" \
+            --expected-environment "$STARLINGS_QUALIFICATION_ENVIRONMENT" \
             --expected-campaign-run-id "$PHASE1_CAMPAIGN_RUN_ID" \
             --plan-output phase1-campaign-publisher/plan.json
           gh api \
@@ -422,9 +422,9 @@ jobs:
             > phase1-campaign-publisher/run.json
           python3 scripts/phase1_campaign_provenance.py \
             --campaign phase1-campaign/campaign.json \
-            --release-candidate "$AGENTOS_RELEASE_CANDIDATE" \
+            --release-candidate "$STARLINGS_RELEASE_CANDIDATE" \
             --expected-commit "$GITHUB_SHA" \
-            --expected-environment "$AGENTOS_QUALIFICATION_ENVIRONMENT" \
+            --expected-environment "$STARLINGS_QUALIFICATION_ENVIRONMENT" \
             --expected-campaign-run-id "$PHASE1_CAMPAIGN_RUN_ID" \
             --plan phase1-campaign-publisher/plan.json \
             --repository "$GITHUB_REPOSITORY" \
@@ -467,7 +467,7 @@ jobs:
           test "$(jq -r .qualification_class "$review")" = \
             "independent_restricted_phase1_promotion_review"
           test "$(jq -r .release_candidate "$review")" = \
-            "$AGENTOS_RELEASE_CANDIDATE"
+            "$STARLINGS_RELEASE_CANDIDATE"
           test "$(jq -r .source.commit "$review")" = "$GITHUB_SHA"
           test "$(jq -r .campaign_sha256 "$review")" = \
             "$(jq -r .evidence.campaign_sha256 "$report")"
@@ -495,7 +495,7 @@ jobs:
             '[.operator_ids[] | ascii_downcase] | index($reviewer) == null' \
             "$review")" = "true"
           case "$reviewer_lower" in
-            github-actions|agentos|qualification-harness|unknown)
+            github-actions|starlings|qualification-harness|unknown)
               echo "Reviewer identity is reserved" >&2
               exit 1
               ;;
@@ -519,7 +519,7 @@ jobs:
             "$reviewer_lower"
           test "$(jq -r .triggering_actor.login <<<"$metadata" | tr '[:upper:]' '[:lower:]')" = \
             "$reviewer_lower"
-          review_identity="https://github.com/${GITHUB_REPOSITORY}/.github/workflows/phase1-independent-review.yml@refs/tags/${AGENTOS_RELEASE_CANDIDATE}"
+          review_identity="https://github.com/${GITHUB_REPOSITORY}/.github/workflows/phase1-independent-review.yml@refs/tags/${STARLINGS_RELEASE_CANDIDATE}"
           cosign verify-blob \
             --bundle "$review_bundle" \
             --certificate-identity "$review_identity" \
@@ -529,7 +529,7 @@ jobs:
             "$review_provenance" dist/
       - name: Verify the originating workflow signatures
         run: |
-          identity="https://github.com/${GITHUB_REPOSITORY}/.github/workflows/linux-cli-rc.yml@refs/tags/${AGENTOS_RELEASE_CANDIDATE}"
+          identity="https://github.com/${GITHUB_REPOSITORY}/.github/workflows/linux-cli-rc.yml@refs/tags/${STARLINGS_RELEASE_CANDIDATE}"
           for asset in dist/*.zip dist/*.cdx.json \
             dist/linux-cli-rc-qualification.json dist/SHA256SUMS; do
             cosign verify-blob \
@@ -568,7 +568,7 @@ jobs:
           if-no-files-found: error
       - name: Extract matching release-candidate notes
         run: |
-          version="${AGENTOS_RELEASE_CANDIDATE#v}"
+          version="${STARLINGS_RELEASE_CANDIDATE#v}"
           awk -v v="$version" '
             $0 ~ "^## \\[" v "\\]" {grab=1; next}
             grab && /^## \[/ {exit}
@@ -579,8 +579,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$AGENTOS_RELEASE_CANDIDATE" dist/* \
-            --title "$AGENTOS_RELEASE_CANDIDATE — restricted Linux CLI RC" \
+          gh release create "$STARLINGS_RELEASE_CANDIDATE" dist/* \
+            --title "$STARLINGS_RELEASE_CANDIDATE — restricted Linux CLI RC" \
             --notes-file RELEASE_NOTES.md \
             --prerelease \
             --verify-tag

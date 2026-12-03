@@ -137,7 +137,7 @@ def build_plan(provider_set: str, commit: str) -> dict[str, object]:
     if not selected:
         report["reason"] = (
             "no live providers are enabled; configure the repository variable "
-            "AGENTOS_LIVE_PROVIDER_SET or provide a workflow-dispatch provider set"
+            "STARLINGS_LIVE_PROVIDER_SET or provide a workflow-dispatch provider set"
         )
     return report
 

@@ -27,7 +27,7 @@ class QualificationError(RuntimeError):
 
 
 SCHEMA_VERSION = 1
-SUITE = "agentos-v1-release-slo"
+SUITE = "starlings-v1-release-slo"
 QUALIFICATION_CLASS = "target_release_candidate_slo_observation"
 MAX_EVIDENCE_BYTES = 2 * 1024 * 1024
 FULL_SHA_RE = re.compile(r"^[0-9a-f]{40}$")

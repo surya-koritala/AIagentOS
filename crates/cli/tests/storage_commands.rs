@@ -7,7 +7,8 @@ struct TestRoot(std::path::PathBuf);
 
 impl TestRoot {
     fn new() -> Self {
-        let path = std::env::temp_dir().join(format!("agentctl-storage-{}", uuid::Uuid::new_v4()));
+        let path =
+            std::env::temp_dir().join(format!("starlingsctl-storage-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&path).expect("create test directory");
         Self(path)
     }
@@ -38,7 +39,7 @@ async fn backup_create_command_uses_the_live_system_operator_api() {
     let addr = server.local_addr().expect("server address");
     let server_task = tokio::spawn(server.serve());
 
-    let status_output = Command::new(env!("CARGO_BIN_EXE_agentctl"))
+    let status_output = Command::new(env!("CARGO_BIN_EXE_starlingsctl"))
         .arg("--addr")
         .arg(addr.to_string())
         .arg("backup-status")
@@ -54,7 +55,7 @@ async fn backup_create_command_uses_the_live_system_operator_api() {
     assert!(!status.enabled);
     assert_eq!(status.attempts_total, 0);
 
-    let inventory_output = Command::new(env!("CARGO_BIN_EXE_agentctl"))
+    let inventory_output = Command::new(env!("CARGO_BIN_EXE_starlingsctl"))
         .arg("--addr")
         .arg(addr.to_string())
         .arg("data-inventory")
@@ -78,7 +79,7 @@ async fn backup_create_command_uses_the_live_system_operator_api() {
 
     let command_backup_root = backup_root.clone();
     let output = tokio::task::spawn_blocking(move || {
-        Command::new(env!("CARGO_BIN_EXE_agentctl"))
+        Command::new(env!("CARGO_BIN_EXE_starlingsctl"))
             .arg("--addr")
             .arg(addr.to_string())
             .arg("backup-create")
@@ -106,7 +107,7 @@ async fn backup_create_command_uses_the_live_system_operator_api() {
         .create_backup(&backup_root, "operator_002")
         .expect("second backup");
 
-    let unconfirmed = Command::new(env!("CARGO_BIN_EXE_agentctl"))
+    let unconfirmed = Command::new(env!("CARGO_BIN_EXE_starlingsctl"))
         .arg("--addr")
         .arg(addr.to_string())
         .arg("backup-retention")
@@ -118,7 +119,7 @@ async fn backup_create_command_uses_the_live_system_operator_api() {
     assert_eq!(unconfirmed.status.code(), Some(2));
     assert!(backup_root.join("operator_001").exists());
 
-    let preview = Command::new(env!("CARGO_BIN_EXE_agentctl"))
+    let preview = Command::new(env!("CARGO_BIN_EXE_starlingsctl"))
         .arg("--addr")
         .arg(addr.to_string())
         .arg("backup-retention")
@@ -139,7 +140,7 @@ async fn backup_create_command_uses_the_live_system_operator_api() {
     assert_eq!(preview.eligible.len(), 1);
     assert!(backup_root.join("operator_001").exists());
 
-    let applied = Command::new(env!("CARGO_BIN_EXE_agentctl"))
+    let applied = Command::new(env!("CARGO_BIN_EXE_starlingsctl"))
         .arg("--addr")
         .arg(addr.to_string())
         .arg("backup-retention")
@@ -195,7 +196,7 @@ async fn erasure_commands_require_confirmation_and_use_live_operator_api() {
     let addr = server.local_addr().expect("server address");
     let server_task = tokio::spawn(server.serve());
 
-    let unconfirmed_kill = Command::new(env!("CARGO_BIN_EXE_agentctl"))
+    let unconfirmed_kill = Command::new(env!("CARGO_BIN_EXE_starlingsctl"))
         .arg("--addr")
         .arg(addr.to_string())
         .arg("kill")
@@ -207,7 +208,7 @@ async fn erasure_commands_require_confirmation_and_use_live_operator_api() {
         kernel.agent_manager.get_agent_state(kill_target.id),
         Some(kernel::AgentState::Stopped)
     );
-    let mismatched_kill = Command::new(env!("CARGO_BIN_EXE_agentctl"))
+    let mismatched_kill = Command::new(env!("CARGO_BIN_EXE_starlingsctl"))
         .arg("--addr")
         .arg(addr.to_string())
         .arg("kill")
@@ -221,7 +222,7 @@ async fn erasure_commands_require_confirmation_and_use_live_operator_api() {
         kernel.agent_manager.get_agent_state(kill_target.id),
         Some(kernel::AgentState::Stopped)
     );
-    let confirmed_kill = Command::new(env!("CARGO_BIN_EXE_agentctl"))
+    let confirmed_kill = Command::new(env!("CARGO_BIN_EXE_starlingsctl"))
         .arg("--addr")
         .arg(addr.to_string())
         .arg("kill")
@@ -242,7 +243,7 @@ async fn erasure_commands_require_confirmation_and_use_live_operator_api() {
 
     let agent_id = agent.id;
     let unconfirmed = tokio::task::spawn_blocking(move || {
-        Command::new(env!("CARGO_BIN_EXE_agentctl"))
+        Command::new(env!("CARGO_BIN_EXE_starlingsctl"))
             .arg("--addr")
             .arg(addr.to_string())
             .arg("erase-agent")
@@ -259,7 +260,7 @@ async fn erasure_commands_require_confirmation_and_use_live_operator_api() {
         .unwrap()
         .is_some());
 
-    let mismatched = Command::new(env!("CARGO_BIN_EXE_agentctl"))
+    let mismatched = Command::new(env!("CARGO_BIN_EXE_starlingsctl"))
         .arg("--addr")
         .arg(addr.to_string())
         .arg("erase-agent")
@@ -276,7 +277,7 @@ async fn erasure_commands_require_confirmation_and_use_live_operator_api() {
         .is_some());
 
     let confirmed = tokio::task::spawn_blocking(move || {
-        Command::new(env!("CARGO_BIN_EXE_agentctl"))
+        Command::new(env!("CARGO_BIN_EXE_starlingsctl"))
             .arg("--addr")
             .arg(addr.to_string())
             .arg("erase-agent")
@@ -316,7 +317,7 @@ async fn erasure_commands_require_confirmation_and_use_live_operator_api() {
         )
         .await
         .unwrap();
-    let user_output = Command::new(env!("CARGO_BIN_EXE_agentctl"))
+    let user_output = Command::new(env!("CARGO_BIN_EXE_starlingsctl"))
         .arg("--addr")
         .arg(addr.to_string())
         .arg("erase-user")
@@ -354,7 +355,7 @@ async fn erasure_commands_require_confirmation_and_use_live_operator_api() {
         .await
         .unwrap()
         .id;
-    let tenant_output = Command::new(env!("CARGO_BIN_EXE_agentctl"))
+    let tenant_output = Command::new(env!("CARGO_BIN_EXE_starlingsctl"))
         .arg("--addr")
         .arg(addr.to_string())
         .arg("erase-tenant")
@@ -396,7 +397,7 @@ fn verify_and_offline_restore_commands_complete_a_fresh_host_roundtrip() {
             .create_backup(&backup_root, "release_001")
             .expect("source backup");
 
-        let online_restore = Command::new(env!("CARGO_BIN_EXE_agentctl"))
+        let online_restore = Command::new(env!("CARGO_BIN_EXE_starlingsctl"))
             .arg("backup-restore")
             .arg(&backup_dir)
             .arg(&source)
@@ -411,7 +412,7 @@ fn verify_and_offline_restore_commands_complete_a_fresh_host_roundtrip() {
         );
     }
 
-    let verify = Command::new(env!("CARGO_BIN_EXE_agentctl"))
+    let verify = Command::new(env!("CARGO_BIN_EXE_starlingsctl"))
         .arg("backup-verify")
         .arg(&backup_dir)
         .output()
@@ -425,7 +426,7 @@ fn verify_and_offline_restore_commands_complete_a_fresh_host_roundtrip() {
         serde_json::from_slice(&verify.stdout).expect("manifest JSON");
     assert_eq!(manifest.database_file, "agent_os.db");
 
-    let unconfirmed = Command::new(env!("CARGO_BIN_EXE_agentctl"))
+    let unconfirmed = Command::new(env!("CARGO_BIN_EXE_starlingsctl"))
         .arg("backup-restore")
         .arg(&backup_dir)
         .arg(&destination)
@@ -434,7 +435,7 @@ fn verify_and_offline_restore_commands_complete_a_fresh_host_roundtrip() {
     assert_eq!(unconfirmed.status.code(), Some(2));
     assert!(!destination.exists());
 
-    let restore = Command::new(env!("CARGO_BIN_EXE_agentctl"))
+    let restore = Command::new(env!("CARGO_BIN_EXE_starlingsctl"))
         .arg("backup-restore")
         .arg(&backup_dir)
         .arg(&destination)
@@ -471,7 +472,7 @@ fn signed_backup_cli_requires_external_trust_for_verified_restore() {
     let public_trust = root.0.join("backup-trust.json");
     let recovery_anchor = root.0.join("recovery-anchors/signed_001.json");
 
-    let keygen = Command::new(env!("CARGO_BIN_EXE_agentctl"))
+    let keygen = Command::new(env!("CARGO_BIN_EXE_starlingsctl"))
         .arg("backup-key-generate")
         .arg("cli-release-2026.1")
         .arg(&private_key)
@@ -497,7 +498,7 @@ fn signed_backup_cli_requires_external_trust_for_verified_restore() {
             .expect("signed source backup");
     }
     std::fs::create_dir(recovery_anchor.parent().unwrap()).unwrap();
-    let anchor_create = Command::new(env!("CARGO_BIN_EXE_agentctl"))
+    let anchor_create = Command::new(env!("CARGO_BIN_EXE_starlingsctl"))
         .arg("backup-anchor-create")
         .arg(&backup_dir)
         .arg(&public_trust)
@@ -513,7 +514,7 @@ fn signed_backup_cli_requires_external_trust_for_verified_restore() {
         serde_json::from_slice(&anchor_create.stdout).expect("recovery anchor JSON");
     assert_eq!(anchor.signing_key_id, trust.key_id);
 
-    let verify = Command::new(env!("CARGO_BIN_EXE_agentctl"))
+    let verify = Command::new(env!("CARGO_BIN_EXE_starlingsctl"))
         .arg("backup-verify")
         .arg(&backup_dir)
         .arg("--require-signature")
@@ -533,7 +534,7 @@ fn signed_backup_cli_requires_external_trust_for_verified_restore() {
         manifest.authenticity.as_ref().expect("authenticity").key_id,
         trust.key_id
     );
-    let anchor_without_trust = Command::new(env!("CARGO_BIN_EXE_agentctl"))
+    let anchor_without_trust = Command::new(env!("CARGO_BIN_EXE_starlingsctl"))
         .arg("backup-verify")
         .arg(&backup_dir)
         .arg("--require-anchor")
@@ -553,7 +554,7 @@ fn signed_backup_cli_requires_external_trust_for_verified_restore() {
             .create_backup(&unsigned_root, "unsigned_001")
             .expect("unsigned source backup");
     }
-    let unsigned_verify = Command::new(env!("CARGO_BIN_EXE_agentctl"))
+    let unsigned_verify = Command::new(env!("CARGO_BIN_EXE_starlingsctl"))
         .arg("backup-verify")
         .arg(&unsigned_dir)
         .arg("--require-signature")
@@ -567,7 +568,7 @@ fn signed_backup_cli_requires_external_trust_for_verified_restore() {
         String::from_utf8_lossy(&unsigned_verify.stderr)
     );
 
-    let restore = Command::new(env!("CARGO_BIN_EXE_agentctl"))
+    let restore = Command::new(env!("CARGO_BIN_EXE_starlingsctl"))
         .arg("backup-restore")
         .arg(&backup_dir)
         .arg(&destination)
@@ -630,7 +631,7 @@ fn storage_encryption_cli_migrates_backs_up_restores_and_rotates_offline() {
         ("storage-generation-1", &key_one),
         ("storage-generation-2", &key_two),
     ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_agentctl"))
+        let output = Command::new(env!("CARGO_BIN_EXE_starlingsctl"))
             .arg("storage-key-generate")
             .arg(key_id)
             .arg(path)
@@ -642,7 +643,7 @@ fn storage_encryption_cli_migrates_backs_up_restores_and_rotates_offline() {
             String::from_utf8_lossy(&output.stderr)
         );
     }
-    let signing_keygen = Command::new(env!("CARGO_BIN_EXE_agentctl"))
+    let signing_keygen = Command::new(env!("CARGO_BIN_EXE_starlingsctl"))
         .arg("backup-key-generate")
         .arg("encrypted-backup-signer-1")
         .arg(&backup_signing_key)
@@ -655,7 +656,7 @@ fn storage_encryption_cli_migrates_backs_up_restores_and_rotates_offline() {
         String::from_utf8_lossy(&signing_keygen.stderr)
     );
 
-    let unconfirmed = Command::new(env!("CARGO_BIN_EXE_agentctl"))
+    let unconfirmed = Command::new(env!("CARGO_BIN_EXE_starlingsctl"))
         .arg("storage-encrypt")
         .arg(&source)
         .arg(&key_one)
@@ -664,7 +665,7 @@ fn storage_encryption_cli_migrates_backs_up_restores_and_rotates_offline() {
     assert_eq!(unconfirmed.status.code(), Some(2));
     kernel::AgentKernelImpl::with_db_path(&source).expect("unconfirmed command did not mutate");
 
-    let migration = Command::new(env!("CARGO_BIN_EXE_agentctl"))
+    let migration = Command::new(env!("CARGO_BIN_EXE_starlingsctl"))
         .arg("storage-encrypt")
         .arg(&source)
         .arg(&key_one)
@@ -696,7 +697,7 @@ fn storage_encryption_cli_migrates_backs_up_restores_and_rotates_offline() {
             .expect("encrypted backup");
     }
     std::fs::create_dir(recovery_anchor.parent().unwrap()).unwrap();
-    let anchor_create = Command::new(env!("CARGO_BIN_EXE_agentctl"))
+    let anchor_create = Command::new(env!("CARGO_BIN_EXE_starlingsctl"))
         .arg("backup-anchor-create")
         .arg(&backup_dir)
         .arg(&backup_trust)
@@ -710,7 +711,7 @@ fn storage_encryption_cli_migrates_backs_up_restores_and_rotates_offline() {
         "encrypted recovery anchor failed: {}",
         String::from_utf8_lossy(&anchor_create.stderr)
     );
-    let unkeyed_verify = Command::new(env!("CARGO_BIN_EXE_agentctl"))
+    let unkeyed_verify = Command::new(env!("CARGO_BIN_EXE_starlingsctl"))
         .arg("backup-verify")
         .arg(&backup_dir)
         .output()
@@ -721,7 +722,7 @@ fn storage_encryption_cli_migrates_backs_up_restores_and_rotates_offline() {
         "{}",
         String::from_utf8_lossy(&unkeyed_verify.stderr)
     );
-    let keyed_verify = Command::new(env!("CARGO_BIN_EXE_agentctl"))
+    let keyed_verify = Command::new(env!("CARGO_BIN_EXE_starlingsctl"))
         .arg("backup-verify")
         .arg(&backup_dir)
         .arg("--storage-key")
@@ -733,7 +734,7 @@ fn storage_encryption_cli_migrates_backs_up_restores_and_rotates_offline() {
         "keyed verification failed: {}",
         String::from_utf8_lossy(&keyed_verify.stderr)
     );
-    let fully_verified = Command::new(env!("CARGO_BIN_EXE_agentctl"))
+    let fully_verified = Command::new(env!("CARGO_BIN_EXE_starlingsctl"))
         .arg("backup-verify")
         .arg(&backup_dir)
         .arg("--require-signature")
@@ -771,7 +772,7 @@ fn storage_encryption_cli_migrates_backs_up_restores_and_rotates_offline() {
         ),
     )
     .expect("write failed recovery configuration");
-    let failed_recovery = Command::new(env!("CARGO_BIN_EXE_agentctl"))
+    let failed_recovery = Command::new(env!("CARGO_BIN_EXE_starlingsctl"))
         .arg("backup-disaster-recover")
         .arg(&backup_dir)
         .arg(&failed_config)
@@ -806,7 +807,7 @@ fn storage_encryption_cli_migrates_backs_up_restores_and_rotates_offline() {
         ),
     )
     .expect("write recovery configuration");
-    let unconfirmed_recovery = Command::new(env!("CARGO_BIN_EXE_agentctl"))
+    let unconfirmed_recovery = Command::new(env!("CARGO_BIN_EXE_starlingsctl"))
         .arg("backup-disaster-recover")
         .arg(&backup_dir)
         .arg(&recovery_config)
@@ -817,7 +818,7 @@ fn storage_encryption_cli_migrates_backs_up_restores_and_rotates_offline() {
     assert_eq!(unconfirmed_recovery.status.code(), Some(2));
     assert!(!recovery_data_dir.join("agent_os.db").exists());
 
-    let recovery = Command::new(env!("CARGO_BIN_EXE_agentctl"))
+    let recovery = Command::new(env!("CARGO_BIN_EXE_starlingsctl"))
         .arg("backup-disaster-recover")
         .arg(&backup_dir)
         .arg(&recovery_config)
@@ -848,7 +849,7 @@ fn storage_encryption_cli_migrates_backs_up_restores_and_rotates_offline() {
     );
     drop(recovered_kernel);
 
-    let restore = Command::new(env!("CARGO_BIN_EXE_agentctl"))
+    let restore = Command::new(env!("CARGO_BIN_EXE_starlingsctl"))
         .arg("backup-restore")
         .arg(&backup_dir)
         .arg(&restored)
@@ -873,7 +874,7 @@ fn storage_encryption_cli_migrates_backs_up_restores_and_rotates_offline() {
             .expect("boot fresh-host encrypted restore"),
     );
 
-    let rotation = Command::new(env!("CARGO_BIN_EXE_agentctl"))
+    let rotation = Command::new(env!("CARGO_BIN_EXE_starlingsctl"))
         .arg("storage-key-rotate")
         .arg(&source)
         .arg(&key_one)
@@ -919,7 +920,7 @@ fn portable_storage_cli_exports_verifies_and_rekeys_a_complete_installation() {
         ("portable-source-generation", &source_key_file),
         ("portable-destination-generation", &destination_key_file),
     ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_agentctl"))
+        let output = Command::new(env!("CARGO_BIN_EXE_starlingsctl"))
             .arg("storage-key-generate")
             .arg(key_id)
             .arg(path)
@@ -931,7 +932,7 @@ fn portable_storage_cli_exports_verifies_and_rekeys_a_complete_installation() {
             String::from_utf8_lossy(&output.stderr)
         );
     }
-    let encrypted = Command::new(env!("CARGO_BIN_EXE_agentctl"))
+    let encrypted = Command::new(env!("CARGO_BIN_EXE_starlingsctl"))
         .arg("storage-encrypt")
         .arg(&source)
         .arg(&source_key_file)
@@ -944,7 +945,7 @@ fn portable_storage_cli_exports_verifies_and_rekeys_a_complete_installation() {
         String::from_utf8_lossy(&encrypted.stderr)
     );
 
-    let unconfirmed_export = Command::new(env!("CARGO_BIN_EXE_agentctl"))
+    let unconfirmed_export = Command::new(env!("CARGO_BIN_EXE_starlingsctl"))
         .arg("storage-portable-export")
         .arg(&source)
         .arg(&bundle)
@@ -955,7 +956,7 @@ fn portable_storage_cli_exports_verifies_and_rekeys_a_complete_installation() {
     assert_eq!(unconfirmed_export.status.code(), Some(2));
     assert!(!bundle.exists());
 
-    let exported = Command::new(env!("CARGO_BIN_EXE_agentctl"))
+    let exported = Command::new(env!("CARGO_BIN_EXE_starlingsctl"))
         .arg("storage-portable-export")
         .arg(&source)
         .arg(&bundle)
@@ -976,7 +977,7 @@ fn portable_storage_cli_exports_verifies_and_rekeys_a_complete_installation() {
         Some("portable-source-generation")
     );
 
-    let verified = Command::new(env!("CARGO_BIN_EXE_agentctl"))
+    let verified = Command::new(env!("CARGO_BIN_EXE_starlingsctl"))
         .arg("storage-portable-verify")
         .arg(&bundle)
         .output()
@@ -990,7 +991,7 @@ fn portable_storage_cli_exports_verifies_and_rekeys_a_complete_installation() {
         serde_json::from_slice(&verified.stdout).expect("portable manifest JSON");
     assert_eq!(verified_manifest, export_report.manifest);
 
-    let unconfirmed_import = Command::new(env!("CARGO_BIN_EXE_agentctl"))
+    let unconfirmed_import = Command::new(env!("CARGO_BIN_EXE_starlingsctl"))
         .arg("storage-portable-import")
         .arg(&bundle)
         .arg(&imported)
@@ -1001,7 +1002,7 @@ fn portable_storage_cli_exports_verifies_and_rekeys_a_complete_installation() {
     assert_eq!(unconfirmed_import.status.code(), Some(2));
     assert!(!imported.exists());
 
-    let imported_output = Command::new(env!("CARGO_BIN_EXE_agentctl"))
+    let imported_output = Command::new(env!("CARGO_BIN_EXE_starlingsctl"))
         .arg("storage-portable-import")
         .arg(&bundle)
         .arg(&imported)
@@ -1047,7 +1048,7 @@ fn corruption_recovery_cli_requires_confirmation_and_returns_forensic_evidence()
     let private_key = root.0.join("backup-signing-key.json");
     let public_trust = root.0.join("backup-public-trust.json");
     let recovery_anchor = root.0.join("recovery-anchors/qualified.json");
-    let key_generation = Command::new(env!("CARGO_BIN_EXE_agentctl"))
+    let key_generation = Command::new(env!("CARGO_BIN_EXE_starlingsctl"))
         .arg("backup-key-generate")
         .arg("cli-corrupt-recovery")
         .arg(&private_key)
@@ -1069,7 +1070,7 @@ fn corruption_recovery_cli_requires_confirmation_and_returns_forensic_evidence()
         .unwrap();
     drop(manager);
     std::fs::create_dir(recovery_anchor.parent().unwrap()).unwrap();
-    let anchor_create = Command::new(env!("CARGO_BIN_EXE_agentctl"))
+    let anchor_create = Command::new(env!("CARGO_BIN_EXE_starlingsctl"))
         .arg("backup-anchor-create")
         .arg(backup_root.join("qualified"))
         .arg(&public_trust)
@@ -1099,7 +1100,7 @@ fn corruption_recovery_cli_requires_confirmation_and_returns_forensic_evidence()
     )
     .unwrap();
 
-    let unconfirmed = Command::new(env!("CARGO_BIN_EXE_agentctl"))
+    let unconfirmed = Command::new(env!("CARGO_BIN_EXE_starlingsctl"))
         .arg("backup-corruption-recover")
         .arg(backup_root.join("qualified"))
         .arg(&config_file)
@@ -1114,7 +1115,7 @@ fn corruption_recovery_cli_requires_confirmation_and_returns_forensic_evidence()
         b"corrupt CLI database evidence"
     );
 
-    let recovery = Command::new(env!("CARGO_BIN_EXE_agentctl"))
+    let recovery = Command::new(env!("CARGO_BIN_EXE_starlingsctl"))
         .arg("backup-corruption-recover")
         .arg(backup_root.join("qualified"))
         .arg(&config_file)

@@ -87,8 +87,8 @@ foreign-tenant access are recoverable errors; none silently starts a new turn.
 
 Pause and resume emit the same bounded lifecycle requested/completed/timed-out/
 forced/failed events as other lifecycle operations. Prometheus exposition also
-publishes `agentos_lifecycle_duration_seconds_sum` and
-`agentos_lifecycle_duration_seconds_count`, keyed only by the bounded
+publishes `starlings_lifecycle_duration_seconds_sum` and
+`starlings_lifecycle_duration_seconds_count`, keyed only by the bounded
 `operation` label. These cumulative summary values include successful and
 failed attempts without putting agent, tenant, provider, or prompt data in
 metric labels.

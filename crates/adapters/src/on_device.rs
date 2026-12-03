@@ -27,9 +27,9 @@
 //! ## Running it
 //! Build with the feature and point it at a local GGUF + tokenizer:
 //! ```text
-//! cargo build -p adapters --features candle
-//! AGENTOS_GGUF_MODEL=/models/qwen2.5-0.5b-instruct-q4_k_m.gguf \
-//! AGENTOS_TOKENIZER=/models/qwen2.5-0.5b-tokenizer.json \
+//! cargo build -p starlings-adapters --features candle
+//! STARLINGS_GGUF_MODEL=/models/qwen2.5-0.5b-instruct-q4_k_m.gguf \
+//! STARLINGS_TOKENIZER=/models/qwen2.5-0.5b-tokenizer.json \
 //! RAYON_NUM_THREADS=4   # cap CPU threads on small boards
 //! ```
 
@@ -103,40 +103,40 @@ impl OnDeviceConfig {
     /// path is unset, so callers can register the adapter only when an operator
     /// has actually provisioned a model on the box.
     pub fn from_env() -> Option<Self> {
-        let model_path = std::env::var("AGENTOS_GGUF_MODEL").ok()?;
-        let tokenizer_path = std::env::var("AGENTOS_TOKENIZER").ok()?;
+        let model_path = std::env::var("STARLINGS_GGUF_MODEL").ok()?;
+        let tokenizer_path = std::env::var("STARLINGS_TOKENIZER").ok()?;
         let mut cfg = Self::new(model_path, tokenizer_path);
-        if let Ok(id) = std::env::var("AGENTOS_PROVIDER_ID") {
+        if let Ok(id) = std::env::var("STARLINGS_PROVIDER_ID") {
             cfg.provider_id = id;
         }
-        if let Ok(id) = std::env::var("AGENTOS_MODEL_ID") {
+        if let Ok(id) = std::env::var("STARLINGS_MODEL_ID") {
             cfg.model_id = id;
         }
-        if let Some(n) = std::env::var("AGENTOS_MAX_NEW_TOKENS")
+        if let Some(n) = std::env::var("STARLINGS_MAX_NEW_TOKENS")
             .ok()
             .and_then(|s| s.parse().ok())
         {
             cfg.max_new_tokens = n;
         }
-        if let Some(t) = std::env::var("AGENTOS_TEMPERATURE")
+        if let Some(t) = std::env::var("STARLINGS_TEMPERATURE")
             .ok()
             .and_then(|s| s.parse().ok())
         {
             cfg.temperature = t;
         }
-        if let Some(n) = std::env::var("AGENTOS_MAX_CONTEXT_TOKENS")
+        if let Some(n) = std::env::var("STARLINGS_MAX_CONTEXT_TOKENS")
             .ok()
             .and_then(|s| s.parse::<usize>().ok())
         {
             cfg.max_context_tokens = n.clamp(1, 1_048_576);
         }
-        if let Some(n) = std::env::var("AGENTOS_MAX_MODEL_BYTES")
+        if let Some(n) = std::env::var("STARLINGS_MAX_MODEL_BYTES")
             .ok()
             .and_then(|s| s.parse::<u64>().ok())
         {
             cfg.max_model_bytes = n.max(1);
         }
-        if let Ok(template) = std::env::var("AGENTOS_CHAT_TEMPLATE") {
+        if let Ok(template) = std::env::var("STARLINGS_CHAT_TEMPLATE") {
             cfg.chat_template = match template.to_ascii_lowercase().as_str() {
                 "chatml" => ChatTemplate::ChatMl,
                 "llama3" | "llama-3" => ChatTemplate::Llama3,
@@ -915,7 +915,7 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let path = std::env::temp_dir().join(format!("agentos-invalid-{unique}.gguf"));
+        let path = std::env::temp_dir().join(format!("starlings-invalid-{unique}.gguf"));
         std::fs::write(&path, b"not a gguf").unwrap();
 
         let mut oversized =
@@ -1121,13 +1121,13 @@ mod tests {
     /// Real end-to-end generation. Skipped unless a model is provisioned on the
     /// box via env vars — so CI (which has no weights) never runs it, but it is
     /// a one-command smoke test on a Pi:
-    ///   AGENTOS_GGUF_MODEL=… AGENTOS_TOKENIZER=… cargo test -p adapters \
+    ///   STARLINGS_GGUF_MODEL=… STARLINGS_TOKENIZER=… cargo test -p starlings-adapters \
     ///     --features candle on_device_generates -- --ignored --nocapture
     #[tokio::test]
-    #[ignore = "requires a local GGUF model; set AGENTOS_GGUF_MODEL + AGENTOS_TOKENIZER"]
+    #[ignore = "requires a local GGUF model; set STARLINGS_GGUF_MODEL + STARLINGS_TOKENIZER"]
     async fn on_device_generates_tokens() {
         let cfg = OnDeviceConfig::from_env()
-            .expect("set AGENTOS_GGUF_MODEL and AGENTOS_TOKENIZER to run this test");
+            .expect("set STARLINGS_GGUF_MODEL and STARLINGS_TOKENIZER to run this test");
         let adapter = OnDeviceLlmAdapter::load(cfg).expect("model should load");
         assert!(adapter.is_available().await);
         let session = adapter.create_session().await.expect("session");

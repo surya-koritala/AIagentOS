@@ -131,8 +131,8 @@ Configure:
 
 - a GitHub environment named `external-data-qualification`;
 - a dedicated self-hosted Linux x86_64 runner labeled
-  `agentos-external-data`; and
-- environment variable `AGENTOS_EXTERNAL_DELETION_EVIDENCE_DIR`, pointing to
+  `starlings-external-data`; and
+- environment variable `STARLINGS_EXTERNAL_DELETION_EVIDENCE_DIR`, pointing to
   the protected external evidence directory.
 
 Dispatch

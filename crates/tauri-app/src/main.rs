@@ -1,9 +1,9 @@
-//! AI Agent OS — Tauri Desktop Application
+//! Starlings — Tauri Desktop Application
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use agent_cli::providers::register_providers;
 use kernel::{config::Config, AgentKernelImpl};
+use starlings_cli::providers::register_providers;
 use std::sync::Arc;
 use tauri_app::{
     commands, credentials::hydrate_provider_credentials, AppState, DesktopClient,
@@ -27,7 +27,7 @@ fn main() {
     register_providers(&kernel, &config);
 
     // Start the scheduler observer that publishes the CFS pick into procfs,
-    // matching the CLI and agent-server. Durable quota uses fixed SQLite epochs
+    // matching the CLI and starlings-server. Durable quota uses fixed SQLite epochs
     // and needs no reset task. Held for the app's lifetime.
     let _runtime = kernel.start_runtime();
     let client =

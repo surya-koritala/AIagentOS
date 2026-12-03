@@ -266,7 +266,7 @@ def main() -> int:
         "--repo-root",
         type=Path,
         default=Path(__file__).resolve().parents[1],
-        help="AI Agent OS checkout containing protocol/v1 and protocol/v2",
+        help="Starlings checkout containing protocol/v1 and protocol/v2",
     )
     parser.add_argument(
         "--address",

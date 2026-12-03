@@ -10,11 +10,18 @@ moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
 
-- Renamed the project from AI Agent OS to Starlings in the README, contributor,
-  security and release documents and the documentation book. Binary, crate,
-  container-user, environment-variable, metric, archive, wire-contract and
-  repository-URL identifiers are unchanged, and commands that name shipped
-  artifacts (for example `AI Agent OS.app`) still use the existing names.
+- **Breaking:** renamed the project from AI Agent OS to Starlings end to end.
+  Binaries are now `starlings`, `starlingsctl`, `starlings-server`,
+  `starlings-tui` and `starlings-code`; `AGENT_SERVER_*`, `AGENT_LOG_FORMAT`
+  and `AGENTOS_*` environment variables are `STARLINGS_*`; `agentos_*` metrics,
+  `AgentOS*` alerts and `agentos::*` log targets use the `starlings` prefix;
+  crates, the container user, compose services, the desktop identifier and
+  repository URLs follow. The old names are no longer read. Existing
+  `ai-agent-os` config/data directories, pre-rename signed `.agent` packages,
+  managed-workspace markers and the `agentos/authenticate` MCP method are still
+  accepted. The database filename, backup and cluster signing domains and the
+  remote-backup metadata key are unchanged because they are part of stored
+  formats. See `docs/RENAME_MIGRATION.md`.
 
 - Changed the license from AGPL-3.0-only to Apache-2.0 for the workspace, fuzz
   and example-module crates, added a `NOTICE` file, and removed `AGPL-3.0-only`

@@ -40,7 +40,7 @@ jobs:
             git diff --binary > target/qualification/rustfmt.patch
           fi
       - name: All-feature adapter protocols and streaming boundaries
-        run: cargo test -p adapters --all-features --locked
+        run: cargo test -p starlings-adapters --all-features --locked
       - name: Actual registered Hugging Face path and governance
         run: cargo test -p integration-tests huggingface_router --locked
       - name: Existing primary policy remains enforced

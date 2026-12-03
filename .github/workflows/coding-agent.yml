@@ -35,21 +35,21 @@ jobs:
         run: |
           export SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)"
           export RUSTFLAGS="--remap-path-prefix=${GITHUB_WORKSPACE}=."
-          cargo build --release --locked -p agent-cli --bins -p agent-tui -p coding-agent --bin agent-code
+          cargo build --release --locked -p starlings-cli --bins -p starlings-tui -p coding-agent --bin starlings-code
           mkdir -p dist/stage
-          for binary in agent agent-server agent-tui agentctl agent-code; do
+          for binary in starlings starlings-server starlings-tui starlingsctl starlings-code; do
             cp "target/release/$binary" dist/stage/
           done
-          python3 scripts/build_cli_archive.py --source dist/stage --output dist/agentos-coding-candidate.zip
-          sha256sum dist/agentos-coding-candidate.zip > dist/SHA256SUMS
+          python3 scripts/build_cli_archive.py --source dist/stage --output dist/starlings-coding-candidate.zip
+          sha256sum dist/starlings-coding-candidate.zip > dist/SHA256SUMS
           cp scripts/verify_coding_install.py scripts/linux_cli_rc_qualification.py dist/
-          target/release/agent-code --version | cut -d ' ' -f 2 > dist/VERSION
+          target/release/starlings-code --version | cut -d ' ' -f 2 > dist/VERSION
           git rev-parse HEAD > dist/SOURCE_COMMIT
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: coding-cli-candidate-${{ github.sha }}
           path: |
-            dist/agentos-coding-candidate.zip
+            dist/starlings-coding-candidate.zip
             dist/SHA256SUMS
             dist/VERSION
             dist/SOURCE_COMMIT
@@ -78,14 +78,14 @@ jobs:
         run: |
           test "$(cat downloaded/SOURCE_COMMIT)" = "$GITHUB_SHA"
           expected="$(cut -d ' ' -f 1 downloaded/SHA256SUMS)"
-          actual="$(sha256sum downloaded/agentos-coding-candidate.zip | cut -d ' ' -f 1)"
+          actual="$(sha256sum downloaded/starlings-coding-candidate.zip | cut -d ' ' -f 1)"
           test "$actual" = "$expected"
           docker info --format '{{json .SecurityOptions}}' | grep -qi rootless
           docker pull "$CODING_RUST_IMAGE"
-          python3 downloaded/verify_coding_install.py --archive downloaded/agentos-coding-candidate.zip \
+          python3 downloaded/verify_coding_install.py --archive downloaded/starlings-coding-candidate.zip \
             --sha256 "$expected" --version "$(cat downloaded/VERSION)" --image "$CODING_RUST_IMAGE" \
             --destination "$RUNNER_TEMP/coding-install" --report downloaded/install-report.json
-          test -z "$(docker ps -aq --filter label=aiagentos.sandbox=true)"
+          test -z "$(docker ps -aq --filter label=starlings.sandbox=true)"
       - name: Retain install results and task receipts
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -120,26 +120,26 @@ jobs:
           docker pull "$CODING_RUST_IMAGE"
       - name: Build the application and run the first failed branch
         run: |
-          cargo build -p coding-agent --bin agent-code --locked
+          cargo build -p coding-agent --bin starlings-code --locked
           mkdir -p target/coding-evidence
-          target/debug/agent-code fixture --image "$CODING_RUST_IMAGE" \
+          target/debug/starlings-code fixture --image "$CODING_RUST_IMAGE" \
             --data-dir "$RUNNER_TEMP/coding-fixture" --pause-after-branch \
             > target/coding-evidence/paused.json 2> target/coding-evidence/paused-events.jsonl
           jq -e '.status == "paused" and .branches[0].phase == "discarded" and .branches[0].test.exit_code != 0 and .branches[0].test.kind == "isolated_process"' target/coding-evidence/paused.json
       - name: Resume in a fresh process and select the correct fix
         run: |
-          target/debug/agent-code resume --data-dir "$RUNNER_TEMP/coding-fixture" \
+          target/debug/starlings-code resume --data-dir "$RUNNER_TEMP/coding-fixture" \
             > target/coding-evidence/completed.json 2> target/coding-evidence/completed-events.jsonl
           jq -e '.status == "completed" and .selected_agent == .branches[1].id and .branches[1].test.exit_code == 0 and .branches[1].test.kind == "isolated_process" and .original_repository_written == false' target/coding-evidence/completed.json
-          target/debug/agent-code resume --data-dir "$RUNNER_TEMP/coding-fixture" > target/coding-evidence/replayed-report.json
+          target/debug/starlings-code resume --data-dir "$RUNNER_TEMP/coding-fixture" > target/coding-evidence/replayed-report.json
           test "$(jq .provider_tokens target/coding-evidence/completed.json)" = "$(jq .provider_tokens target/coding-evidence/replayed-report.json)"
-          test -z "$(docker ps -aq --filter label=aiagentos.sandbox=true)"
+          test -z "$(docker ps -aq --filter label=starlings.sandbox=true)"
       - name: Compare the same fixture with sequential and contained direct attempts
         run: |
           cargo run -p os-benchmark --bin coding-comparison --locked -- --image "$CODING_RUST_IMAGE" \
             > target/coding-evidence/comparison.json 2> target/coding-evidence/comparison-events.jsonl
           jq -e '.evidence_class == "deterministic_fixture" and .provider_api_calls == 0 and .containment_in_every_strategy == true and (.results | length == 3) and all(.results[]; .completed == true and .attempts == 2)' target/coding-evidence/comparison.json
-          test -z "$(docker ps -aq --filter label=aiagentos.sandbox=true)"
+          test -z "$(docker ps -aq --filter label=starlings.sandbox=true)"
       - name: Retain actual fixture outcomes
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

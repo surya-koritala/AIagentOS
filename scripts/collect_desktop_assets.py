@@ -25,7 +25,7 @@ class CollectionError(ValueError):
 
 
 def asset_name(version: str, platform: str, suffix: str) -> str:
-    return f"agentos-{version}-desktop-{platform}{suffix}"
+    return f"starlings-{version}-desktop-{platform}{suffix}"
 
 
 def collect_assets(bundle_root: Path, dist: Path, version: str, platform: str) -> list[Path]:

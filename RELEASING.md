@@ -99,7 +99,7 @@ cannot publish a GitHub Release. A `v*` tag runs the same workflow and
 3. **Reproducible platform binaries** — Linux, macOS, and Windows CLI, server,
    and TUI binaries are built twice in isolated target directories and must be
    byte-for-byte identical before deterministic archives are accepted.
-4. **Container qualification** — the pinned-base, non-root `agent-server` image
+4. **Container qualification** — the pinned-base, non-root `starlings-server` image
    builds, boots, answers a real `{"op":"node_info"}` syscall round-trip, and
    retains kernel agent storage across restart.
 5. **Supply-chain evidence** — each platform archive has a CycloneDX SBOM, the
@@ -117,12 +117,12 @@ Only then does the workflow publish a GitHub Release whose notes are the matchin
 ```bash
 sha256sum --check SHA256SUMS
 cosign verify-blob \
-  --bundle agentos-vX.Y.Z-x86_64-unknown-linux-gnu.zip.sigstore.json \
-  --certificate-identity-regexp 'github.com/surya-koritala/AIagentOS' \
+  --bundle starlings-vX.Y.Z-x86_64-unknown-linux-gnu.zip.sigstore.json \
+  --certificate-identity-regexp 'github.com/surya-koritala/starlings' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  agentos-vX.Y.Z-x86_64-unknown-linux-gnu.zip
-gh attestation verify agentos-vX.Y.Z-x86_64-unknown-linux-gnu.zip \
-  --repo surya-koritala/AIagentOS
+  starlings-vX.Y.Z-x86_64-unknown-linux-gnu.zip
+gh attestation verify starlings-vX.Y.Z-x86_64-unknown-linux-gnu.zip \
+  --repo surya-koritala/starlings
 ```
 
 This is how "are we building the right product?" gets enforced mechanically: a

@@ -3,10 +3,10 @@
 
 use std::sync::Arc;
 
-use agent_sdk::{KernelClient, MountKind, WireErrorCode, WorkspaceRight};
 use kernel::syscall_server::SyscallServer;
 use kernel::AgentKernelImpl;
 use proptest::prelude::*;
+use starlings_sdk::{KernelClient, MountKind, WireErrorCode, WorkspaceRight};
 
 #[derive(Clone)]
 struct Reference {

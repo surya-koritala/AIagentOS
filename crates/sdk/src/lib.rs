@@ -1,4 +1,4 @@
-//! # agent-sdk — embeddable Rust SDK for the AI Agent OS kernel
+//! # starlings-sdk — embeddable Rust SDK for the Starlings kernel
 //!
 //! This crate is the ergonomic, **Rust-only** face of the kernel's syscall
 //! server ([`kernel::syscall_server`]). A developer building an agent connects
@@ -20,9 +20,9 @@
 //! ## Example
 //!
 //! ```no_run
-//! use agent_sdk::Agent;
+//! use starlings_sdk::Agent;
 //!
-//! # async fn run() -> Result<(), agent_sdk::SdkError> {
+//! # async fn run() -> Result<(), starlings_sdk::SdkError> {
 //! let mut agent = Agent::builder()
 //!     .name("alpha")
 //!     .task("summarize the docs")
@@ -295,39 +295,39 @@ impl ConnectionProfile {
 
     /// Load the common first-party profile from environment variables.
     ///
-    /// `AGENTOS_TLS_CA` enables verified TLS and requires
-    /// `AGENTOS_TLS_SERVER_NAME`. Authentication remains separate in
-    /// `AGENT_SERVER_TOKEN`, preventing accidental token rendering.
+    /// `STARLINGS_TLS_CA` enables verified TLS and requires
+    /// `STARLINGS_TLS_SERVER_NAME`. Authentication remains separate in
+    /// `STARLINGS_SERVER_TOKEN`, preventing accidental token rendering.
     pub fn from_env() -> Result<Self, SdkError> {
         let address =
-            std::env::var("AGENTOS_ADDR").unwrap_or_else(|_| Self::DEFAULT_ADDRESS.to_string());
-        let connect_timeout = match std::env::var("AGENTOS_CONNECT_TIMEOUT_MS") {
+            std::env::var("STARLINGS_ADDR").unwrap_or_else(|_| Self::DEFAULT_ADDRESS.to_string());
+        let connect_timeout = match std::env::var("STARLINGS_CONNECT_TIMEOUT_MS") {
             Ok(raw) => {
                 let millis = raw.parse::<u64>().map_err(|_| {
                     SdkError::Configuration(
-                        "AGENTOS_CONNECT_TIMEOUT_MS must be a positive integer".into(),
+                        "STARLINGS_CONNECT_TIMEOUT_MS must be a positive integer".into(),
                     )
                 })?;
                 let timeout = Duration::from_millis(millis);
                 if timeout.is_zero() || timeout > Self::MAX_CONNECT_TIMEOUT {
                     return Err(SdkError::Configuration(
-                        "AGENTOS_CONNECT_TIMEOUT_MS must be between 1 and 60000".into(),
+                        "STARLINGS_CONNECT_TIMEOUT_MS must be between 1 and 60000".into(),
                     ));
                 }
                 timeout
             }
             Err(_) => Self::DEFAULT_CONNECT_TIMEOUT,
         };
-        let transport = match std::env::var("AGENTOS_TLS_CA") {
+        let transport = match std::env::var("STARLINGS_TLS_CA") {
             Ok(path) if !path.trim().is_empty() => {
-                let server_name = std::env::var("AGENTOS_TLS_SERVER_NAME").map_err(|_| {
+                let server_name = std::env::var("STARLINGS_TLS_SERVER_NAME").map_err(|_| {
                     SdkError::Configuration(
-                        "AGENTOS_TLS_SERVER_NAME is required when AGENTOS_TLS_CA is set".into(),
+                        "STARLINGS_TLS_SERVER_NAME is required when STARLINGS_TLS_CA is set".into(),
                     )
                 })?;
                 if server_name.trim().is_empty() {
                     return Err(SdkError::Configuration(
-                        "AGENTOS_TLS_SERVER_NAME cannot be empty".into(),
+                        "STARLINGS_TLS_SERVER_NAME cannot be empty".into(),
                     ));
                 }
                 ConnectionTransport::Tls {
@@ -336,9 +336,9 @@ impl ConnectionProfile {
                 }
             }
             _ => {
-                if std::env::var_os("AGENTOS_TLS_SERVER_NAME").is_some() {
+                if std::env::var_os("STARLINGS_TLS_SERVER_NAME").is_some() {
                     return Err(SdkError::Configuration(
-                        "AGENTOS_TLS_CA is required when AGENTOS_TLS_SERVER_NAME is set".into(),
+                        "STARLINGS_TLS_CA is required when STARLINGS_TLS_SERVER_NAME is set".into(),
                     ));
                 }
                 ConnectionTransport::Plaintext
@@ -4445,7 +4445,7 @@ mod protocol_tests {
 
         let kernel = Arc::new(AgentKernelImpl::new().expect("kernel new"));
         let directory =
-            std::env::temp_dir().join(format!("agentos-sdk-service-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("starlings-sdk-service-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&directory).unwrap();
         let definition_path = directory.join("public-service.toml");
         std::fs::write(
@@ -4696,7 +4696,7 @@ mod tls_tests {
         tokio::spawn(server.serve());
 
         let directory =
-            std::env::temp_dir().join(format!("agentos-profile-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("starlings-profile-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&directory).expect("profile fixture directory");
         let ca = directory.join("ca.pem");
         std::fs::write(&ca, cert.cert.pem()).expect("write CA");

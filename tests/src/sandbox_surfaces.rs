@@ -4,12 +4,12 @@
 use std::sync::Arc;
 
 use adapters::azure_openai::AzureOpenAiAdapter;
-use agent_sdk::KernelClient;
 use kernel::auth::Role;
 use kernel::mcp_server::{McpClient, McpServer};
 use kernel::sandbox::SandboxManager;
 use kernel::syscall_server::{Syscall, SyscallClient, SyscallReply, SyscallServer};
 use kernel::{AgentConfig, AgentKernelImpl, Priority};
+use starlings_sdk::KernelClient;
 use wiremock::matchers::{method, path_regex};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -155,7 +155,7 @@ async fn llm_executor_tool_calls_share_the_fail_closed_sandbox() {
 async fn wire_sdk_package_custom_and_mcp_calls_share_the_fail_closed_sandbox() {
     let kernel = Arc::new(AgentKernelImpl::new().expect("kernel"));
     let custom_path = std::env::temp_dir().join(format!(
-        "aiagentos-sandbox-surfaces-{}.toml",
+        "starlings-sandbox-surfaces-{}.toml",
         uuid::Uuid::new_v4()
     ));
     std::fs::write(&custom_path, custom_tool_config()).unwrap();

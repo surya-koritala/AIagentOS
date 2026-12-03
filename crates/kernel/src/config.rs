@@ -355,7 +355,7 @@ impl Default for ClusterRaftConfig {
             authority_genesis_members: Vec::new(),
             authority_members: Vec::new(),
             listen_addr: "127.0.0.1:8788".into(),
-            cluster_name: "ai-agent-os".into(),
+            cluster_name: "starlings".into(),
             voter_ids: Vec::new(),
             voter_set_generation: 0,
             transport_trust_generation: 0,
@@ -1629,7 +1629,10 @@ pub fn write_owner_only_atomic(path: &Path, contents: &[u8]) -> Result<(), std::
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => return Err(error),
     };
-    let stage = parent.join(format!(".agentos-operator-{}.stage", uuid::Uuid::new_v4()));
+    let stage = parent.join(format!(
+        ".starlings-operator-{}.stage",
+        uuid::Uuid::new_v4()
+    ));
     let result = (|| {
         let mut output = std::fs::OpenOptions::new()
             .write(true)
@@ -1703,9 +1706,25 @@ fn set_owner_only_directory(_path: &Path) -> Result<(), std::io::Error> {
 
 /// Get the platform-appropriate config directory.
 pub fn config_dir() -> PathBuf {
-    dirs::config_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("ai-agent-os")
+    renamed_app_dir(dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")))
+}
+
+/// Directory name used under the platform config/data roots.
+const APP_DIR_NAME: &str = "starlings";
+/// Directory name used by releases up to v0.3.0 (published as AI Agent OS).
+const LEGACY_APP_DIR_NAME: &str = "ai-agent-os";
+
+/// Resolve the application directory under `base`. An installation that
+/// already has only the pre-rename directory keeps using it, so existing
+/// configuration and data are found without a migration step.
+fn renamed_app_dir(base: PathBuf) -> PathBuf {
+    let current = base.join(APP_DIR_NAME);
+    let legacy = base.join(LEGACY_APP_DIR_NAME);
+    if !current.exists() && legacy.is_dir() {
+        legacy
+    } else {
+        current
+    }
 }
 
 /// Get the config file path.
@@ -1736,14 +1755,30 @@ pub fn local_operator_identity() -> std::io::Result<String> {
 
 /// Get the default data directory.
 fn default_data_dir() -> PathBuf {
-    dirs::data_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("ai-agent-os")
+    renamed_app_dir(dirs::data_dir().unwrap_or_else(|| PathBuf::from(".")))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn renamed_app_dir_prefers_new_and_falls_back_to_legacy_only() {
+        let base = std::env::temp_dir().join(format!("starlings-app-dir-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&base).unwrap();
+        // Fresh install: the new name.
+        assert_eq!(renamed_app_dir(base.clone()), base.join(APP_DIR_NAME));
+        // Pre-rename install: keep using the directory that holds the data.
+        std::fs::create_dir(base.join(LEGACY_APP_DIR_NAME)).unwrap();
+        assert_eq!(
+            renamed_app_dir(base.clone()),
+            base.join(LEGACY_APP_DIR_NAME)
+        );
+        // Both present: the new name wins.
+        std::fs::create_dir(base.join(APP_DIR_NAME)).unwrap();
+        assert_eq!(renamed_app_dir(base.clone()), base.join(APP_DIR_NAME));
+        std::fs::remove_dir_all(&base).unwrap();
+    }
 
     #[test]
     fn operator_byte_writer_replaces_privately_rejects_links_and_cleans_staging() {
@@ -1797,7 +1832,7 @@ mod tests {
 
     fn valid_cluster_raft_config() -> ClusterRaftConfig {
         let root =
-            std::env::temp_dir().join(format!("agentos-raft-config-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("starlings-raft-config-{}", uuid::Uuid::new_v4()));
         ClusterRaftConfig {
             enabled: true,
             bootstrap: true,
@@ -1809,7 +1844,7 @@ mod tests {
                 application_endpoint: "127.0.0.1:7777".into(),
                 application_tls_server_certificate_sha256: None,
                 endpoint: "127.0.0.1:8788".into(),
-                server_name: "node-1.agentos.test".into(),
+                server_name: "node-1.starlings.test".into(),
                 tls_certificate_sha256: "a".repeat(64),
                 tls_certificate_sha256_overlap: Vec::new(),
                 tls_client_certificate_sha256: "b".repeat(64),
@@ -1900,7 +1935,7 @@ mod tests {
         second.application_node_id = "00000000-0000-0000-0000-000000000002".into();
         second.application_endpoint = "127.0.0.1:7778".into();
         second.endpoint = "127.0.0.1:8789".into();
-        second.server_name = "node-2.agentos.test".into();
+        second.server_name = "node-2.starlings.test".into();
         second.tls_certificate_sha256 = "d".repeat(64);
         second.tls_client_certificate_sha256 = "e".repeat(64);
         second.identity_public_key = "f".repeat(64);
@@ -1984,7 +2019,7 @@ mod tests {
         second.application_node_id = "00000000-0000-0000-0000-000000000002".into();
         second.application_endpoint = "127.0.0.1:7778".into();
         second.endpoint = "127.0.0.1:8789".into();
-        second.server_name = "node-2.agentos.test".into();
+        second.server_name = "node-2.starlings.test".into();
         second.tls_certificate_sha256 = "d".repeat(64);
         second.tls_client_certificate_sha256 = "e".repeat(64);
         second.identity_public_key = "f".repeat(64);
@@ -2204,7 +2239,7 @@ mod tests {
         assert!(!config.backup.enabled);
         assert!(config.backup.root.is_none());
 
-        let root = std::env::temp_dir().join(format!("agentos-backups-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("starlings-backups-{}", uuid::Uuid::new_v4()));
         // Let the TOML serializer escape platform-specific separators (notably
         // Windows backslashes) instead of interpolating a raw path into a
         // basic TOML string.
@@ -2236,7 +2271,7 @@ max_age_seconds = 3600
     fn scheduled_backup_config_fails_closed_when_unsafe_or_incomplete() {
         let mut config = Config::default();
         config.backup.signing_key_path =
-            Some(std::env::temp_dir().join("agentos-backup-signing.pk8"));
+            Some(std::env::temp_dir().join("starlings-backup-signing.pk8"));
         assert!(config
             .backup
             .validate()
@@ -2262,7 +2297,7 @@ max_age_seconds = 3600
         config.backup.root = Some(PathBuf::from("relative/backups"));
         assert!(config.backup.validate().unwrap_err().contains("absolute"));
 
-        config.backup.root = Some(std::env::temp_dir().join("agentos-backups"));
+        config.backup.root = Some(std::env::temp_dir().join("starlings-backups"));
         config.backup.interval_seconds = 0;
         assert!(config
             .backup
@@ -2323,9 +2358,9 @@ key_path = "keys/storage.json"
         let configured = Config {
             storage_encryption: StorageEncryptionConfig {
                 required: true,
-                key_path: Some(std::env::temp_dir().join("agentos-storage-key.json")),
+                key_path: Some(std::env::temp_dir().join("starlings-storage-key.json")),
                 retired_key_paths: vec![
-                    std::env::temp_dir().join("agentos-storage-key-retired.json")
+                    std::env::temp_dir().join("starlings-storage-key-retired.json")
                 ],
             },
             ..Config::default()
@@ -2369,7 +2404,7 @@ key_path = "keys/storage.json"
     #[test]
     fn backup_signing_identity_roundtrips_without_becoming_enabled_by_default() {
         let mut config = Config::default();
-        let signing_key_path = std::env::temp_dir().join("agentos-backup-signing.pk8");
+        let signing_key_path = std::env::temp_dir().join("starlings-backup-signing.pk8");
         config.backup.signing_key_path = Some(signing_key_path.clone());
         config.backup.signing_key_id = Some("release-2026.1".into());
 
@@ -2690,7 +2725,7 @@ usd_per_1k_tokens = inf
     #[test]
     fn resolve_mac_policy_file_supersedes_inline() {
         let dir = std::env::temp_dir();
-        let path = dir.join("agentos-test-policy-supersede.toml");
+        let path = dir.join("starlings-test-policy-supersede.toml");
         std::fs::write(
             &path,
             r#"
@@ -2728,7 +2763,7 @@ decision = "deny"
     #[test]
     fn resolve_mac_malformed_policy_file_is_an_error() {
         let dir = std::env::temp_dir();
-        let path = dir.join("agentos-test-policy-bad.toml");
+        let path = dir.join("starlings-test-policy-bad.toml");
         // Unknown decision value — typed parse rejects it.
         std::fs::write(
             &path,
@@ -2750,7 +2785,7 @@ decision = "deny"
     fn resolve_mac_missing_policy_file_is_an_error() {
         let cfg = Config {
             policy_file: Some(std::path::PathBuf::from(
-                "/nonexistent/agentos/policy/does-not-exist.toml",
+                "/nonexistent/starlings/policy/does-not-exist.toml",
             )),
             ..Config::default()
         };

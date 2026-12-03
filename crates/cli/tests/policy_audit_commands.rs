@@ -13,7 +13,8 @@ struct TempDirectory {
 
 impl TempDirectory {
     fn new() -> Self {
-        let path = std::env::temp_dir().join(format!("agentctl-policy-{}", uuid::Uuid::new_v4()));
+        let path =
+            std::env::temp_dir().join(format!("starlingsctl-policy-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&path).expect("create temporary policy directory");
         Self { path }
     }
@@ -33,8 +34,8 @@ fn path(path: &Path) -> &str {
     path.to_str().expect("UTF-8 test path")
 }
 
-fn agentctl(addr: &str, token: Option<&str>, arguments: &[&str]) -> Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_agentctl"));
+fn starlingsctl(addr: &str, token: Option<&str>, arguments: &[&str]) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_starlingsctl"));
     command.arg("--addr").arg(addr);
     if let Some(token) = token {
         command.arg("--token").arg(token);
@@ -42,7 +43,7 @@ fn agentctl(addr: &str, token: Option<&str>, arguments: &[&str]) -> Output {
     command
         .args(arguments)
         .output()
-        .expect("run agentctl command")
+        .expect("run starlingsctl command")
 }
 
 fn json(output: &Output) -> serde_json::Value {
@@ -65,7 +66,7 @@ fn assert_success(output: &Output, command: &str) {
 }
 
 #[test]
-fn canonical_agentctl_validates_and_explains_policy_without_connecting() {
+fn canonical_starlingsctl_validates_and_explains_policy_without_connecting() {
     let root = TempDirectory::new();
     let policy_path = root.join("policy.toml");
     let policy = r#"
@@ -87,8 +88,8 @@ decision = "allow"
     // invalid live-profile variable also proves offline dispatch happens
     // before connection-profile parsing.
     let unreachable = "127.0.0.1:1";
-    let validated = Command::new(env!("CARGO_BIN_EXE_agentctl"))
-        .env("AGENTOS_CONNECT_TIMEOUT_MS", "invalid-live-profile")
+    let validated = Command::new(env!("CARGO_BIN_EXE_starlingsctl"))
+        .env("STARLINGS_CONNECT_TIMEOUT_MS", "invalid-live-profile")
         .args(["--addr", unreachable, "policy-validate", path(&policy_path)])
         .output()
         .expect("run offline policy validation");
@@ -100,7 +101,7 @@ decision = "allow"
     assert_eq!(validation["rule_count"], 1);
     assert!(validation["warnings"].is_array());
 
-    let explained = agentctl(
+    let explained = starlingsctl(
         unreachable,
         None,
         &[
@@ -133,7 +134,7 @@ decision = "allow"
     assert_eq!(explanation["matched_name"], "reader-workspace");
     assert_eq!(explanation["used_default"], false);
 
-    let default_denied = agentctl(
+    let default_denied = starlingsctl(
         unreachable,
         None,
         &[
@@ -155,40 +156,40 @@ decision = "allow"
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn canonical_agentctl_system_audits_are_live_and_tenant_credentials_are_denied() {
+async fn canonical_starlingsctl_system_audits_are_live_and_tenant_credentials_are_denied() {
     let kernel = Arc::new(AgentKernelImpl::new().expect("kernel"));
     let tenant = kernel
-        .create_tenant("agentctl-audit")
+        .create_tenant("starlingsctl-audit")
         .await
         .expect("tenant");
     let admin = kernel
         .register_user(
             &tenant,
             "audit-admin",
-            "admin@agentctl-audit.invalid",
+            "admin@starlingsctl-audit.invalid",
             Role::Admin,
         )
         .await
         .expect("admin");
     let admin_token = kernel
-        .issue_api_key(&admin, "agentctl-audit-admin")
+        .issue_api_key(&admin, "starlingsctl-audit-admin")
         .await
         .expect("admin API key");
     let reader = kernel
         .register_user(
             &tenant,
             "audit-reader",
-            "reader@agentctl-audit.invalid",
+            "reader@starlingsctl-audit.invalid",
             Role::ReadOnly,
         )
         .await
         .expect("reader");
     let reader_token = kernel
-        .issue_api_key(&reader, "agentctl-audit-reader")
+        .issue_api_key(&reader, "starlingsctl-audit-reader")
         .await
         .expect("reader API key");
 
-    let system_token = "agentctl-system-audit-secret";
+    let system_token = "starlingsctl-system-audit-secret";
     let server = kernel::syscall_server::SyscallServer::bind(Arc::clone(&kernel), "127.0.0.1:0")
         .await
         .expect("bind audit command server")
@@ -196,7 +197,7 @@ async fn canonical_agentctl_system_audits_are_live_and_tenant_credentials_are_de
     let address = server.local_addr().expect("server address").to_string();
     let server_task = tokio::spawn(server.serve());
 
-    let gate = agentctl(&address, Some(system_token), &["gate-stats"]);
+    let gate = starlingsctl(&address, Some(system_token), &["gate-stats"]);
     assert_success(&gate, "gate-stats");
     let gate = json(&gate);
     for field in [
@@ -219,11 +220,11 @@ async fn canonical_agentctl_system_audits_are_live_and_tenant_credentials_are_de
             "cluster-membership-audit",
         ),
     ] {
-        let output = agentctl(&address, Some(system_token), &command);
+        let output = starlingsctl(&address, Some(system_token), &command);
         assert_success(&output, label);
         assert!(json(&output).is_array(), "{label} must return a JSON array");
     }
-    let rollout = agentctl(
+    let rollout = starlingsctl(
         &address,
         Some(system_token),
         &["cluster-certificate-rollout-audit", "25"],
@@ -236,7 +237,7 @@ async fn canonical_agentctl_system_audits_are_live_and_tenant_credentials_are_de
         .contains("requires the replicated cluster_raft authority"));
 
     for invalid_limit in ["0", "1001", "not-a-number"] {
-        let output = agentctl(
+        let output = starlingsctl(
             &address,
             Some(system_token),
             &["node-control-audit", invalid_limit],
@@ -247,7 +248,7 @@ async fn canonical_agentctl_system_audits_are_live_and_tenant_credentials_are_de
             "invalid audit limit {invalid_limit} must be a usage error"
         );
         assert!(output.stdout.is_empty());
-        assert!(String::from_utf8_lossy(&output.stderr).contains("usage: agentctl"));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("usage: starlingsctl"));
     }
 
     for (token, role) in [
@@ -260,7 +261,7 @@ async fn canonical_agentctl_system_audits_are_live_and_tenant_credentials_are_de
             vec!["cluster-membership-audit", "25"],
             vec!["cluster-certificate-rollout-audit", "25"],
         ] {
-            let output = agentctl(&address, Some(token), &command);
+            let output = starlingsctl(&address, Some(token), &command);
             assert!(
                 !output.status.success(),
                 "{role} unexpectedly accessed {}",

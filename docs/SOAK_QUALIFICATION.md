@@ -42,7 +42,7 @@ cargo run --release --locked --package os-benchmark \
 Run the five-second development smoke:
 
 ```bash
-export AGENTOS_QUALIFICATION_ENVIRONMENT="local-smoke"
+export STARLINGS_QUALIFICATION_ENVIRONMENT="local-smoke"
 cargo run --locked --package os-benchmark --bin soak-qualification -- \
   --smoke \
   --state-dir target/qualification/resource-soak-smoke-state \
@@ -52,7 +52,7 @@ cargo run --locked --package os-benchmark --bin soak-qualification -- \
 Run the full profile on an intended stable Linux qualification host:
 
 ```bash
-export AGENTOS_QUALIFICATION_ENVIRONMENT="linux-x64-shape-a"
+export STARLINGS_QUALIFICATION_ENVIRONMENT="linux-x64-shape-a"
 cargo run --release --locked --package os-benchmark \
   --bin soak-qualification -- \
   --state-dir target/qualification/resource-soak-state \
@@ -64,7 +64,7 @@ multiple runs. Use a new directory for every release candidate and retain the
 JSON artifact before cleaning the runner.
 
 The manually dispatched `Resource soak qualification` workflow performs the
-same full run on the repository-owned `agentos-capacity` Linux runner. Its
+same full run on the repository-owned `starlings-capacity` Linux runner. Its
 25-hour job timeout leaves bounded startup and artifact-publication headroom.
 It rejects dirty source, a commit mismatch, a duration below 86,400 seconds, a
 missing environment identifier, a failed check, or a smoke artifact.

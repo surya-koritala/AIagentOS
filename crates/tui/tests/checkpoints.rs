@@ -5,15 +5,15 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use agent_sdk::KernelClient;
-use agent_tui::app::{App, Key, UiAction};
-use agent_tui::TuiClient;
 use kernel::connector::{
     LlmProviderAdapter, LlmRequestOptions, LlmResponse, LlmSession, ProviderCapabilities,
     ProviderType, StandardMessage, ToolDefinition,
 };
 use kernel::syscall_server::SyscallServer;
 use kernel::{AgentKernelImpl, ConnectorError, ProviderId};
+use starlings_sdk::KernelClient;
+use starlings_tui::app::{App, Key, UiAction};
+use starlings_tui::TuiClient;
 
 struct PausableAdapter {
     id: ProviderId,

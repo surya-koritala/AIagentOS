@@ -61,10 +61,10 @@ jobs:
       - name: All-feature compilation
         run: cargo build --workspace --exclude tauri-app --all-features --locked
       - name: All-feature provider protocol fixtures
-        run: cargo test -p adapters --all-features --locked
+        run: cargo test -p starlings-adapters --all-features --locked
       - name: Off-by-default Wasm module system
         run: |
-          cargo test -p kernel --features wasm --locked modules::
+          cargo test -p starlings-kernel --features wasm --locked modules::
           cargo test -p integration-tests --features wasm --locked module_props
 
   capability-governance:
@@ -167,7 +167,7 @@ jobs:
         shell: bash
         run: >-
           gnome-keyring-daemon --components=secrets --daemonize --unlock
-          <<< 'agentos-ci-disposable-keyring'
+          <<< 'starlings-ci-disposable-keyring'
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: tauri-ui-dist
@@ -285,20 +285,20 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Build image
-        run: docker build --pull -t agentos:ci .
+        run: docker build --pull -t starlings:ci .
       - name: Verify configured non-root identity
-        run: test "$(docker image inspect agentos:ci --format '{{.Config.User}}')" = "agentos"
+        run: test "$(docker image inspect starlings:ci --format '{{.Config.User}}')" = "starlings"
       - name: Boot and verify syscall health
         run: |
-          docker volume create agentos-ci-data
-          docker volume create agentos-ci-backups
-          docker run -d --name agentos-ci -p 127.0.0.1:7777:7777 \
-            -e AGENT_SERVER_ALLOW_INSECURE_REMOTE=1 \
-            -e AGENTOS_BACKUP_ENABLED=true \
-            -e AGENTOS_BACKUP_RUN_ON_START=true \
-            -v agentos-ci-data:/data \
-            -v agentos-ci-backups:/backups \
-            agentos:ci agent-server 0.0.0.0:7777
+          docker volume create starlings-ci-data
+          docker volume create starlings-ci-backups
+          docker run -d --name starlings-ci -p 127.0.0.1:7777:7777 \
+            -e STARLINGS_SERVER_ALLOW_INSECURE_REMOTE=1 \
+            -e STARLINGS_BACKUP_ENABLED=true \
+            -e STARLINGS_BACKUP_RUN_ON_START=true \
+            -v starlings-ci-data:/data \
+            -v starlings-ci-backups:/backups \
+            starlings:ci starlings-server 0.0.0.0:7777
           for i in $(seq 1 30); do
             if printf '{"op":"node_info"}\n' | nc -w2 127.0.0.1 7777 | grep -q '"status":"node_info"'; then
               healthy=1
@@ -307,7 +307,7 @@ jobs:
             sleep 2
           done
           test "${healthy:-0}" = "1"
-          test "$(docker exec agentos-ci id -u)" = "10001"
+          test "$(docker exec starlings-ci id -u)" = "10001"
       - name: Verify scheduled backup publication and operator status
         run: |
           for i in $(seq 1 30); do
@@ -325,7 +325,7 @@ jobs:
             sleep 1
           done
           test "${backup_ready:-0}" = "1"
-          test "$(docker exec agentos-ci sh -c \
+          test "$(docker exec starlings-ci sh -c \
             'find /backups -mindepth 2 -maxdepth 2 -type f -name manifest.json | wc -l')" -ge 1
       - name: Verify persistent data survives restart
         run: |
@@ -333,8 +333,8 @@ jobs:
           agent_id="$(jq -er 'select(.status == "agent_created") | .id' <<< "$create_reply")"
           put_reply="$(printf '{"op":"storage_put","agent_id":"%s","key":"ci-proof","value":"survived"}\n' "$agent_id" | nc -w5 127.0.0.1 7777)"
           test "$(jq -r .status <<< "$put_reply")" = "storage_ok"
-          printf '%s' "$agent_id" > /tmp/agentos-ci-agent-id
-          docker restart agentos-ci
+          printf '%s' "$agent_id" > /tmp/starlings-ci-agent-id
+          docker restart starlings-ci
           for i in $(seq 1 30); do
             if printf '{"op":"node_info"}\n' | nc -w2 127.0.0.1 7777 | grep -q '"status":"node_info"'; then
               healthy_after_restart=1
@@ -343,12 +343,12 @@ jobs:
             sleep 1
           done
           test "${healthy_after_restart:-0}" = "1"
-          agent_id="$(cat /tmp/agentos-ci-agent-id)"
+          agent_id="$(cat /tmp/starlings-ci-agent-id)"
           get_reply="$(printf '{"op":"storage_get","agent_id":"%s","key":"ci-proof"}\n' "$agent_id" | nc -w5 127.0.0.1 7777)"
           test "$(jq -r .status <<< "$get_reply")" = "storage_value"
           test "$(jq -r .value <<< "$get_reply")" = "survived"
           for i in $(seq 1 30); do
-            backup_count="$(docker exec agentos-ci sh -c \
+            backup_count="$(docker exec starlings-ci sh -c \
               'find /backups -mindepth 2 -maxdepth 2 -type f -name manifest.json | wc -l')"
             if test "$backup_count" -ge 2; then
               restarted_backup_ready=1
@@ -360,10 +360,10 @@ jobs:
       - name: Diagnostics
         if: always()
         run: |
-          docker logs agentos-ci || true
-          docker rm -f agentos-ci || true
-          docker volume rm agentos-ci-data || true
-          docker volume rm agentos-ci-backups || true
+          docker logs starlings-ci || true
+          docker rm -f starlings-ci || true
+          docker volume rm starlings-ci-data || true
+          docker volume rm starlings-ci-backups || true
 
   required:
     name: Required release gates

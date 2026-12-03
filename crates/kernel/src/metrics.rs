@@ -1,7 +1,7 @@
 //! Prometheus-text metrics exposition — the operator-facing read-out of the
 //! running kernel.
 //!
-//! This module is the `/proc`-style health export for an `agent-server` in
+//! This module is the `/proc`-style health export for an `starlings-server` in
 //! production: it hand-renders a `text/plain; version=0.0.4` Prometheus
 //! exposition from counters that already exist elsewhere in the kernel — the
 //! [syscall gate](crate::syscall_gate)'s enforcement counters, the
@@ -15,7 +15,7 @@
 //!   * the [`Syscall::Metrics`](crate::syscall_server::Syscall::Metrics) op, so
 //!     an SDK/client can pull metrics over the existing newline-JSON protocol;
 //!     and
-//!   * an optional raw-`tokio` HTTP `/metrics` endpoint (in `agent-server`) for
+//!   * an optional raw-`tokio` HTTP `/metrics` endpoint (in `starlings-server`) for
 //!     a real Prometheus scraper.
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -165,7 +165,7 @@ impl LifecycleCounters {
 pub const PROMETHEUS_CONTENT_TYPE: &str = "text/plain; version=0.0.4; charset=utf-8";
 
 /// Process start instant, captured the first time metrics are rendered. Used to
-/// derive `agentos_process_uptime_seconds` without threading a boot time through
+/// derive `starlings_process_uptime_seconds` without threading a boot time through
 /// the kernel struct.
 fn process_start() -> Instant {
     static START: OnceLock<Instant> = OnceLock::new();
@@ -402,40 +402,40 @@ impl MetricsSnapshot {
         let mut out = String::with_capacity(2048);
 
         out.push_str(
-            "# HELP agentos_telemetry_contract_info Version of the stable AgentOS telemetry contract.\n",
+            "# HELP starlings_telemetry_contract_info Version of the stable Starlings telemetry contract.\n",
         );
-        out.push_str("# TYPE agentos_telemetry_contract_info gauge\n");
+        out.push_str("# TYPE starlings_telemetry_contract_info gauge\n");
         out.push_str(&format!(
-            "agentos_telemetry_contract_info{{version=\"{}\"}} 1\n",
+            "starlings_telemetry_contract_info{{version=\"{}\"}} 1\n",
             self.telemetry_contract_version
         ));
-        out.push_str("# HELP agentos_requests_in_flight Requests currently executing.\n");
-        out.push_str("# TYPE agentos_requests_in_flight gauge\n");
+        out.push_str("# HELP starlings_requests_in_flight Requests currently executing.\n");
+        out.push_str("# TYPE starlings_requests_in_flight gauge\n");
         out.push_str(&format!(
-            "agentos_requests_in_flight {}\n",
+            "starlings_requests_in_flight {}\n",
             self.requests.in_flight
         ));
         out.push_str(
-            "# HELP agentos_requests_total Completed requests by bounded subsystem and outcome.\n",
+            "# HELP starlings_requests_total Completed requests by bounded subsystem and outcome.\n",
         );
-        out.push_str("# TYPE agentos_requests_total counter\n");
+        out.push_str("# TYPE starlings_requests_total counter\n");
         out.push_str(
-            "# HELP agentos_request_duration_seconds Wall-clock request latency by bounded subsystem and outcome.\n",
+            "# HELP starlings_request_duration_seconds Wall-clock request latency by bounded subsystem and outcome.\n",
         );
-        out.push_str("# TYPE agentos_request_duration_seconds histogram\n");
+        out.push_str("# TYPE starlings_request_duration_seconds histogram\n");
         for sample in &self.requests.samples {
             out.push_str(&format!(
-                "agentos_requests_total{{subsystem=\"{}\",outcome=\"{}\"}} {}\n",
+                "starlings_requests_total{{subsystem=\"{}\",outcome=\"{}\"}} {}\n",
                 sample.subsystem, sample.outcome, sample.requests
             ));
             out.push_str(&format!(
-                "agentos_request_duration_seconds_sum{{subsystem=\"{}\",outcome=\"{}\"}} {:.6}\n",
+                "starlings_request_duration_seconds_sum{{subsystem=\"{}\",outcome=\"{}\"}} {:.6}\n",
                 sample.subsystem,
                 sample.outcome,
                 sample.duration_microseconds_total as f64 / 1_000_000.0
             ));
             out.push_str(&format!(
-                "agentos_request_duration_seconds_count{{subsystem=\"{}\",outcome=\"{}\"}} {}\n",
+                "starlings_request_duration_seconds_count{{subsystem=\"{}\",outcome=\"{}\"}} {}\n",
                 sample.subsystem, sample.outcome, sample.requests
             ));
             for (boundary, count) in REQUEST_DURATION_BUCKETS_MICROSECONDS
@@ -443,7 +443,7 @@ impl MetricsSnapshot {
                 .zip(&sample.duration_bucket_counts)
             {
                 out.push_str(&format!(
-                    "agentos_request_duration_seconds_bucket{{subsystem=\"{}\",outcome=\"{}\",le=\"{:.3}\"}} {}\n",
+                    "starlings_request_duration_seconds_bucket{{subsystem=\"{}\",outcome=\"{}\",le=\"{:.3}\"}} {}\n",
                     sample.subsystem,
                     sample.outcome,
                     *boundary as f64 / 1_000_000.0,
@@ -451,64 +451,67 @@ impl MetricsSnapshot {
                 ));
             }
             out.push_str(&format!(
-                "agentos_request_duration_seconds_bucket{{subsystem=\"{}\",outcome=\"{}\",le=\"+Inf\"}} {}\n",
+                "starlings_request_duration_seconds_bucket{{subsystem=\"{}\",outcome=\"{}\",le=\"+Inf\"}} {}\n",
                 sample.subsystem, sample.outcome, sample.requests
             ));
         }
 
         // --- Syscall-gate enforcement: one counter family, labelled by result.
         out.push_str(
-            "# HELP agentos_syscall_gate_total Tool-call decisions made by the syscall gate, by result.\n",
+            "# HELP starlings_syscall_gate_total Tool-call decisions made by the syscall gate, by result.\n",
         );
-        out.push_str("# TYPE agentos_syscall_gate_total counter\n");
+        out.push_str("# TYPE starlings_syscall_gate_total counter\n");
         let g = &self.gate;
         out.push_str(&format!(
-            "agentos_syscall_gate_total{{result=\"allowed\"}} {}\n",
+            "starlings_syscall_gate_total{{result=\"allowed\"}} {}\n",
             g.allowed
         ));
         out.push_str(&format!(
-            "agentos_syscall_gate_total{{result=\"denied_capability\"}} {}\n",
+            "starlings_syscall_gate_total{{result=\"denied_capability\"}} {}\n",
             g.denied_capability
         ));
         out.push_str(&format!(
-            "agentos_syscall_gate_total{{result=\"denied_mac\"}} {}\n",
+            "starlings_syscall_gate_total{{result=\"denied_mac\"}} {}\n",
             g.denied_mac
         ));
         out.push_str(&format!(
-            "agentos_syscall_gate_total{{result=\"denied_approval\"}} {}\n",
+            "starlings_syscall_gate_total{{result=\"denied_approval\"}} {}\n",
             g.denied_approval
         ));
         out.push_str(&format!(
-            "agentos_syscall_gate_total{{result=\"denied_cgroup\"}} {}\n",
+            "starlings_syscall_gate_total{{result=\"denied_cgroup\"}} {}\n",
             g.denied_cgroup
         ));
         out.push_str(&format!(
-            "agentos_syscall_gate_total{{result=\"denied_namespace\"}} {}\n",
+            "starlings_syscall_gate_total{{result=\"denied_namespace\"}} {}\n",
             g.denied_namespace
         ));
         out.push_str(&format!(
-            "agentos_syscall_gate_total{{result=\"denied_unknown\"}} {}\n",
+            "starlings_syscall_gate_total{{result=\"denied_unknown\"}} {}\n",
             g.denied_unknown
         ));
 
         // Audited allowances are a distinct family (a subset of `allowed`).
         out.push_str(
-            "# HELP agentos_syscall_gate_audited_total Allowed tool calls that also matched a MAC audit rule.\n",
+            "# HELP starlings_syscall_gate_audited_total Allowed tool calls that also matched a MAC audit rule.\n",
         );
-        out.push_str("# TYPE agentos_syscall_gate_audited_total counter\n");
+        out.push_str("# TYPE starlings_syscall_gate_audited_total counter\n");
         out.push_str(&format!(
-            "agentos_syscall_gate_audited_total {}\n",
+            "starlings_syscall_gate_audited_total {}\n",
             g.audited
         ));
 
         // --- Agent population.
-        out.push_str("# HELP agentos_agents Total agents the kernel hosts.\n");
-        out.push_str("# TYPE agentos_agents gauge\n");
-        out.push_str(&format!("agentos_agents {}\n", self.agent_count));
+        out.push_str("# HELP starlings_agents Total agents the kernel hosts.\n");
+        out.push_str("# TYPE starlings_agents gauge\n");
+        out.push_str(&format!("starlings_agents {}\n", self.agent_count));
 
-        out.push_str("# HELP agentos_running_agents Agents currently executing a turn.\n");
-        out.push_str("# TYPE agentos_running_agents gauge\n");
-        out.push_str(&format!("agentos_running_agents {}\n", self.running_agents));
+        out.push_str("# HELP starlings_running_agents Agents currently executing a turn.\n");
+        out.push_str("# TYPE starlings_running_agents gauge\n");
+        out.push_str(&format!(
+            "starlings_running_agents {}\n",
+            self.running_agents
+        ));
         for (name, help, value) in [
             ("live", "Agents available to the node.", self.live_agents),
             (
@@ -523,13 +526,13 @@ impl MetricsSnapshot {
                 self.stopped_agents,
             ),
         ] {
-            out.push_str(&format!("# HELP agentos_{name}_agents {help}\n"));
-            out.push_str(&format!("# TYPE agentos_{name}_agents gauge\n"));
-            out.push_str(&format!("agentos_{name}_agents {value}\n"));
+            out.push_str(&format!("# HELP starlings_{name}_agents {help}\n"));
+            out.push_str(&format!("# TYPE starlings_{name}_agents gauge\n"));
+            out.push_str(&format!("starlings_{name}_agents {value}\n"));
         }
 
-        out.push_str("# HELP agentos_services Service supervisor units by bounded state.\n");
-        out.push_str("# TYPE agentos_services gauge\n");
+        out.push_str("# HELP starlings_services Service supervisor units by bounded state.\n");
+        out.push_str("# TYPE starlings_services gauge\n");
         for (state, value) in [
             ("configured", self.service_configured),
             ("desired", self.service_desired),
@@ -538,57 +541,59 @@ impl MetricsSnapshot {
             ("healthy", self.service_healthy),
             ("failed", self.service_failed),
         ] {
-            out.push_str(&format!("agentos_services{{state=\"{state}\"}} {value}\n"));
+            out.push_str(&format!(
+                "starlings_services{{state=\"{state}\"}} {value}\n"
+            ));
         }
         out.push_str(
-            "# HELP agentos_service_restarts_total Service restart attempts in durable runtime history.\n",
+            "# HELP starlings_service_restarts_total Service restart attempts in durable runtime history.\n",
         );
-        out.push_str("# TYPE agentos_service_restarts_total counter\n");
+        out.push_str("# TYPE starlings_service_restarts_total counter\n");
         out.push_str(&format!(
-            "agentos_service_restarts_total {}\n",
+            "starlings_service_restarts_total {}\n",
             self.service_restarts_total
         ));
         out.push_str(
-            "# HELP agentos_service_dependency_blocks_total Service starts or restarts blocked by required dependencies.\n",
+            "# HELP starlings_service_dependency_blocks_total Service starts or restarts blocked by required dependencies.\n",
         );
-        out.push_str("# TYPE agentos_service_dependency_blocks_total counter\n");
+        out.push_str("# TYPE starlings_service_dependency_blocks_total counter\n");
         out.push_str(&format!(
-            "agentos_service_dependency_blocks_total {}\n",
+            "starlings_service_dependency_blocks_total {}\n",
             self.service_dependency_blocks_total
         ));
         out.push_str(
-            "# HELP agentos_background_task_panics_total Kernel background loops ended by a panic in this process.\n",
+            "# HELP starlings_background_task_panics_total Kernel background loops ended by a panic in this process.\n",
         );
-        out.push_str("# TYPE agentos_background_task_panics_total counter\n");
+        out.push_str("# TYPE starlings_background_task_panics_total counter\n");
         out.push_str(&format!(
-            "agentos_background_task_panics_total {}\n",
+            "starlings_background_task_panics_total {}\n",
             self.background_task_panics_total
         ));
 
-        out.push_str("# HELP agentos_turn_admission Turn admission slots by state.\n");
-        out.push_str("# TYPE agentos_turn_admission gauge\n");
+        out.push_str("# HELP starlings_turn_admission Turn admission slots by state.\n");
+        out.push_str("# TYPE starlings_turn_admission gauge\n");
         out.push_str(&format!(
-            "agentos_turn_admission{{state=\"active\"}} {}\n",
+            "starlings_turn_admission{{state=\"active\"}} {}\n",
             self.active_turns
         ));
         out.push_str(&format!(
-            "agentos_turn_admission{{state=\"waiting\"}} {}\n",
+            "starlings_turn_admission{{state=\"waiting\"}} {}\n",
             self.waiting_turns
         ));
         out.push_str(&format!(
-            "agentos_turn_admission{{state=\"capacity\"}} {}\n",
+            "starlings_turn_admission{{state=\"capacity\"}} {}\n",
             self.turn_capacity
         ));
-        out.push_str("# HELP agentos_turn_admitted_total Agent turns admitted.\n");
-        out.push_str("# TYPE agentos_turn_admitted_total counter\n");
+        out.push_str("# HELP starlings_turn_admitted_total Agent turns admitted.\n");
+        out.push_str("# TYPE starlings_turn_admitted_total counter\n");
         out.push_str(&format!(
-            "agentos_turn_admitted_total {}\n",
+            "starlings_turn_admitted_total {}\n",
             self.turn_admitted_total
         ));
         out.push_str(
-            "# HELP agentos_turn_class_admitted_total Agent turns admitted by bounded scheduling class.\n",
+            "# HELP starlings_turn_class_admitted_total Agent turns admitted by bounded scheduling class.\n",
         );
-        out.push_str("# TYPE agentos_turn_class_admitted_total counter\n");
+        out.push_str("# TYPE starlings_turn_class_admitted_total counter\n");
         for (class, value) in [
             ("realtime", self.turn_admitted_realtime_total),
             ("normal", self.turn_admitted_normal_total),
@@ -596,27 +601,27 @@ impl MetricsSnapshot {
             ("deadline", self.turn_admitted_deadline_total),
         ] {
             out.push_str(&format!(
-                "agentos_turn_class_admitted_total{{class=\"{class}\"}} {value}\n"
+                "starlings_turn_class_admitted_total{{class=\"{class}\"}} {value}\n"
             ));
         }
         out.push_str(
-            "# HELP agentos_turn_cancelled_total Turn waiters cancelled before admission.\n",
+            "# HELP starlings_turn_cancelled_total Turn waiters cancelled before admission.\n",
         );
-        out.push_str("# TYPE agentos_turn_cancelled_total counter\n");
+        out.push_str("# TYPE starlings_turn_cancelled_total counter\n");
         out.push_str(&format!(
-            "agentos_turn_cancelled_total {}\n",
+            "starlings_turn_cancelled_total {}\n",
             self.turn_cancelled_total
         ));
-        out.push_str("# HELP agentos_turn_cooperative_yields_total Completed turns that exhausted their token slice and yielded at the public turn boundary.\n");
-        out.push_str("# TYPE agentos_turn_cooperative_yields_total counter\n");
+        out.push_str("# HELP starlings_turn_cooperative_yields_total Completed turns that exhausted their token slice and yielded at the public turn boundary.\n");
+        out.push_str("# TYPE starlings_turn_cooperative_yields_total counter\n");
         out.push_str(&format!(
-            "agentos_turn_cooperative_yields_total {}\n",
+            "starlings_turn_cooperative_yields_total {}\n",
             self.turn_cooperative_yields_total
         ));
-        out.push_str("# HELP agentos_turn_starvation_total Admitted turns whose wait exceeded the 30-second starvation threshold.\n");
-        out.push_str("# TYPE agentos_turn_starvation_total counter\n");
+        out.push_str("# HELP starlings_turn_starvation_total Admitted turns whose wait exceeded the 30-second starvation threshold.\n");
+        out.push_str("# TYPE starlings_turn_starvation_total counter\n");
         out.push_str(&format!(
-            "agentos_turn_starvation_total {}\n",
+            "starlings_turn_starvation_total {}\n",
             self.turn_starvation_total
         ));
         for (metric, help, value) in [
@@ -632,28 +637,28 @@ impl MetricsSnapshot {
             ),
         ] {
             out.push_str(&format!(
-                "# HELP agentos_turn_{metric}_nanoseconds_total {help}\n"
+                "# HELP starlings_turn_{metric}_nanoseconds_total {help}\n"
             ));
             out.push_str(&format!(
-                "# TYPE agentos_turn_{metric}_nanoseconds_total counter\n"
+                "# TYPE starlings_turn_{metric}_nanoseconds_total counter\n"
             ));
             out.push_str(&format!(
-                "agentos_turn_{metric}_nanoseconds_total {value}\n"
+                "starlings_turn_{metric}_nanoseconds_total {value}\n"
             ));
         }
 
-        out.push_str("# HELP agentos_llm_cores LLM request scheduler cores by state.\n");
-        out.push_str("# TYPE agentos_llm_cores gauge\n");
+        out.push_str("# HELP starlings_llm_cores LLM request scheduler cores by state.\n");
+        out.push_str("# TYPE starlings_llm_cores gauge\n");
         out.push_str(&format!(
-            "agentos_llm_cores{{state=\"in_flight\"}} {}\n",
+            "starlings_llm_cores{{state=\"in_flight\"}} {}\n",
             self.llm_requests_in_flight
         ));
         out.push_str(&format!(
-            "agentos_llm_cores{{state=\"waiting\"}} {}\n",
+            "starlings_llm_cores{{state=\"waiting\"}} {}\n",
             self.llm_requests_waiting
         ));
         out.push_str(&format!(
-            "agentos_llm_cores{{state=\"capacity\"}} {}\n",
+            "starlings_llm_cores{{state=\"capacity\"}} {}\n",
             self.llm_core_capacity
         ));
         for (metric, help, value) in [
@@ -668,9 +673,9 @@ impl MetricsSnapshot {
                 self.llm_cancelled_total,
             ),
         ] {
-            out.push_str(&format!("# HELP agentos_llm_{metric}_total {help}\n"));
-            out.push_str(&format!("# TYPE agentos_llm_{metric}_total counter\n"));
-            out.push_str(&format!("agentos_llm_{metric}_total {value}\n"));
+            out.push_str(&format!("# HELP starlings_llm_{metric}_total {help}\n"));
+            out.push_str(&format!("# TYPE starlings_llm_{metric}_total counter\n"));
+            out.push_str(&format!("starlings_llm_{metric}_total {value}\n"));
         }
         for (metric, help, value) in [
             (
@@ -685,53 +690,55 @@ impl MetricsSnapshot {
             ),
         ] {
             out.push_str(&format!(
-                "# HELP agentos_llm_{metric}_nanoseconds_total {help}\n"
+                "# HELP starlings_llm_{metric}_nanoseconds_total {help}\n"
             ));
             out.push_str(&format!(
-                "# TYPE agentos_llm_{metric}_nanoseconds_total counter\n"
+                "# TYPE starlings_llm_{metric}_nanoseconds_total counter\n"
             ));
-            out.push_str(&format!("agentos_llm_{metric}_nanoseconds_total {value}\n"));
+            out.push_str(&format!(
+                "starlings_llm_{metric}_nanoseconds_total {value}\n"
+            ));
         }
 
         out.push_str(
-            "# HELP agentos_quota_storage_healthy Whether durable quota accounting is healthy.\n",
+            "# HELP starlings_quota_storage_healthy Whether durable quota accounting is healthy.\n",
         );
-        out.push_str("# TYPE agentos_quota_storage_healthy gauge\n");
+        out.push_str("# TYPE starlings_quota_storage_healthy gauge\n");
         out.push_str(&format!(
-            "agentos_quota_storage_healthy {}\n",
+            "starlings_quota_storage_healthy {}\n",
             u8::from(self.quota_storage_healthy)
         ));
-        out.push_str("# HELP agentos_quota_epoch Current effective fixed Unix-minute epoch.\n");
-        out.push_str("# TYPE agentos_quota_epoch gauge\n");
-        out.push_str(&format!("agentos_quota_epoch {}\n", self.quota_epoch));
+        out.push_str("# HELP starlings_quota_epoch Current effective fixed Unix-minute epoch.\n");
+        out.push_str("# TYPE starlings_quota_epoch gauge\n");
+        out.push_str(&format!("starlings_quota_epoch {}\n", self.quota_epoch));
         out.push_str(
-            "# HELP agentos_provider_quota_usage Current provider/global quota usage by dimension.\n",
+            "# HELP starlings_provider_quota_usage Current provider/global quota usage by dimension.\n",
         );
-        out.push_str("# TYPE agentos_provider_quota_usage gauge\n");
+        out.push_str("# TYPE starlings_provider_quota_usage gauge\n");
         out.push_str(&format!(
-            "agentos_provider_quota_usage{{dimension=\"requests\"}} {}\n",
+            "starlings_provider_quota_usage{{dimension=\"requests\"}} {}\n",
             self.quota_provider_requests
         ));
         out.push_str(&format!(
-            "agentos_provider_quota_usage{{dimension=\"tokens\"}} {}\n",
+            "starlings_provider_quota_usage{{dimension=\"tokens\"}} {}\n",
             self.quota_provider_tokens
         ));
         out.push_str(
-            "# HELP agentos_provider_quota_limit Configured provider/global quota limit by dimension; zero is unlimited.\n",
+            "# HELP starlings_provider_quota_limit Configured provider/global quota limit by dimension; zero is unlimited.\n",
         );
-        out.push_str("# TYPE agentos_provider_quota_limit gauge\n");
+        out.push_str("# TYPE starlings_provider_quota_limit gauge\n");
         out.push_str(&format!(
-            "agentos_provider_quota_limit{{dimension=\"requests\"}} {}\n",
+            "starlings_provider_quota_limit{{dimension=\"requests\"}} {}\n",
             self.quota_rpm_limit
         ));
         out.push_str(&format!(
-            "agentos_provider_quota_limit{{dimension=\"tokens\"}} {}\n",
+            "starlings_provider_quota_limit{{dimension=\"tokens\"}} {}\n",
             self.quota_tpm_limit
         ));
         out.push_str(
-            "# HELP agentos_quota_receipts Current-epoch durable receipts by bounded lifecycle state.\n",
+            "# HELP starlings_quota_receipts Current-epoch durable receipts by bounded lifecycle state.\n",
         );
-        out.push_str("# TYPE agentos_quota_receipts gauge\n");
+        out.push_str("# TYPE starlings_quota_receipts gauge\n");
         for (state, value) in [
             ("reserved", self.quota_reserved_receipts),
             ("in_flight", self.quota_in_flight_receipts),
@@ -739,13 +746,13 @@ impl MetricsSnapshot {
             ("reconciled", self.quota_reconciled_receipts),
         ] {
             out.push_str(&format!(
-                "agentos_quota_receipts{{state=\"{state}\"}} {value}\n"
+                "starlings_quota_receipts{{state=\"{state}\"}} {value}\n"
             ));
         }
         out.push_str(
-            "# HELP agentos_quota_denied_total Quota admission denials by bounded scope and dimension.\n",
+            "# HELP starlings_quota_denied_total Quota admission denials by bounded scope and dimension.\n",
         );
-        out.push_str("# TYPE agentos_quota_denied_total counter\n");
+        out.push_str("# TYPE starlings_quota_denied_total counter\n");
         for (scope, dimension, value) in [
             ("provider", "requests", self.quota_denied_provider_requests),
             ("provider", "tokens", self.quota_denied_provider_tokens),
@@ -758,32 +765,32 @@ impl MetricsSnapshot {
             ),
         ] {
             out.push_str(&format!(
-                "agentos_quota_denied_total{{scope=\"{scope}\",dimension=\"{dimension}\"}} {value}\n"
+                "starlings_quota_denied_total{{scope=\"{scope}\",dimension=\"{dimension}\"}} {value}\n"
             ));
         }
 
         out.push_str(
-            "# HELP agentos_storage_encryption_enabled Whether the kernel SQLite store is protected by SQLCipher.\n",
+            "# HELP starlings_storage_encryption_enabled Whether the kernel SQLite store is protected by SQLCipher.\n",
         );
-        out.push_str("# TYPE agentos_storage_encryption_enabled gauge\n");
+        out.push_str("# TYPE starlings_storage_encryption_enabled gauge\n");
         out.push_str(&format!(
-            "agentos_storage_encryption_enabled {}\n",
+            "starlings_storage_encryption_enabled {}\n",
             u8::from(self.storage_encryption_enabled)
         ));
         out.push_str(
-            "# HELP agentos_backup_scheduler_enabled Whether automatic verified local backups are enabled.\n",
+            "# HELP starlings_backup_scheduler_enabled Whether automatic verified local backups are enabled.\n",
         );
-        out.push_str("# TYPE agentos_backup_scheduler_enabled gauge\n");
+        out.push_str("# TYPE starlings_backup_scheduler_enabled gauge\n");
         out.push_str(&format!(
-            "agentos_backup_scheduler_enabled {}\n",
+            "starlings_backup_scheduler_enabled {}\n",
             u8::from(self.backup_scheduler_enabled)
         ));
         out.push_str(
-            "# HELP agentos_backup_signing_enabled Whether backup manifests are signed by a configured operator identity.\n",
+            "# HELP starlings_backup_signing_enabled Whether backup manifests are signed by a configured operator identity.\n",
         );
-        out.push_str("# TYPE agentos_backup_signing_enabled gauge\n");
+        out.push_str("# TYPE starlings_backup_signing_enabled gauge\n");
         out.push_str(&format!(
-            "agentos_backup_signing_enabled {}\n",
+            "starlings_backup_signing_enabled {}\n",
             u8::from(self.backup_signing_enabled)
         ));
         for (metric, help, value) in [
@@ -828,31 +835,31 @@ impl MetricsSnapshot {
                 self.backup_erasure_purge_deleted_total,
             ),
         ] {
-            out.push_str(&format!("# HELP agentos_backup_{metric}_total {help}\n"));
-            out.push_str(&format!("# TYPE agentos_backup_{metric}_total counter\n"));
-            out.push_str(&format!("agentos_backup_{metric}_total {value}\n"));
+            out.push_str(&format!("# HELP starlings_backup_{metric}_total {help}\n"));
+            out.push_str(&format!("# TYPE starlings_backup_{metric}_total counter\n"));
+            out.push_str(&format!("starlings_backup_{metric}_total {value}\n"));
         }
         out.push_str(
-            "# HELP agentos_backup_consecutive_failures Consecutive automatic backup maintenance failures.\n",
+            "# HELP starlings_backup_consecutive_failures Consecutive automatic backup maintenance failures.\n",
         );
-        out.push_str("# TYPE agentos_backup_consecutive_failures gauge\n");
+        out.push_str("# TYPE starlings_backup_consecutive_failures gauge\n");
         out.push_str(&format!(
-            "agentos_backup_consecutive_failures {}\n",
+            "starlings_backup_consecutive_failures {}\n",
             self.backup_consecutive_failures
         ));
         out.push_str(
-            "# HELP agentos_backup_last_success_unixtime_seconds Unix timestamp of the last successful automatic backup; zero means none this process.\n",
+            "# HELP starlings_backup_last_success_unixtime_seconds Unix timestamp of the last successful automatic backup; zero means none this process.\n",
         );
-        out.push_str("# TYPE agentos_backup_last_success_unixtime_seconds gauge\n");
+        out.push_str("# TYPE starlings_backup_last_success_unixtime_seconds gauge\n");
         out.push_str(&format!(
-            "agentos_backup_last_success_unixtime_seconds {}\n",
+            "starlings_backup_last_success_unixtime_seconds {}\n",
             self.backup_last_success_unixtime_seconds
         ));
 
         out.push_str(
-            "# HELP agentos_lifecycle_operations_total Agent lifecycle operations by operation and bounded outcome.\n",
+            "# HELP starlings_lifecycle_operations_total Agent lifecycle operations by operation and bounded outcome.\n",
         );
-        out.push_str("# TYPE agentos_lifecycle_operations_total counter\n");
+        out.push_str("# TYPE starlings_lifecycle_operations_total counter\n");
         for (operation, counters) in [
             ("pause", self.lifecycle.pause),
             ("resume", self.lifecycle.resume),
@@ -868,14 +875,14 @@ impl MetricsSnapshot {
                 ("failed", counters.failed),
             ] {
                 out.push_str(&format!(
-                    "agentos_lifecycle_operations_total{{operation=\"{operation}\",outcome=\"{outcome}\"}} {value}\n"
+                    "starlings_lifecycle_operations_total{{operation=\"{operation}\",outcome=\"{outcome}\"}} {value}\n"
                 ));
             }
         }
         out.push_str(
-            "# HELP agentos_lifecycle_duration_seconds Wall-clock lifecycle operation latency.\n",
+            "# HELP starlings_lifecycle_duration_seconds Wall-clock lifecycle operation latency.\n",
         );
-        out.push_str("# TYPE agentos_lifecycle_duration_seconds summary\n");
+        out.push_str("# TYPE starlings_lifecycle_duration_seconds summary\n");
         for (operation, counters) in [
             ("pause", self.lifecycle.pause),
             ("resume", self.lifecycle.resume),
@@ -884,37 +891,37 @@ impl MetricsSnapshot {
             ("wait", self.lifecycle.wait),
         ] {
             out.push_str(&format!(
-                "agentos_lifecycle_duration_seconds_sum{{operation=\"{operation}\"}} {:.6}\n",
+                "starlings_lifecycle_duration_seconds_sum{{operation=\"{operation}\"}} {:.6}\n",
                 counters.duration_microseconds_total as f64 / 1_000_000.0
             ));
             out.push_str(&format!(
-                "agentos_lifecycle_duration_seconds_count{{operation=\"{operation}\"}} {}\n",
+                "starlings_lifecycle_duration_seconds_count{{operation=\"{operation}\"}} {}\n",
                 counters.duration_samples
             ));
         }
 
         // --- LLM usage totals (system scope).
-        out.push_str("# HELP agentos_tokens_consumed_total Tokens consumed across all agents.\n");
-        out.push_str("# TYPE agentos_tokens_consumed_total counter\n");
+        out.push_str("# HELP starlings_tokens_consumed_total Tokens consumed across all agents.\n");
+        out.push_str("# TYPE starlings_tokens_consumed_total counter\n");
         out.push_str(&format!(
-            "agentos_tokens_consumed_total {}\n",
+            "starlings_tokens_consumed_total {}\n",
             self.tokens_consumed
         ));
 
-        out.push_str("# HELP agentos_api_calls_total LLM API calls made across all agents.\n");
-        out.push_str("# TYPE agentos_api_calls_total counter\n");
+        out.push_str("# HELP starlings_api_calls_total LLM API calls made across all agents.\n");
+        out.push_str("# TYPE starlings_api_calls_total counter\n");
         out.push_str(&format!(
-            "agentos_api_calls_total {}\n",
+            "starlings_api_calls_total {}\n",
             self.api_calls_made
         ));
 
         // --- Process uptime.
         out.push_str(
-            "# HELP agentos_process_uptime_seconds Seconds since this server process rendered its first metrics.\n",
+            "# HELP starlings_process_uptime_seconds Seconds since this server process rendered its first metrics.\n",
         );
-        out.push_str("# TYPE agentos_process_uptime_seconds gauge\n");
+        out.push_str("# TYPE starlings_process_uptime_seconds gauge\n");
         out.push_str(&format!(
-            "agentos_process_uptime_seconds {}\n",
+            "starlings_process_uptime_seconds {}\n",
             self.uptime_seconds
         ));
 
@@ -1052,106 +1059,108 @@ mod tests {
     fn render_has_help_and_type_headers() {
         let text = sample().render_prometheus();
         // Each family carries a HELP + TYPE line.
-        assert!(text.contains("# TYPE agentos_telemetry_contract_info gauge"));
-        assert!(text.contains("# TYPE agentos_requests_in_flight gauge"));
-        assert!(text.contains("# TYPE agentos_requests_total counter"));
-        assert!(text.contains("# TYPE agentos_request_duration_seconds histogram"));
-        assert!(text.contains("# HELP agentos_syscall_gate_total"));
-        assert!(text.contains("# TYPE agentos_syscall_gate_total counter"));
-        assert!(text.contains("# TYPE agentos_agents gauge"));
-        assert!(text.contains("# TYPE agentos_running_agents gauge"));
-        assert!(text.contains("# TYPE agentos_live_agents gauge"));
-        assert!(text.contains("# TYPE agentos_services gauge"));
-        assert!(text.contains("# TYPE agentos_service_restarts_total counter"));
-        assert!(text.contains("# TYPE agentos_turn_admission gauge"));
-        assert!(text.contains("# TYPE agentos_turn_class_admitted_total counter"));
-        assert!(text.contains("# TYPE agentos_turn_cooperative_yields_total counter"));
-        assert!(text.contains("# TYPE agentos_llm_cores gauge"));
-        assert!(text.contains("# TYPE agentos_turn_wait_nanoseconds_total counter"));
-        assert!(text.contains("# TYPE agentos_llm_wait_nanoseconds_total counter"));
-        assert!(text.contains("# TYPE agentos_quota_storage_healthy gauge"));
-        assert!(text.contains("# TYPE agentos_provider_quota_usage gauge"));
-        assert!(text.contains("# TYPE agentos_quota_receipts gauge"));
-        assert!(text.contains("# TYPE agentos_quota_denied_total counter"));
-        assert!(text.contains("# TYPE agentos_storage_encryption_enabled gauge"));
-        assert!(text.contains("# TYPE agentos_backup_scheduler_enabled gauge"));
-        assert!(text.contains("# TYPE agentos_backup_signing_enabled gauge"));
-        assert!(text.contains("# TYPE agentos_backup_attempts_total counter"));
-        assert!(text.contains("# TYPE agentos_backup_erasure_purge_attempts_total counter"));
-        assert!(text.contains("# TYPE agentos_backup_erasure_purge_successes_total counter"));
-        assert!(text.contains("# TYPE agentos_backup_erasure_purge_failures_total counter"));
-        assert!(text.contains("# TYPE agentos_backup_erasure_purge_deleted_total counter"));
-        assert!(text.contains("# TYPE agentos_backup_consecutive_failures gauge"));
-        assert!(text.contains("# TYPE agentos_backup_last_success_unixtime_seconds gauge"));
-        assert!(text.contains("# TYPE agentos_lifecycle_operations_total counter"));
-        assert!(text.contains("# TYPE agentos_lifecycle_duration_seconds summary"));
-        assert!(text.contains("# TYPE agentos_tokens_consumed_total counter"));
-        assert!(text.contains("# TYPE agentos_api_calls_total counter"));
-        assert!(text.contains("# TYPE agentos_process_uptime_seconds gauge"));
+        assert!(text.contains("# TYPE starlings_telemetry_contract_info gauge"));
+        assert!(text.contains("# TYPE starlings_requests_in_flight gauge"));
+        assert!(text.contains("# TYPE starlings_requests_total counter"));
+        assert!(text.contains("# TYPE starlings_request_duration_seconds histogram"));
+        assert!(text.contains("# HELP starlings_syscall_gate_total"));
+        assert!(text.contains("# TYPE starlings_syscall_gate_total counter"));
+        assert!(text.contains("# TYPE starlings_agents gauge"));
+        assert!(text.contains("# TYPE starlings_running_agents gauge"));
+        assert!(text.contains("# TYPE starlings_live_agents gauge"));
+        assert!(text.contains("# TYPE starlings_services gauge"));
+        assert!(text.contains("# TYPE starlings_service_restarts_total counter"));
+        assert!(text.contains("# TYPE starlings_turn_admission gauge"));
+        assert!(text.contains("# TYPE starlings_turn_class_admitted_total counter"));
+        assert!(text.contains("# TYPE starlings_turn_cooperative_yields_total counter"));
+        assert!(text.contains("# TYPE starlings_llm_cores gauge"));
+        assert!(text.contains("# TYPE starlings_turn_wait_nanoseconds_total counter"));
+        assert!(text.contains("# TYPE starlings_llm_wait_nanoseconds_total counter"));
+        assert!(text.contains("# TYPE starlings_quota_storage_healthy gauge"));
+        assert!(text.contains("# TYPE starlings_provider_quota_usage gauge"));
+        assert!(text.contains("# TYPE starlings_quota_receipts gauge"));
+        assert!(text.contains("# TYPE starlings_quota_denied_total counter"));
+        assert!(text.contains("# TYPE starlings_storage_encryption_enabled gauge"));
+        assert!(text.contains("# TYPE starlings_backup_scheduler_enabled gauge"));
+        assert!(text.contains("# TYPE starlings_backup_signing_enabled gauge"));
+        assert!(text.contains("# TYPE starlings_backup_attempts_total counter"));
+        assert!(text.contains("# TYPE starlings_backup_erasure_purge_attempts_total counter"));
+        assert!(text.contains("# TYPE starlings_backup_erasure_purge_successes_total counter"));
+        assert!(text.contains("# TYPE starlings_backup_erasure_purge_failures_total counter"));
+        assert!(text.contains("# TYPE starlings_backup_erasure_purge_deleted_total counter"));
+        assert!(text.contains("# TYPE starlings_backup_consecutive_failures gauge"));
+        assert!(text.contains("# TYPE starlings_backup_last_success_unixtime_seconds gauge"));
+        assert!(text.contains("# TYPE starlings_lifecycle_operations_total counter"));
+        assert!(text.contains("# TYPE starlings_lifecycle_duration_seconds summary"));
+        assert!(text.contains("# TYPE starlings_tokens_consumed_total counter"));
+        assert!(text.contains("# TYPE starlings_api_calls_total counter"));
+        assert!(text.contains("# TYPE starlings_process_uptime_seconds gauge"));
     }
 
     #[test]
     fn render_reflects_snapshot_values() {
         let text = sample().render_prometheus();
-        assert!(text.contains("agentos_telemetry_contract_info{version=\"1\"} 1"));
-        assert!(text.contains("agentos_requests_in_flight 2"));
-        assert!(text.contains("agentos_requests_total{subsystem=\"agent\",outcome=\"success\"} 3"));
-        assert!(text.contains(
-            "agentos_request_duration_seconds_sum{subsystem=\"agent\",outcome=\"success\"} 0.125000"
-        ));
-        assert!(text.contains(
-            "agentos_request_duration_seconds_bucket{subsystem=\"agent\",outcome=\"success\",le=\"0.250\"} 3"
-        ));
-        assert!(text.contains("agentos_syscall_gate_total{result=\"allowed\"} 5"));
-        assert!(text.contains("agentos_syscall_gate_total{result=\"denied_capability\"} 2"));
-        assert!(text.contains("agentos_syscall_gate_total{result=\"denied_mac\"} 1"));
-        assert!(text.contains("agentos_syscall_gate_total{result=\"denied_approval\"} 6"));
-        assert!(text.contains("agentos_syscall_gate_total{result=\"denied_namespace\"} 3"));
-        assert!(text.contains("agentos_syscall_gate_total{result=\"denied_unknown\"} 4"));
-        assert!(text.contains("agentos_syscall_gate_audited_total 1"));
-        assert!(text.contains("agentos_agents 7"));
-        assert!(text.contains("agentos_running_agents 2"));
-        assert!(text.contains("agentos_live_agents 6"));
-        assert!(text.contains("agentos_queued_agents 3"));
-        assert!(text.contains("agentos_paused_agents 1"));
-        assert!(text.contains("agentos_stopped_agents 1"));
-        assert!(text.contains("agentos_turn_admission{state=\"active\"} 2"));
-        assert!(text.contains("agentos_turn_class_admitted_total{class=\"normal\"} 6"));
-        assert!(text.contains("agentos_turn_cooperative_yields_total 4"));
-        assert!(text.contains("agentos_llm_cores{state=\"in_flight\"} 1"));
-        assert!(text.contains("agentos_quota_storage_healthy 1"));
-        assert!(text.contains("agentos_quota_epoch 42"));
-        assert!(text.contains("agentos_provider_quota_usage{dimension=\"tokens\"} 456"));
-        assert!(text.contains("agentos_quota_receipts{state=\"reconciled\"} 4"));
+        assert!(text.contains("starlings_telemetry_contract_info{version=\"1\"} 1"));
+        assert!(text.contains("starlings_requests_in_flight 2"));
         assert!(
-            text.contains("agentos_quota_denied_total{scope=\"cgroup\",dimension=\"tokens\"} 8")
+            text.contains("starlings_requests_total{subsystem=\"agent\",outcome=\"success\"} 3")
         );
-        assert!(text.contains("agentos_storage_encryption_enabled 1"));
-        assert!(text.contains("agentos_backup_scheduler_enabled 1"));
-        assert!(text.contains("agentos_backup_signing_enabled 1"));
-        assert!(text.contains("agentos_backup_attempts_total 7"));
-        assert!(text.contains("agentos_backup_successes_total 5"));
-        assert!(text.contains("agentos_backup_failures_total 2"));
-        assert!(text.contains("agentos_backup_retention_deleted_total 11"));
-        assert!(text.contains("agentos_backup_erasure_purge_attempts_total 13"));
-        assert!(text.contains("agentos_backup_erasure_purge_successes_total 12"));
-        assert!(text.contains("agentos_backup_erasure_purge_failures_total 1"));
-        assert!(text.contains("agentos_backup_erasure_purge_deleted_total 17"));
-        assert!(text.contains("agentos_backup_consecutive_failures 1"));
-        assert!(text.contains("agentos_backup_last_success_unixtime_seconds 1700000000"));
         assert!(text.contains(
-            "agentos_lifecycle_operations_total{operation=\"pause\",outcome=\"timed_out\"} 1"
+            "starlings_request_duration_seconds_sum{subsystem=\"agent\",outcome=\"success\"} 0.125000"
         ));
         assert!(text.contains(
-            "agentos_lifecycle_operations_total{operation=\"kill\",outcome=\"forced\"} 1"
+            "starlings_request_duration_seconds_bucket{subsystem=\"agent\",outcome=\"success\",le=\"0.250\"} 3"
+        ));
+        assert!(text.contains("starlings_syscall_gate_total{result=\"allowed\"} 5"));
+        assert!(text.contains("starlings_syscall_gate_total{result=\"denied_capability\"} 2"));
+        assert!(text.contains("starlings_syscall_gate_total{result=\"denied_mac\"} 1"));
+        assert!(text.contains("starlings_syscall_gate_total{result=\"denied_approval\"} 6"));
+        assert!(text.contains("starlings_syscall_gate_total{result=\"denied_namespace\"} 3"));
+        assert!(text.contains("starlings_syscall_gate_total{result=\"denied_unknown\"} 4"));
+        assert!(text.contains("starlings_syscall_gate_audited_total 1"));
+        assert!(text.contains("starlings_agents 7"));
+        assert!(text.contains("starlings_running_agents 2"));
+        assert!(text.contains("starlings_live_agents 6"));
+        assert!(text.contains("starlings_queued_agents 3"));
+        assert!(text.contains("starlings_paused_agents 1"));
+        assert!(text.contains("starlings_stopped_agents 1"));
+        assert!(text.contains("starlings_turn_admission{state=\"active\"} 2"));
+        assert!(text.contains("starlings_turn_class_admitted_total{class=\"normal\"} 6"));
+        assert!(text.contains("starlings_turn_cooperative_yields_total 4"));
+        assert!(text.contains("starlings_llm_cores{state=\"in_flight\"} 1"));
+        assert!(text.contains("starlings_quota_storage_healthy 1"));
+        assert!(text.contains("starlings_quota_epoch 42"));
+        assert!(text.contains("starlings_provider_quota_usage{dimension=\"tokens\"} 456"));
+        assert!(text.contains("starlings_quota_receipts{state=\"reconciled\"} 4"));
+        assert!(
+            text.contains("starlings_quota_denied_total{scope=\"cgroup\",dimension=\"tokens\"} 8")
+        );
+        assert!(text.contains("starlings_storage_encryption_enabled 1"));
+        assert!(text.contains("starlings_backup_scheduler_enabled 1"));
+        assert!(text.contains("starlings_backup_signing_enabled 1"));
+        assert!(text.contains("starlings_backup_attempts_total 7"));
+        assert!(text.contains("starlings_backup_successes_total 5"));
+        assert!(text.contains("starlings_backup_failures_total 2"));
+        assert!(text.contains("starlings_backup_retention_deleted_total 11"));
+        assert!(text.contains("starlings_backup_erasure_purge_attempts_total 13"));
+        assert!(text.contains("starlings_backup_erasure_purge_successes_total 12"));
+        assert!(text.contains("starlings_backup_erasure_purge_failures_total 1"));
+        assert!(text.contains("starlings_backup_erasure_purge_deleted_total 17"));
+        assert!(text.contains("starlings_backup_consecutive_failures 1"));
+        assert!(text.contains("starlings_backup_last_success_unixtime_seconds 1700000000"));
+        assert!(text.contains(
+            "starlings_lifecycle_operations_total{operation=\"pause\",outcome=\"timed_out\"} 1"
+        ));
+        assert!(text.contains(
+            "starlings_lifecycle_operations_total{operation=\"kill\",outcome=\"forced\"} 1"
         ));
         assert!(
-            text.contains("agentos_lifecycle_duration_seconds_sum{operation=\"pause\"} 0.125000")
+            text.contains("starlings_lifecycle_duration_seconds_sum{operation=\"pause\"} 0.125000")
         );
-        assert!(text.contains("agentos_lifecycle_duration_seconds_count{operation=\"pause\"} 3"));
-        assert!(text.contains("agentos_tokens_consumed_total 1234"));
-        assert!(text.contains("agentos_api_calls_total 12"));
-        assert!(text.contains("agentos_process_uptime_seconds 99"));
+        assert!(text.contains("starlings_lifecycle_duration_seconds_count{operation=\"pause\"} 3"));
+        assert!(text.contains("starlings_tokens_consumed_total 1234"));
+        assert!(text.contains("starlings_api_calls_total 12"));
+        assert!(text.contains("starlings_process_uptime_seconds 99"));
     }
 
     #[test]
@@ -1273,7 +1282,7 @@ mod tests {
                 .split(|character: char| {
                     !(character.is_ascii_alphanumeric() || matches!(character, '_' | ':'))
                 })
-                .filter(|token| token.starts_with("agentos_"))
+                .filter(|token| token.starts_with("starlings_"))
             {
                 assert!(
                     catalog.keys().any(|family| {
@@ -1365,8 +1374,8 @@ mod tests {
         assert_eq!(snap.gate.denied_capability, 1);
 
         let text = snap.render_prometheus();
-        assert!(text.contains("agentos_syscall_gate_total{result=\"allowed\"} 1"));
-        assert!(text.contains("agentos_syscall_gate_total{result=\"denied_capability\"} 1"));
+        assert!(text.contains("starlings_syscall_gate_total{result=\"allowed\"} 1"));
+        assert!(text.contains("starlings_syscall_gate_total{result=\"denied_capability\"} 1"));
     }
 
     #[test]

@@ -13,7 +13,7 @@ class NativeInstallationInputTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.dist = Path(self.temporary.name)
-        self.archive = self.dist / "agentos-ci-0123-aarch64-apple-darwin.zip"
+        self.archive = self.dist / "starlings-ci-0123-aarch64-apple-darwin.zip"
         self.archive.write_bytes(b"archive fixture")
         self.sbom = self.archive.with_suffix(".cdx.json")
         self.sbom.write_bytes(b"sbom fixture")

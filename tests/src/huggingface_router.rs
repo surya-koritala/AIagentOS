@@ -1,10 +1,10 @@
 //! Actual Hugging Face adapter through ordinary CLI registration and governance.
 
-use agent_cli::providers::register_providers;
 use kernel::connector::*;
 use kernel::observability::ObservabilityEngine;
 use kernel::sandbox::SandboxManager;
 use kernel::{AgentConfig, AgentKernelImpl, Priority};
+use starlings_cli::providers::register_providers;
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Arc,

@@ -14,7 +14,7 @@ fn sql_error(error: rusqlite::Error) -> ContextError {
 
 pub(super) fn init_schema(conn: &Connection) -> Result<(), ContextError> {
     conn.create_scalar_function(
-        "agentos_digest",
+        "starlings_digest",
         1,
         FunctionFlags::SQLITE_UTF8
             | FunctionFlags::SQLITE_DETERMINISTIC
@@ -210,7 +210,7 @@ fn promote(
         "SELECT s.sha256, s.byte_count FROM context_spills s
          JOIN agent_kv kv ON kv.agent_id = s.agent_id AND kv.key = s.key
          WHERE s.agent_id = ?1 AND s.key = ?2 AND s.tenant_id = ?3 AND s.expires_at > ?4
-           AND s.byte_count = LENGTH(CAST(kv.value AS BLOB)) AND s.sha256 = agentos_digest(kv.value)",
+           AND s.byte_count = LENGTH(CAST(kv.value AS BLOB)) AND s.sha256 = starlings_digest(kv.value)",
         params![actor.to_string(), &reference.key, tenant, Utc::now().to_rfc3339()],
         |row| Ok((row.get(0)?, row.get(1)?)),
     ).optional().map_err(sql_error)?;
@@ -331,7 +331,7 @@ pub(super) fn read(
     };
     let value: Option<String> = conn.query_row(
         "SELECT CASE WHEN version = 1 AND byte_count <= ?2 AND byte_count = LENGTH(CAST(payload_json AS BLOB))
-                       AND sha256 = agentos_digest(payload_json) THEN payload_json ELSE NULL END
+                       AND sha256 = starlings_digest(payload_json) THEN payload_json ELSE NULL END
          FROM execution_spill_blobs WHERE id = ?1", params![&id, branching::MAX_EXECUTION_SNAPSHOT_BYTES], |row| row.get(0)
     ).map_err(sql_error)?;
     let edges_hash: String = conn
@@ -714,7 +714,7 @@ mod tests {
     #[test]
     fn encrypted_restart_and_tenant_erasure_include_shared_spills() {
         use crate::storage_encryption::StorageEncryptionKey;
-        let dir = std::env::temp_dir().join(format!("agentos-shared-spill-{}", Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("starlings-shared-spill-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("store.db");
         let child;

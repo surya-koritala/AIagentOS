@@ -1,17 +1,18 @@
 [package]
-name = "agent-cli"
+name = "starlings-cli"
 version = "0.4.0-rc.1"
 edition = "2021"
 license.workspace = true
 rust-version.workspace = true
+default-run = "starlings"
 
 [[bin]]
-name = "agent"
+name = "starlings"
 path = "src/main.rs"
 
 [[bin]]
-name = "agentctl"
-path = "src/bin/agentctl.rs"
+name = "starlingsctl"
+path = "src/bin/starlingsctl.rs"
 
 [features]
 default = []
@@ -20,9 +21,9 @@ default = []
 candle = ["adapters/candle"]
 
 [dependencies]
-kernel = { path = "../kernel", version = "=0.4.0-rc.1" }
-agent-sdk = { path = "../sdk", version = "=0.4.0-rc.1" }
-adapters = { path = "../adapters", version = "=0.4.0-rc.1" }
+kernel = { package = "starlings-kernel", path = "../kernel", version = "=0.4.0-rc.1" }
+starlings-sdk = { path = "../sdk", version = "=0.4.0-rc.1" }
+adapters = { package = "starlings-adapters", path = "../adapters", version = "=0.4.0-rc.1" }
 tokio = { version = "1", features = ["full"] }
 serde = { workspace = true }
 serde_json = { workspace = true }

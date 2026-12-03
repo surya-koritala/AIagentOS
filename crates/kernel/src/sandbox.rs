@@ -208,7 +208,10 @@ impl SandboxManagerImpl {
             container_image: state.container_image.clone(),
         })
     }
-    const MANAGED_MARKER: &'static str = ".aiagentos-managed";
+    const MANAGED_MARKER: &'static str = ".starlings-managed";
+    /// Marker written by builds that predate the Starlings rename. Read-only:
+    /// such workspaces stay recognised as managed; new ones get the new marker.
+    const LEGACY_MANAGED_MARKER: &'static str = ".aiagentos-managed";
 
     pub fn new() -> Self {
         #[cfg(target_os = "linux")]
@@ -264,7 +267,7 @@ impl SandboxManagerImpl {
     }
 
     pub fn managed_root() -> PathBuf {
-        std::env::temp_dir().join("aiagentos-workspaces")
+        std::env::temp_dir().join("starlings-workspaces")
     }
 
     fn live_managed_workspaces() -> &'static Mutex<HashSet<PathBuf>> {
@@ -288,7 +291,12 @@ impl SandboxManagerImpl {
         {
             return false;
         }
-        if config.workspace_dir.join(Self::MANAGED_MARKER).is_file() {
+        if config.workspace_dir.join(Self::MANAGED_MARKER).is_file()
+            || config
+                .workspace_dir
+                .join(Self::LEGACY_MANAGED_MARKER)
+                .is_file()
+        {
             return true;
         }
         // Compatibility for managed workspaces created before the durable
@@ -876,7 +884,7 @@ impl SandboxManagerImpl {
         cancellation: Option<&CancellationToken>,
     ) -> Result<PathBuf, SandboxError> {
         let parent = relative.parent().unwrap_or_else(|| Path::new(""));
-        let temporary = parent.join(format!(".aiagentos-write-{}", uuid::Uuid::new_v4()));
+        let temporary = parent.join(format!(".starlings-write-{}", uuid::Uuid::new_v4()));
         let result = (|| {
             Self::filesystem_checkpoint(cancellation)?;
             let mut options = OpenOptions::new();
@@ -2297,7 +2305,7 @@ mod tests {
     fn test_config() -> SandboxConfig {
         SandboxConfig {
             workspace_dir: std::env::temp_dir()
-                .join("aiagentos-sandbox-tests")
+                .join("starlings-sandbox-tests")
                 .join(uuid::Uuid::new_v4().to_string()),
             allowed_network_hosts: Some(vec!["api.openai.com".to_string()]),
             max_disk_usage_bytes: None,
@@ -2651,28 +2659,29 @@ mod tests {
     /// workflow supplies that topology and runs this test explicitly.
     #[cfg(all(target_os = "linux", feature = "qualification", not(coverage)))]
     #[tokio::test]
-    #[ignore = "requires the controlled AGENTOS_NETWORK_* qualification topology"]
+    #[ignore = "requires the controlled STARLINGS_NETWORK_* qualification topology"]
     async fn live_network_egress_blocks_ssrf_redirects_and_dns_rebinding() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-        let host = std::env::var("AGENTOS_NETWORK_TEST_HOST")
-            .expect("AGENTOS_NETWORK_TEST_HOST must name the controlled qualification host");
-        let public_address: std::net::SocketAddr = std::env::var("AGENTOS_NETWORK_PUBLIC_ADDRESS")
-            .expect("AGENTOS_NETWORK_PUBLIC_ADDRESS must name the controlled public listener")
-            .parse()
-            .expect("AGENTOS_NETWORK_PUBLIC_ADDRESS must be a socket address");
-        let private_address: std::net::SocketAddr =
-            std::env::var("AGENTOS_NETWORK_PRIVATE_ADDRESS")
-                .expect("AGENTOS_NETWORK_PRIVATE_ADDRESS must name the private sentinel")
+        let host = std::env::var("STARLINGS_NETWORK_TEST_HOST")
+            .expect("STARLINGS_NETWORK_TEST_HOST must name the controlled qualification host");
+        let public_address: std::net::SocketAddr =
+            std::env::var("STARLINGS_NETWORK_PUBLIC_ADDRESS")
+                .expect("STARLINGS_NETWORK_PUBLIC_ADDRESS must name the controlled public listener")
                 .parse()
-                .expect("AGENTOS_NETWORK_PRIVATE_ADDRESS must be a socket address");
+                .expect("STARLINGS_NETWORK_PUBLIC_ADDRESS must be a socket address");
+        let private_address: std::net::SocketAddr =
+            std::env::var("STARLINGS_NETWORK_PRIVATE_ADDRESS")
+                .expect("STARLINGS_NETWORK_PRIVATE_ADDRESS must name the private sentinel")
+                .parse()
+                .expect("STARLINGS_NETWORK_PRIVATE_ADDRESS must be a socket address");
         let switch_ready = std::path::PathBuf::from(
-            std::env::var("AGENTOS_NETWORK_SWITCH_READY")
-                .expect("AGENTOS_NETWORK_SWITCH_READY must be configured"),
+            std::env::var("STARLINGS_NETWORK_SWITCH_READY")
+                .expect("STARLINGS_NETWORK_SWITCH_READY must be configured"),
         );
         let switch_complete = std::path::PathBuf::from(
-            std::env::var("AGENTOS_NETWORK_SWITCH_COMPLETE")
-                .expect("AGENTOS_NETWORK_SWITCH_COMPLETE must be configured"),
+            std::env::var("STARLINGS_NETWORK_SWITCH_COMPLETE")
+                .expect("STARLINGS_NETWORK_SWITCH_COMPLETE must be configured"),
         );
 
         let initial_answers = tokio::net::lookup_host((host.as_str(), public_address.port()))
@@ -2794,7 +2803,7 @@ mod tests {
             );
         }
 
-        if let Ok(evidence_path) = std::env::var("AGENTOS_NETWORK_EVIDENCE_PATH") {
+        if let Ok(evidence_path) = std::env::var("STARLINGS_NETWORK_EVIDENCE_PATH") {
             let evidence_path = std::path::PathBuf::from(evidence_path);
             let source_commit = std::env::var("GITHUB_SHA")
                 .ok()
@@ -2818,7 +2827,7 @@ mod tests {
                 .expect("network evidence requires a readable Git worktree");
             let evidence = serde_json::json!({
                 "schema_version": 1,
-                "suite": "agentos-v1-live-network-egress",
+                "suite": "starlings-v1-live-network-egress",
                 "generated_at": chrono::Utc::now().to_rfc3339(),
                 "qualification_class": "live_linux_network_egress",
                 "production_claim_allowed": false,
@@ -2902,7 +2911,7 @@ mod tests {
         use std::os::unix::fs::symlink;
         use std::os::unix::fs::PermissionsExt;
 
-        let root = std::env::temp_dir().join(format!("agentos-symlink-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("starlings-symlink-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
         symlink("/etc", root.join("escape")).unwrap();
@@ -2931,9 +2940,10 @@ mod tests {
     fn capability_io_blocks_a_symlink_swap_after_authorization() {
         use std::os::unix::fs::{symlink, PermissionsExt};
 
-        let root = std::env::temp_dir().join(format!("agentos-cap-race-{}", uuid::Uuid::new_v4()));
+        let root =
+            std::env::temp_dir().join(format!("starlings-cap-race-{}", uuid::Uuid::new_v4()));
         let outside =
-            std::env::temp_dir().join(format!("agentos-cap-outside-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("starlings-cap-outside-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(root.join("slot")).unwrap();
         std::fs::create_dir_all(&outside).unwrap();
         std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -3223,7 +3233,7 @@ mod tests {
                 .unwrap()
                 .file_name()
                 .to_string_lossy()
-                .starts_with(".aiagentos-write-")),
+                .starts_with(".starlings-write-")),
             "successful publications must not leak staging files"
         );
 
@@ -3574,7 +3584,7 @@ mod tests {
         let mgr = SandboxManagerImpl::new();
         let config = SandboxManagerImpl::default_config();
         let target =
-            std::env::temp_dir().join(format!("aiagentos-symlink-target-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("starlings-symlink-target-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&target).unwrap();
         SandboxManagerImpl::ensure_managed_root().unwrap();
         std::os::unix::fs::symlink(&target, &config.workspace_dir).unwrap();

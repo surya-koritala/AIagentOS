@@ -1,14 +1,14 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use agent_sdk::{
-    ConnectionProfile, PackageArchive, PackageFile, PackageFileKind, PackageManifest,
-    PackagePayload, PackageSbom, PackageSigningKey, SbomComponent, SdkError,
-};
 use kernel::agent_package::AgentManifest;
 use kernel::auth::Role;
 use kernel::syscall_server::SyscallServer;
 use kernel::AgentKernelImpl;
+use starlings_sdk::{
+    ConnectionProfile, PackageArchive, PackageFile, PackageFileKind, PackageManifest,
+    PackagePayload, PackageSbom, PackageSigningKey, SbomComponent, SdkError,
+};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Mutex;
@@ -47,7 +47,7 @@ fn package(name: &str, publisher: &str) -> PackagePayload {
         sbom: PackageSbom {
             format: "SPDX-2.3".into(),
             components: vec![SbomComponent {
-                name: "agentos-kernel-api".into(),
+                name: "starlings-kernel-api".into(),
                 version: "1".into(),
                 license: Some("AGPL-3.0-only".into()),
                 checksum_sha256: None,

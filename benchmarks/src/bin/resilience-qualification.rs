@@ -12,7 +12,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use agent_sdk::{KernelClient, MessageStreamEvent, SdkError, WireErrorCode};
 use chrono::Utc;
 use kernel::config::{BudgetConfig, Config};
 use kernel::connector::{
@@ -24,6 +23,7 @@ use kernel::metrics::MetricsSnapshot;
 use kernel::syscall_server::{SyscallServer, WireConnectionSnapshot};
 use kernel::{AgentKernelImpl, ConnectorError, ProviderId};
 use serde::{Deserialize, Serialize};
+use starlings_sdk::{KernelClient, MessageStreamEvent, SdkError, WireErrorCode};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::Barrier;
@@ -603,7 +603,7 @@ impl LlmSession for NetworkPartitionSession {
                     "provider network partition connect failed: {error}"
                 ))
             })?;
-        stream.write_all(b"agentos").await.map_err(|error| {
+        stream.write_all(b"starlings").await.map_err(|error| {
             ConnectorError::ConnectionFailed(format!(
                 "provider network partition write failed: {error}"
             ))
@@ -688,7 +688,7 @@ struct TemporaryState {
 impl TemporaryState {
     fn new(label: &str) -> Result<Self, String> {
         let directory = std::env::temp_dir().join(format!(
-            "aiagentos-resilience-{label}-{}",
+            "starlings-resilience-{label}-{}",
             uuid::Uuid::new_v4()
         ));
         std::fs::create_dir(&directory)
@@ -1844,9 +1844,9 @@ async fn network_partition(config: &NetworkPartitionConfig) -> Result<ScenarioRe
                 drop(stream);
                 continue;
             }
-            let mut request = [0_u8; 7];
+            let mut request = [0_u8; 9];
             stream.read_exact(&mut request).await?;
-            if request == *b"agentos" {
+            if request == *b"starlings" {
                 stream.write_all(b"ok").await?;
                 fixture_replied.fetch_add(1, Ordering::Relaxed);
             }
@@ -2069,7 +2069,7 @@ async fn run() -> Result<(), String> {
         scenarios: results,
         passed,
         caveats: vec![
-            "Deterministic fault fixtures validate AgentOS behavior, not an external provider, target network, or target filesystem.",
+            "Deterministic fault fixtures validate Starlings behavior, not an external provider, target network, or target filesystem.",
             "A smoke or local artifact is regression evidence, not the required 24-hour production soak.",
             "Sandbox crash recovery is qualified separately on a live rootless Linux runner.",
             "Production readiness still requires target-host resources, SLO evaluation, alert delivery, and independent game-day review.",

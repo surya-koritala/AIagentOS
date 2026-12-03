@@ -49,19 +49,19 @@ drift. Its negative regressions run in CI with the existing Python contract suit
 ## Exact candidate names
 
 For an exact tag `vX.Y.Z`, CLI archives are
-`agentos-vX.Y.Z-TARGET.zip`, with `TARGET` taken verbatim from the table.
-Each contains `agent`, `agent-server`, `agentctl`, and `agent-tui` (`.exe` on Windows).
+`starlings-vX.Y.Z-TARGET.zip`, with `TARGET` taken verbatim from the table.
+Each contains `starlings`, `starlings-server`, `starlingsctl`, and `starlings-tui` (`.exe` on Windows).
 
 Desktop names bind OS and architecture before any release assets are combined:
 
-- `agentos-vX.Y.Z-desktop-linux-x86_64.deb` and `.AppImage`
-- `agentos-vX.Y.Z-desktop-linux-aarch64.deb` and `.AppImage`
-- `agentos-vX.Y.Z-desktop-macos-x86_64.dmg` and `.app.tar.gz`
-- `agentos-vX.Y.Z-desktop-macos-aarch64.dmg` and `.app.tar.gz`
-- `agentos-vX.Y.Z-desktop-windows-x86_64.msi` and `-setup.exe`
+- `starlings-vX.Y.Z-desktop-linux-x86_64.deb` and `.AppImage`
+- `starlings-vX.Y.Z-desktop-linux-aarch64.deb` and `.AppImage`
+- `starlings-vX.Y.Z-desktop-macos-x86_64.dmg` and `.app.tar.gz`
+- `starlings-vX.Y.Z-desktop-macos-aarch64.dmg` and `.app.tar.gz`
+- `starlings-vX.Y.Z-desktop-windows-x86_64.msi` and `-setup.exe`
 
 The same basename has `.cdx.json` for each CLI archive; desktop SBOMs use
-`agentos-vX.Y.Z-desktop-PLATFORM.cdx.json`. Every candidate asset must be in
+`starlings-vX.Y.Z-desktop-PLATFORM.cdx.json`. Every candidate asset must be in
 `SHA256SUMS`, have an adjacent `.sigstore.json`, and have GitHub provenance.
 AppImage, Debian, app updater archive, MSI, and NSIS also require the adjacent
 Tauri `.sig`. This updater signature is distinct from native platform signing.
@@ -74,10 +74,10 @@ publication identity and additional reports in [LINUX_CLI_RC.md](LINUX_CLI_RC.md
 For a future stable release, install `gh`, `cosign`, and SHA-256 tools, then:
 
 ```bash
-export AGENTOS_TAG=vX.Y.Z
-mkdir "agentos-${AGENTOS_TAG}"
-cd "agentos-${AGENTOS_TAG}"
-gh release download "$AGENTOS_TAG" --repo surya-koritala/AIagentOS
+export STARLINGS_TAG=vX.Y.Z
+mkdir "starlings-${STARLINGS_TAG}"
+cd "starlings-${STARLINGS_TAG}"
+gh release download "$STARLINGS_TAG" --repo surya-koritala/starlings
 sha256sum --check SHA256SUMS
 # macOS without GNU coreutils: shasum -a 256 --check SHA256SUMS
 ```
@@ -85,16 +85,16 @@ sha256sum --check SHA256SUMS
 Select the exact asset appropriate to the architecture; for example, Apple Silicon:
 
 ```bash
-asset="agentos-${AGENTOS_TAG}-aarch64-apple-darwin.zip"
-identity="https://github.com/surya-koritala/AIagentOS/.github/workflows/release.yml@refs/tags/${AGENTOS_TAG}"
+asset="starlings-${STARLINGS_TAG}-aarch64-apple-darwin.zip"
+identity="https://github.com/surya-koritala/starlings/.github/workflows/release.yml@refs/tags/${STARLINGS_TAG}"
 for candidate in "$asset" SHA256SUMS; do
   cosign verify-blob --bundle "${candidate}.sigstore.json" \
     --certificate-identity "$identity" \
     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
     "$candidate"
-  gh attestation verify "$candidate" --repo surya-koritala/AIagentOS \
-    --signer-workflow surya-koritala/AIagentOS/.github/workflows/release.yml \
-    --source-ref "refs/tags/${AGENTOS_TAG}" --cert-identity "$identity" \
+  gh attestation verify "$candidate" --repo surya-koritala/starlings \
+    --signer-workflow surya-koritala/starlings/.github/workflows/release.yml \
+    --source-ref "refs/tags/${STARLINGS_TAG}" --cert-identity "$identity" \
     --deny-self-hosted-runners
 done
 ```
@@ -102,17 +102,17 @@ done
 On Windows, use PowerShell for the checksum manifest and exact installer identity:
 
 ```powershell
-$AgentOsTag = 'vX.Y.Z'
-gh release download $AgentOsTag --repo surya-koritala/AIagentOS
+$StarlingsTag = 'vX.Y.Z'
+gh release download $StarlingsTag --repo surya-koritala/starlings
 Get-Content SHA256SUMS | ForEach-Object {
   if ($_ -notmatch '^([0-9a-f]{64})\s+\*?(?:\./)?([^/\\]+)$') { throw 'Invalid checksum row' }
   if ((Get-FileHash -Algorithm SHA256 -LiteralPath $Matches[2]).Hash.ToLowerInvariant() -ne $Matches[1]) { throw 'Checksum mismatch' }
 }
-$Asset = "agentos-$AgentOsTag-desktop-windows-x86_64-setup.exe"
-$Identity = "https://github.com/surya-koritala/AIagentOS/.github/workflows/release.yml@refs/tags/$AgentOsTag"
+$Asset = "starlings-$StarlingsTag-desktop-windows-x86_64-setup.exe"
+$Identity = "https://github.com/surya-koritala/starlings/.github/workflows/release.yml@refs/tags/$StarlingsTag"
 cosign verify-blob --bundle "$Asset.sigstore.json" --certificate-identity $Identity --certificate-oidc-issuer https://token.actions.githubusercontent.com $Asset
 if ($LASTEXITCODE -ne 0) { throw 'Sigstore verification failed' }
-gh attestation verify $Asset --repo surya-koritala/AIagentOS --signer-workflow surya-koritala/AIagentOS/.github/workflows/release.yml --source-ref "refs/tags/$AgentOsTag" --cert-identity $Identity --deny-self-hosted-runners
+gh attestation verify $Asset --repo surya-koritala/starlings --signer-workflow surya-koritala/starlings/.github/workflows/release.yml --source-ref "refs/tags/$StarlingsTag" --cert-identity $Identity --deny-self-hosted-runners
 if ($LASTEXITCODE -ne 0) { throw 'GitHub provenance verification failed' }
 if ((Get-AuthenticodeSignature -LiteralPath $Asset).Status -ne 'Valid') { throw 'Native Authenticode verification failed' }
 ```
@@ -120,13 +120,13 @@ if ((Get-AuthenticodeSignature -LiteralPath $Asset).Status -ne 'Valid') { throw 
 Native signatures must pass separately before installing desktop bundles:
 
 ```bash
-# macOS, after opening the matching DMG and copying AI Agent OS.app:
-codesign --verify --deep --strict --verbose=2 '/Applications/AI Agent OS.app'
-spctl --assess --type execute --verbose=2 '/Applications/AI Agent OS.app'
-xcrun stapler validate '/Applications/AI Agent OS.app'
-file '/Applications/AI Agent OS.app/Contents/MacOS/tauri-app'
+# macOS, after opening the matching DMG and copying Starlings.app:
+codesign --verify --deep --strict --verbose=2 '/Applications/Starlings.app'
+spctl --assess --type execute --verbose=2 '/Applications/Starlings.app'
+xcrun stapler validate '/Applications/Starlings.app'
+file '/Applications/Starlings.app/Contents/MacOS/tauri-app'
 # Apple Silicon must report arm64 only:
-test "$(lipo -archs '/Applications/AI Agent OS.app/Contents/MacOS/tauri-app')" = arm64
+test "$(lipo -archs '/Applications/Starlings.app/Contents/MacOS/tauri-app')" = arm64
 ```
 
 Linux native detached GPG signing is still an open release prerequisite. No `.asc`
@@ -134,7 +134,7 @@ asset or trusted native key is currently published. When that prerequisite lands
 verify its published trusted fingerprint before running, for example:
 
 ```bash
-asset="agentos-${AGENTOS_TAG}-desktop-linux-aarch64.AppImage"
+asset="starlings-${STARLINGS_TAG}-desktop-linux-aarch64.AppImage"
 test -f "${asset}.asc"
 gpg --verify "${asset}.asc" "$asset"
 ```

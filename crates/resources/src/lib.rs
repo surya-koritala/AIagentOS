@@ -1,4 +1,4 @@
-//! Built-in resource providers for the AI Agent OS.
+//! Built-in resource providers for the Starlings.
 //!
 //! Lean by default: filesystem, network, application, and peripheral
 //! compatibility types advertise no operations because they lack kernel-owned

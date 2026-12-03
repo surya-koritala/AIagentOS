@@ -176,12 +176,12 @@ pub(crate) fn preflight(connection: &Connection) -> Result<i64, ContextError> {
             }
         }
         return Err(storage_error(
-            "unowned SQLite database has no recognized AI Agent OS legacy tables",
+            "unowned SQLite database has no recognized Starlings legacy tables",
         ));
     }
     if application_id != APPLICATION_ID {
         return Err(storage_error(format!(
-            "SQLite database is not an AI Agent OS store (application_id={application_id})"
+            "SQLite database is not an Starlings store (application_id={application_id})"
         )));
     }
     if schema_version > CURRENT_SCHEMA_VERSION {

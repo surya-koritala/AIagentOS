@@ -140,6 +140,8 @@ fn authority_delegation_payload(
     issued_at: chrono::DateTime<chrono::Utc>,
     expires_at: chrono::DateTime<chrono::Utc>,
 ) -> io::Result<Vec<u8>> {
+    // Frozen signature domain: cluster signature domains predate the
+    // Starlings rename and stay byte-identical so persisted records verify.
     let mut payload = b"AIagentOS delegated authority command v1".to_vec();
     payload.extend_from_slice(&AUTHORITY_DELEGATION_VERSION.to_be_bytes());
     append_delegation_field(&mut payload, issuer_node_id)?;
@@ -3785,7 +3787,7 @@ mod tests {
                 .expect("parse application identity");
         let application_identity_public_key =
             crate::cluster_control::hex_encode(application_identity.public_key().as_ref());
-        let server_name = format!("node-{node_id}.agentos.test");
+        let server_name = format!("node-{node_id}.starlings.test");
         let server_key = KeyPair::generate().expect("generate server key");
         let mut server_params =
             CertificateParams::new(vec![server_name.clone()]).expect("server params");
@@ -4097,7 +4099,7 @@ mod tests {
                     node_id,
                     ClusterRaftNode {
                         endpoint: format!("127.0.0.1:{}", 8_000 + node_id),
-                        server_name: format!("node-{node_id}.agentos.test"),
+                        server_name: format!("node-{node_id}.starlings.test"),
                         tls_certificate_sha256: format!("{:064x}", node_id),
                         tls_client_certificate_sha256: format!("{:064x}", node_id + 10),
                         tls_certificate_sha256_overlap: Vec::new(),
@@ -5162,7 +5164,7 @@ mod tests {
             .expect("third trusted member")
             .clone();
         unexpected.endpoint = "127.0.0.1:65500".into();
-        unexpected.server_name = "node-4.agentos.test".into();
+        unexpected.server_name = "node-4.starlings.test".into();
         unexpected.tls_certificate_sha256 = "a".repeat(64);
         unexpected.tls_client_certificate_sha256 = "b".repeat(64);
         unexpected.identity_public_key = "c".repeat(64);

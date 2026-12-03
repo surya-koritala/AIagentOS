@@ -11,11 +11,11 @@ This suite is destructive by design. The binary refuses to start unless all of
 these conditions hold:
 
 - the operating system is Linux;
-- `AGENTOS_DESTRUCTIVE_STORAGE_QUALIFICATION` contains the exact documented
+- `STARLINGS_DESTRUCTIVE_STORAGE_QUALIFICATION` contains the exact documented
   confirmation value;
 - the supplied root is a real directory, not `/` or a symlink;
 - the root contains a regular non-symlink
-  `.agentos-disposable-storage` marker with the exact schema-v1 value;
+  `.starlings-disposable-storage` marker with the exact schema-v1 value;
 - the filesystem is between 32 MiB and 128 MiB; and
 - the report destination resolves outside the disposable filesystem.
 

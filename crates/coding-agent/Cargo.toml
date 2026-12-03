@@ -6,13 +6,13 @@ license.workspace = true
 rust-version.workspace = true
 
 [[bin]]
-name = "agent-code"
+name = "starlings-code"
 path = "src/main.rs"
 
 [dependencies]
-kernel = { path = "../kernel", version = "=0.4.0-rc.1" }
-agent-sdk = { path = "../sdk", version = "=0.4.0-rc.1" }
-adapters = { path = "../adapters", version = "=0.4.0-rc.1" }
+kernel = { package = "starlings-kernel", path = "../kernel", version = "=0.4.0-rc.1" }
+starlings-sdk = { path = "../sdk", version = "=0.4.0-rc.1" }
+adapters = { package = "starlings-adapters", path = "../adapters", version = "=0.4.0-rc.1" }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
 async-trait = { workspace = true }

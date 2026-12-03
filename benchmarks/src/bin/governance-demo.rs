@@ -97,7 +97,7 @@ fn audit_line(e: &AuditEvent) {
 #[tokio::main]
 async fn main() {
     rule("════════════════════════════════════════════════════════════════════");
-    rule("  AI Agent OS — Governed Multi-Agent Execution (keyless, no LLM)");
+    rule("  Starlings — Governed Multi-Agent Execution (keyless, no LLM)");
     rule("════════════════════════════════════════════════════════════════════");
     println!();
     println!("Scenario: five agents share a workspace. Some try to break policy.");

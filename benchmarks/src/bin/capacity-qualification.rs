@@ -12,10 +12,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use agent_sdk::{
-    KernelClient, PackageArchive, PackageFile, PackageFileKind, PackageManifest, PackagePayload,
-    PackageSbom, PackageSigningKey, SbomComponent,
-};
 use chrono::Utc;
 use kernel::agent_package::AgentManifest;
 use kernel::auth::Role;
@@ -29,6 +25,10 @@ use kernel::syscall_server::SyscallServer;
 use kernel::{AgentKernelImpl, ConnectorError, ProviderId};
 use semver::Version;
 use serde::{Deserialize, Serialize};
+use starlings_sdk::{
+    KernelClient, PackageArchive, PackageFile, PackageFileKind, PackageManifest, PackagePayload,
+    PackageSbom, PackageSigningKey, SbomComponent,
+};
 use tokio::task::{JoinHandle, JoinSet};
 
 const DEFAULT_CONFIG: &str = include_str!("../../capacity-profiles.toml");
@@ -842,7 +842,7 @@ fn capacity_package(name: &str, publisher: &str, payload_bytes: usize) -> Packag
         sbom: PackageSbom {
             format: "SPDX-2.3".into(),
             components: vec![SbomComponent {
-                name: "agentos-kernel-api".into(),
+                name: "starlings-kernel-api".into(),
                 version: "1".into(),
                 license: Some("AGPL-3.0-only".into()),
                 checksum_sha256: None,
@@ -931,8 +931,10 @@ async fn package_install_profile(profile: &ProfileConfig) -> Result<ProfileResul
 }
 
 async fn restart_profile(profile: &ProfileConfig) -> Result<ProfileResult, String> {
-    let root =
-        std::env::temp_dir().join(format!("agentos-capacity-restart-{}", uuid::Uuid::new_v4()));
+    let root = std::env::temp_dir().join(format!(
+        "starlings-capacity-restart-{}",
+        uuid::Uuid::new_v4()
+    ));
     std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
     let mut kernel_config = Config {
         data_dir: root.clone(),
@@ -1238,13 +1240,13 @@ async fn run() -> Result<(), String> {
                 .unwrap_or(1),
             cpu_model: host_cpu_model(),
             memory_bytes: host_memory_bytes(),
-            qualification_environment: std::env::var("AGENTOS_QUALIFICATION_ENVIRONMENT").ok(),
+            qualification_environment: std::env::var("STARLINGS_QUALIFICATION_ENVIRONMENT").ok(),
         },
         source: source_metadata(),
         profiles: results,
         passed,
         caveats: vec![
-            "The deterministic local provider isolates AgentOS overhead; it does not represent a hosted provider SLA.",
+            "The deterministic local provider isolates Starlings overhead; it does not represent a hosted provider SLA.",
             "The in-process loopback server is a reproducible baseline, not a multi-node or internet deployment.",
             "Production capacity requires a clean exact-commit release run on the intended deployment shape plus SLO evaluation.",
         ],

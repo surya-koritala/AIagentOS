@@ -3,8 +3,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
-use agent_sdk::{KernelClient, SdkError, WireErrorCode};
 use kernel::config::Config;
+use starlings_sdk::{KernelClient, SdkError, WireErrorCode};
 
 const BOOTSTRAP_TOKEN: &str = "fixture-system-operator-not-a-live-secret";
 
@@ -12,7 +12,8 @@ struct TestRoot(PathBuf);
 
 impl TestRoot {
     fn new() -> Self {
-        let path = std::env::temp_dir().join(format!("agentctl-identity-{}", uuid::Uuid::new_v4()));
+        let path =
+            std::env::temp_dir().join(format!("starlingsctl-identity-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&path).unwrap();
         Self(path)
     }
@@ -34,15 +35,15 @@ impl ServerProcess {
     fn start(config: &Path, root: &Path, generation: u8) -> Self {
         let log = root.join(format!("server-{generation}.log"));
         let file = std::fs::File::create(&log).unwrap();
-        let child = Command::new(env!("CARGO_BIN_EXE_agent-server"))
+        let child = Command::new(env!("CARGO_BIN_EXE_starlings-server"))
             .arg("127.0.0.1:0")
-            .env("AGENT_SERVER_CONFIG", config)
-            .env("AGENT_SERVER_TOKEN", BOOTSTRAP_TOKEN)
+            .env("STARLINGS_SERVER_CONFIG", config)
+            .env("STARLINGS_SERVER_TOKEN", BOOTSTRAP_TOKEN)
             .env("RUST_LOG", "info")
             .env("LOG_FORMAT", "json")
-            .env_remove("AGENT_SERVER_UNIX")
-            .env_remove("AGENT_SERVER_TLS_CERT")
-            .env_remove("AGENT_SERVER_TLS_KEY")
+            .env_remove("STARLINGS_SERVER_UNIX")
+            .env_remove("STARLINGS_SERVER_TLS_CERT")
+            .env_remove("STARLINGS_SERVER_TLS_KEY")
             .stdout(Stdio::from(file.try_clone().unwrap()))
             .stderr(Stdio::from(file))
             .spawn()
@@ -57,7 +58,7 @@ impl ServerProcess {
             let lines = process.logs();
             if let Some(address) = lines
                 .lines()
-                .find_map(|line| line.strip_prefix("agent-server listening on tcp:"))
+                .find_map(|line| line.strip_prefix("starlings-server listening on tcp:"))
             {
                 process.address = address.to_string();
                 return process;
@@ -97,10 +98,10 @@ impl Drop for ServerProcess {
     }
 }
 
-fn agentctl(address: &str, token: &str, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_agentctl"))
+fn starlingsctl(address: &str, token: &str, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_starlingsctl"))
         .args(["--addr", address])
-        .env("AGENT_SERVER_TOKEN", token)
+        .env("STARLINGS_SERVER_TOKEN", token)
         .env("RUST_LOG", "trace")
         .args(args)
         .output()
@@ -160,7 +161,7 @@ async fn first_operator_bootstrap_two_tenants_multiple_agents_and_crash_restart_
     config.budgets.global_max_context_storage_bytes = 128 * 1024;
     config.save_to(&config_path).unwrap();
     let mut server = ServerProcess::start(&config_path, &root.0, 1);
-    let tenant_a = json_success(agentctl(
+    let tenant_a = json_success(starlingsctl(
         &server.address,
         BOOTSTRAP_TOKEN,
         &["tenant-create", "alpha"],
@@ -168,7 +169,7 @@ async fn first_operator_bootstrap_two_tenants_multiple_agents_and_crash_restart_
         .as_str()
         .unwrap()
         .to_string();
-    let tenant_b = json_success(agentctl(
+    let tenant_b = json_success(starlingsctl(
         &server.address,
         BOOTSTRAP_TOKEN,
         &["tenant-create", "beta"],
@@ -176,7 +177,7 @@ async fn first_operator_bootstrap_two_tenants_multiple_agents_and_crash_restart_
         .as_str()
         .unwrap()
         .to_string();
-    let admin_a = json_success(agentctl(
+    let admin_a = json_success(starlingsctl(
         &server.address,
         BOOTSTRAP_TOKEN,
         &[
@@ -191,7 +192,7 @@ async fn first_operator_bootstrap_two_tenants_multiple_agents_and_crash_restart_
         .as_str()
         .unwrap()
         .to_string();
-    let admin_b = json_success(agentctl(
+    let admin_b = json_success(starlingsctl(
         &server.address,
         BOOTSTRAP_TOKEN,
         &[
@@ -206,7 +207,7 @@ async fn first_operator_bootstrap_two_tenants_multiple_agents_and_crash_restart_
         .as_str()
         .unwrap()
         .to_string();
-    let key_a = issued_key(agentctl(
+    let key_a = issued_key(starlingsctl(
         &server.address,
         BOOTSTRAP_TOKEN,
         &[
@@ -217,7 +218,7 @@ async fn first_operator_bootstrap_two_tenants_multiple_agents_and_crash_restart_
             "alpha-operator",
         ],
     ));
-    let key_b = issued_key(agentctl(
+    let key_b = issued_key(starlingsctl(
         &server.address,
         BOOTSTRAP_TOKEN,
         &[
@@ -228,7 +229,7 @@ async fn first_operator_bootstrap_two_tenants_multiple_agents_and_crash_restart_
             "beta-operator",
         ],
     ));
-    let first = json_success(agentctl(
+    let first = json_success(starlingsctl(
         &server.address,
         &key_a,
         &[
@@ -243,7 +244,7 @@ async fn first_operator_bootstrap_two_tenants_multiple_agents_and_crash_restart_
         .as_str()
         .unwrap()
         .to_string();
-    let second = json_success(agentctl(
+    let second = json_success(starlingsctl(
         &server.address,
         &key_a,
         &[
@@ -258,7 +259,7 @@ async fn first_operator_bootstrap_two_tenants_multiple_agents_and_crash_restart_
         .as_str()
         .unwrap()
         .to_string();
-    let foreign = json_success(agentctl(
+    let foreign = json_success(starlingsctl(
         &server.address,
         &key_b,
         &[
@@ -273,19 +274,19 @@ async fn first_operator_bootstrap_two_tenants_multiple_agents_and_crash_restart_
         .as_str()
         .unwrap()
         .to_string();
-    let list = agentctl(&server.address, &key_a, &["list"]);
+    let list = starlingsctl(&server.address, &key_a, &["list"]);
     assert!(list.status.success());
     let list = String::from_utf8(list.stdout).unwrap();
     assert!(list.contains(&first) && list.contains(&second) && !list.contains(&foreign));
-    let denied_bootstrap = agentctl(&server.address, &key_a, &["tenant-create", "forbidden"]);
+    let denied_bootstrap = starlingsctl(&server.address, &key_a, &["tenant-create", "forbidden"]);
     assert!(!denied_bootstrap.status.success());
     assert!(String::from_utf8_lossy(&denied_bootstrap.stderr).contains("access denied"));
-    let denied_scope = agentctl(&server.address, &key_a, &["--tenant", &tenant_b, "users"]);
+    let denied_scope = starlingsctl(&server.address, &key_a, &["--tenant", &tenant_b, "users"]);
     assert!(!denied_scope.status.success());
     let mut a = tenant_client(&server.address, &key_a).await;
     let mut b = tenant_client(&server.address, &key_b).await;
     let invalid_revoke = a
-        .revoke_api_key(&key_a, agent_sdk::CONFIRM_IDENTITY_REVOCATION)
+        .revoke_api_key(&key_a, starlings_sdk::CONFIRM_IDENTITY_REVOCATION)
         .await;
     assert!(matches!(invalid_revoke, Err(SdkError::Configuration(_))));
     authorization_denied(a.issue_api_key(&admin_b, "forbidden").await);
@@ -319,7 +320,7 @@ async fn first_operator_bootstrap_two_tenants_multiple_agents_and_crash_restart_
             ..
         })
     ));
-    let inventory = json_success(agentctl(&server.address, &key_a, &["api-keys"]));
+    let inventory = json_success(starlingsctl(&server.address, &key_a, &["api-keys"]));
     let key_id = inventory[0]["key_id"].as_str().unwrap().to_string();
     assert!(!inventory.to_string().contains(&key_a));
     drop(a);
@@ -336,7 +337,7 @@ async fn first_operator_bootstrap_two_tenants_multiple_agents_and_crash_restart_
     ] {
         assert!(logs
             .lines()
-            .any(|line| line.contains("agentos::auth_audit") && line.contains(action)));
+            .any(|line| line.contains("starlings::auth_audit") && line.contains(action)));
     }
     assert!(
         logs.contains("actor_tenant") && logs.contains("actor_user") && logs.contains("actor_role")
@@ -354,7 +355,7 @@ async fn first_operator_bootstrap_two_tenants_multiple_agents_and_crash_restart_
     );
     authorization_denied(a.storage_get(&foreign, "proof").await);
     assert_eq!(a.list_agents().await.unwrap().len(), 2);
-    let revoked = json_success(agentctl(
+    let revoked = json_success(starlingsctl(
         &server.address,
         &key_a,
         &["api-key-revoke", &key_id, "--confirm", &key_id],
@@ -367,7 +368,7 @@ async fn first_operator_bootstrap_two_tenants_multiple_agents_and_crash_restart_
             ..
         })
     ));
-    let fresh = agentctl(&server.address, &key_a, &["list"]);
+    let fresh = starlingsctl(&server.address, &key_a, &["list"]);
     assert!(!fresh.status.success());
     assert_eq!(b.list_agents().await.unwrap().len(), 1);
     for secret in [&key_a, &key_b, BOOTSTRAP_TOKEN] {
@@ -377,7 +378,7 @@ async fn first_operator_bootstrap_two_tenants_multiple_agents_and_crash_restart_
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn identity_cli_help_roles_and_exact_confirmation_are_unambiguous() {
-    let invalid_without_server = agentctl(
+    let invalid_without_server = starlingsctl(
         "127.0.0.1:1",
         BOOTSTRAP_TOKEN,
         &["user-create", "bad", "bad@example.test", "superuser"],
@@ -390,7 +391,7 @@ async fn identity_cli_help_roles_and_exact_confirmation_are_unambiguous() {
         .with_auth_token(BOOTSTRAP_TOKEN);
     let address = server.local_addr().unwrap().to_string();
     let server_task = tokio::spawn(server.serve());
-    let help = Command::new(env!("CARGO_BIN_EXE_agentctl"))
+    let help = Command::new(env!("CARGO_BIN_EXE_starlingsctl"))
         .arg("--help")
         .output()
         .unwrap();
@@ -408,7 +409,7 @@ async fn identity_cli_help_roles_and_exact_confirmation_are_unambiguous() {
     ] {
         assert!(text.contains(command));
     }
-    let tenant = json_success(agentctl(
+    let tenant = json_success(starlingsctl(
         &address,
         BOOTSTRAP_TOKEN,
         &["tenant-create", "confirmation"],
@@ -416,7 +417,7 @@ async fn identity_cli_help_roles_and_exact_confirmation_are_unambiguous() {
         .as_str()
         .unwrap()
         .to_string();
-    let user = json_success(agentctl(
+    let user = json_success(starlingsctl(
         &address,
         BOOTSTRAP_TOKEN,
         &[
@@ -431,7 +432,7 @@ async fn identity_cli_help_roles_and_exact_confirmation_are_unambiguous() {
         .as_str()
         .unwrap()
         .to_string();
-    let invalid = agentctl(
+    let invalid = starlingsctl(
         &address,
         BOOTSTRAP_TOKEN,
         &[
@@ -444,7 +445,7 @@ async fn identity_cli_help_roles_and_exact_confirmation_are_unambiguous() {
         ],
     );
     assert_eq!(invalid.status.code(), Some(2));
-    let key = issued_key(agentctl(
+    let key = issued_key(starlingsctl(
         &address,
         BOOTSTRAP_TOKEN,
         &["--tenant", &tenant, "api-key-issue", &user, "fixture"],
@@ -459,29 +460,29 @@ async fn identity_cli_help_roles_and_exact_confirmation_are_unambiguous() {
             vec![command, target],
             vec![command, target, "--confirm", "wrong-target"],
         ] {
-            let result = agentctl(&address, BOOTSTRAP_TOKEN, &args);
+            let result = starlingsctl(&address, BOOTSTRAP_TOKEN, &args);
             assert_eq!(result.status.code(), Some(2));
         }
     }
-    let users = json_success(agentctl(
+    let users = json_success(starlingsctl(
         &address,
         BOOTSTRAP_TOKEN,
         &["--tenant", &tenant, "users"],
     ));
     assert_eq!(users[0]["role"], "read_only");
-    let revoked = json_success(agentctl(
+    let revoked = json_success(starlingsctl(
         &address,
         BOOTSTRAP_TOKEN,
         &["api-key-revoke", &id, "--confirm", &id],
     ));
     assert_eq!(revoked["revoked"], true);
-    let revoked = json_success(agentctl(
+    let revoked = json_success(starlingsctl(
         &address,
         BOOTSTRAP_TOKEN,
         &["user-revoke", &user, "--confirm", &user],
     ));
     assert_eq!(revoked["revoked"], true);
-    let revoked = json_success(agentctl(
+    let revoked = json_success(starlingsctl(
         &address,
         BOOTSTRAP_TOKEN,
         &["tenant-revoke", &tenant, "--confirm", &tenant],

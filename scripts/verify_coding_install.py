@@ -42,7 +42,7 @@ def verify(archive: Path, expected_sha256: str, version: str, image: str, destin
     binaries = extract_archive(archive, destination / "bin")
     environment = {
         name: value for name, value in os.environ.items()
-        if not name.startswith(("AGENTOS_", "AGENT_SERVER_"))
+        if not name.startswith(("STARLINGS_", "STARLINGS_SERVER_"))
         and name not in ("OPENAI_API_KEY", "AZURE_OPENAI_API_KEY", "ANTHROPIC_API_KEY")
     }
     environment["RUST_LOG"] = "warn"
@@ -52,8 +52,8 @@ def verify(archive: Path, expected_sha256: str, version: str, image: str, destin
         if observed != f"{name} {version}":
             raise QualificationError(f"{name} installed version differs from candidate")
         versions[name] = observed
-    binary = binaries["agent-code"]
-    if "agent-code fixture" not in execute([str(binary), "--help"], environment).stdout:
+    binary = binaries["starlings-code"]
+    if "starlings-code fixture" not in execute([str(binary), "--help"], environment).stdout:
         raise QualificationError("installed coding quick start is missing")
     reports = destination / "reports"
     reports.mkdir(mode=0o700)

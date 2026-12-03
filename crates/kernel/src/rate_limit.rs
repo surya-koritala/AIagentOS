@@ -798,7 +798,7 @@ mod tests {
     use std::sync::atomic::{AtomicU32, Ordering as AtomicOrdering};
 
     fn temporary_database_path(test_name: &str) -> std::path::PathBuf {
-        std::env::temp_dir().join(format!("aiagentos-{test_name}-{}.sqlite", Uuid::new_v4()))
+        std::env::temp_dir().join(format!("starlings-{test_name}-{}.sqlite", Uuid::new_v4()))
     }
 
     fn deterministic_limiter(config: RateLimitConfig, clock: Arc<ManualQuotaClock>) -> RateLimiter {

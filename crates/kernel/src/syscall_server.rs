@@ -2048,7 +2048,7 @@ fn audit_identity_mutation(
     target_id: &str,
 ) {
     tracing::info!(
-        target: "agentos::auth_audit",
+        target: "starlings::auth_audit",
         actor_tenant = principal.map(|actor| actor.tenant_id.as_str()).unwrap_or("system"),
         actor_user = principal.map(|actor| actor.user_id.as_str()).unwrap_or("system"),
         actor_role = principal.map(|actor| actor.role.as_str()).unwrap_or("system"),
@@ -2171,7 +2171,7 @@ fn audit_authorization_denial(
         .map(|credential| credential.id.get(..12).unwrap_or(&credential.id))
         .unwrap_or("none");
     tracing::warn!(
-        target: "agentos::authorization",
+        target: "starlings::authorization",
         user_id = %principal.user_id,
         tenant_id = %principal.tenant_id,
         role = principal.role.as_str(),
@@ -2696,8 +2696,8 @@ pub async fn dispatch_scoped(
     let mut observation = kernel.request_telemetry.start(subsystem);
     let started = std::time::Instant::now();
     let span = tracing::info_span!(
-        target: "agentos::request",
-        "agentos.request",
+        target: "starlings::request",
+        "starlings.request",
         correlation_id = %correlation_id,
         action,
         subsystem = subsystem.as_str(),
@@ -2706,14 +2706,14 @@ pub async fn dispatch_scoped(
 
     async {
         let kernel_span = tracing::info_span!(
-            target: "agentos::request",
+            target: "starlings::request",
             "kernel.dispatch",
             component = "kernel"
         );
         let reply = async {
             let component = trace_component(action);
             let component_span = tracing::info_span!(
-                target: "agentos::request",
+                target: "starlings::request",
                 "kernel.component",
                 component
             );
@@ -2726,7 +2726,7 @@ pub async fn dispatch_scoped(
         let outcome = request_outcome(&reply);
         observation.finish(outcome);
         tracing::info!(
-            target: "agentos::request",
+            target: "starlings::request",
             outcome = outcome.as_str(),
             duration_ms = started.elapsed().as_secs_f64() * 1_000.0,
             "request completed"
@@ -5907,8 +5907,8 @@ where
     let mut observation = kernel.request_telemetry.start(subsystem);
     let started = std::time::Instant::now();
     let span = tracing::info_span!(
-        target: "agentos::request",
-        "agentos.request",
+        target: "starlings::request",
+        "starlings.request",
         correlation_id = %correlation_id,
         action = "agent.send_message_stream",
         subsystem = subsystem.as_str(),
@@ -5916,7 +5916,7 @@ where
     );
     async {
         let kernel_span = tracing::info_span!(
-            target: "agentos::request",
+            target: "starlings::request",
             "kernel.dispatch",
             component = "kernel"
         );
@@ -5931,7 +5931,7 @@ where
             negotiated_version,
         )
         .instrument(tracing::info_span!(
-            target: "agentos::request",
+            target: "starlings::request",
             "kernel.component",
             component = "provider"
         ))
@@ -5943,7 +5943,7 @@ where
         };
         observation.finish(outcome);
         tracing::info!(
-            target: "agentos::request",
+            target: "starlings::request",
             outcome = outcome.as_str(),
             duration_ms = started.elapsed().as_secs_f64() * 1_000.0,
             "stream request completed"
@@ -5974,8 +5974,8 @@ where
     let mut observation = kernel.request_telemetry.start(subsystem);
     let started = std::time::Instant::now();
     let span = tracing::info_span!(
-        target: "agentos::request",
-        "agentos.request",
+        target: "starlings::request",
+        "starlings.request",
         correlation_id = %correlation_id,
         action = "agent.send_message_stream_fenced",
         subsystem = subsystem.as_str(),
@@ -5993,12 +5993,12 @@ where
             negotiated_version,
         )
         .instrument(tracing::info_span!(
-            target: "agentos::request",
+            target: "starlings::request",
             "kernel.component",
             component = "provider"
         ))
         .instrument(tracing::info_span!(
-            target: "agentos::request",
+            target: "starlings::request",
             "kernel.dispatch",
             component = "kernel"
         ))
@@ -6009,7 +6009,7 @@ where
         };
         observation.finish(outcome);
         tracing::info!(
-            target: "agentos::request",
+            target: "starlings::request",
             outcome = outcome.as_str(),
             duration_ms = started.elapsed().as_secs_f64() * 1_000.0,
             "fenced stream request completed"
@@ -9604,17 +9604,17 @@ mod tests {
                 ..
             } => {
                 assert_eq!(agent_count, 1);
-                assert!(prometheus.contains("# TYPE agentos_syscall_gate_total counter"));
+                assert!(prometheus.contains("# TYPE starlings_syscall_gate_total counter"));
                 assert!(
-                    prometheus.contains("agentos_syscall_gate_total{result=\"allowed\"} 1"),
+                    prometheus.contains("starlings_syscall_gate_total{result=\"allowed\"} 1"),
                     "exposition:\n{prometheus}"
                 );
                 assert!(
                     prometheus
-                        .contains("agentos_syscall_gate_total{result=\"denied_capability\"} 1"),
+                        .contains("starlings_syscall_gate_total{result=\"denied_capability\"} 1"),
                     "exposition:\n{prometheus}"
                 );
-                assert!(prometheus.contains("agentos_agents 1"));
+                assert!(prometheus.contains("starlings_agents 1"));
             }
             other => panic!("expected Metrics, got {other:?}"),
         }
@@ -9729,7 +9729,7 @@ memory = ["remember this"]
     async fn unix_socket_roundtrip() {
         let dir = std::env::temp_dir();
         // Unique-ish path without Math.random/time deps: use the pid.
-        let path = dir.join(format!("agentos-syscall-{}.sock", std::process::id()));
+        let path = dir.join(format!("starlings-syscall-{}.sock", std::process::id()));
         let _ = std::fs::remove_file(&path);
 
         let kernel = Arc::new(AgentKernelImpl::new().expect("kernel new"));
@@ -11140,7 +11140,7 @@ memory = ["remember this"]
             credential: None,
         };
         let root =
-            std::env::temp_dir().join(format!("agentos-wire-retention-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("starlings-wire-retention-{}", uuid::Uuid::new_v4()));
         kernel.context_manager.create_backup(&root, "one").unwrap();
         let preview = Syscall::EnforceStorageBackupRetention {
             backup_root: root.to_string_lossy().into_owned(),
@@ -11494,7 +11494,7 @@ memory = ["remember this"]
     #[tokio::test]
     async fn operator_tunables_are_durable_audited_atomic_and_enforced() {
         let db_path = std::env::temp_dir().join(format!(
-            "agentos-operator-tunables-{}.sqlite",
+            "starlings-operator-tunables-{}.sqlite",
             uuid::Uuid::new_v4()
         ));
         {

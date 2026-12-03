@@ -8,7 +8,7 @@ use kernel::{AgentConfig, AgentKernelImpl, Priority};
 
 #[tokio::main]
 async fn main() {
-    println!("=== AI Agent OS Stress Test ===\n");
+    println!("=== Starlings Stress Test ===\n");
 
     let kernel = AgentKernelImpl::new().expect("kernel new");
 

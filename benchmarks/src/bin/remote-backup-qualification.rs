@@ -689,7 +689,7 @@ mod tests {
             "--endpoint",
             "https://s3.example.test",
             "--bucket",
-            "agentos-backups",
+            "starlings-backups",
             "--prefix",
             "v1/recovery",
             "--region",

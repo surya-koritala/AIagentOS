@@ -63,7 +63,7 @@ is not yet a tenant credential or external operator signature that the quorum
 can validate independently. Compromised-host isolation and end-user
 operator/tenant delegation therefore remain unchecked #122 requirements.
 
-`agent-server` constructs and owns this runtime when `[cluster_raft].enabled`
+`starlings-server` constructs and owns this runtime when `[cluster_raft].enabled`
 is true. Startup reads bounded no-follow PEM inputs, requires owner-only private
 keys on Unix and validates the local certificate fingerprints against the
 exact trusted peer record. A pristine store requires explicit `bootstrap =
@@ -191,17 +191,17 @@ bootstrap = true
 node_id = 1
 authority_cluster_id = "2d1b98c1-6caf-4ed4-b87f-55acde52d1ee"
 listen_addr = "10.0.0.11:8788"
-cluster_name = "production-agentos"
+cluster_name = "production-starlings"
 voter_ids = [1, 2, 3]
 voter_set_generation = 0
 transport_trust_generation = 0
 # Required only during a bounded overlap generation:
 # transport_trust_overlap_not_after = "2026-08-15T00:00:00Z"
-server_certificate_path = "/etc/agentos/raft/node-1-server.pem"
-server_private_key_path = "/etc/agentos/raft/node-1-server-key.pem"
-client_certificate_path = "/etc/agentos/raft/node-1-client.pem"
-client_private_key_path = "/etc/agentos/raft/node-1-client-key.pem"
-peer_ca_path = "/etc/agentos/raft/peer-ca.pem"
+server_certificate_path = "/etc/starlings/raft/node-1-server.pem"
+server_private_key_path = "/etc/starlings/raft/node-1-server-key.pem"
+client_certificate_path = "/etc/starlings/raft/node-1-client.pem"
+client_private_key_path = "/etc/starlings/raft/node-1-client-key.pem"
+peer_ca_path = "/etc/starlings/raft/peer-ca.pem"
 
 [[cluster_raft.members]]
 node_id = 1
@@ -315,8 +315,8 @@ cannot start. Successful daemon startup
 prints the converged voter generation, transport-trust generation, optional
 overlap expiration, exact voter IDs, and pinned catalog digest.
 
-`agent-server` reads the platform config path by default. A service manager may
-set `AGENT_SERVER_CONFIG` to an explicit absolute `config.toml` path; relative
+`starlings-server` reads the platform config path by default. A service manager may
+set `STARLINGS_SERVER_CONFIG` to an explicit absolute `config.toml` path; relative
 paths are rejected.
 
 ## Consistency by object
@@ -458,7 +458,7 @@ passing single-node test is never accepted as substitute evidence.
 - Bounded mTLS Raft peer RPCs, exact certificate/node binding,
   generation-fenced voter changes, daemon lifecycle, and quorum regressions:
   `crates/kernel/src/cluster_runtime.rs` and
-  `crates/cli/src/bin/agent-server.rs`
+  `crates/cli/src/bin/starlings-server.rs`
 - Durable cluster tables and single-process storage lease:
   `crates/kernel/src/context.rs` and `crates/kernel/src/storage.rs`
 - Authenticated discovery, placement, and owner reconstruction:

@@ -871,7 +871,7 @@ pub const NON_SQLITE_DATA_INVENTORY: &[StaticDataInventoryEntry] = &[
         "metrics counters, bounded diagnostics, and audit broadcast events",
         "process lifetime unless an operator exports them",
         "process memory only; redaction and bounded-cardinality policy",
-        "not backed up by AI Agent OS",
+        "not backed up by Starlings",
         "process exit; exported copies follow sink policy"
     ),
     boundary_entry!(
@@ -904,7 +904,7 @@ pub const NON_SQLITE_DATA_INVENTORY: &[StaticDataInventoryEntry] = &[
         "tool inputs, outputs, repository content, and generated artifacts",
         "external workspace retention policy",
         "external transport and storage policy; outside kernel control",
-        "excluded from AI Agent OS backup",
+        "excluded from Starlings backup",
         "external workspace deletion policy; not erased by local hot-delete"
     ),
     boundary_entry!(
@@ -915,7 +915,7 @@ pub const NON_SQLITE_DATA_INVENTORY: &[StaticDataInventoryEntry] = &[
         "prompts, tool schemas, model outputs, and provider metadata",
         "provider contract and account policy",
         "provider transport/storage policy; outside kernel control",
-        "excluded from AI Agent OS backup",
+        "excluded from Starlings backup",
         "provider-side deletion/export policy; not erased by local hot-delete"
     ),
     boundary_entry!(
@@ -937,7 +937,7 @@ pub const NON_SQLITE_DATA_INVENTORY: &[StaticDataInventoryEntry] = &[
         "redacted operational telemetry",
         "external sink retention policy",
         "transport and storage policy of external sink",
-        "excluded from AI Agent OS backup",
+        "excluded from Starlings backup",
         "external sink deletion policy"
     ),
     boundary_entry!(
@@ -959,7 +959,7 @@ pub const NON_SQLITE_DATA_INVENTORY: &[StaticDataInventoryEntry] = &[
         "tool inputs, outputs, sessions, cookies, and device state",
         "external integration policy",
         "external transport/storage policy",
-        "excluded from AI Agent OS backup",
+        "excluded from Starlings backup",
         "external integration deletion policy; not erased locally"
     ),
 ];

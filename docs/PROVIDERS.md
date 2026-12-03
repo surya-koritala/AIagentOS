@@ -1,7 +1,7 @@
 # Provider and memory qualification
 
 This document is the evidence contract for
-[issue #120](https://github.com/surya-koritala/AIagentOS/issues/120). It
+[issue #120](https://github.com/surya-koritala/starlings/issues/120). It
 distinguishes code, deterministic fixtures, and live service evidence:
 
 - **Fixture** means a checked-in test against a local HTTP mock.
@@ -184,7 +184,7 @@ The [supported-model table](https://huggingface.co/inference/models) lists
 `Qwen/Qwen3.5-9B` with tool support on DeepInfra, Together and OVHcloud. The
 adapter's older default, `meta-llama/Llama-3.1-8B-Instruct`, is listed with tools
 on DeepInfra and without tools on Novita/Nscale. Provider mappings alone do not
-establish function support. These are upstream declarations, not a live AIagentOS test.
+establish function support. These are upstream declarations, not a live Starlings test.
 
 Select chat mode explicitly and pin the provider:
 
@@ -366,13 +366,13 @@ passes the actual API under 60 seconds of concurrent updates and queries: cold
 peak RSS 398,667,776 bytes. Recall/top-one are 1.0 before and after mutation;
 189 reads/189 writes preserve all facts and the foreign sentinel. These are
 synthetic runner-specific results. Target deployment and 24-hour soak goals remain
-[issue #125](https://github.com/surya-koritala/AIagentOS/issues/125).
+[issue #125](https://github.com/surya-koritala/starlings/issues/125).
 
 ## Protected evidence workflows
 
 - `live-provider-qualification.yml` runs fixtures every night and executes
   bounded live contracts only for the comma-separated provider IDs in the
-  repository variable `AGENTOS_LIVE_PROVIDER_SET` (or the explicit manual
+  repository variable `STARLINGS_LIVE_PROVIDER_SET` (or the explicit manual
   dispatch input). Use `all` only when every backend is deliberately
   provisioned. The checked-in planner rejects unknown/duplicate IDs, cancels a
   stale approval-bound run when newer source is scheduled, and retains an

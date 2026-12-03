@@ -47,7 +47,7 @@ struct TestDirectory(PathBuf);
 
 impl TestDirectory {
     fn new(label: &str) -> Self {
-        let path = std::env::temp_dir().join(format!("agentos-{label}-{}", uuid::Uuid::new_v4()));
+        let path = std::env::temp_dir().join(format!("starlings-{label}-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&path).unwrap();
         Self(path)
     }
@@ -388,7 +388,7 @@ async fn runtime_restarts_failed_services_and_exhausts_without_leaking_owners() 
     assert_eq!(metrics.service_restarts_total, 2);
     assert!(metrics
         .render_prometheus()
-        .contains("agentos_services{state=\"failed\"} 1"));
+        .contains("starlings_services{state=\"failed\"} 1"));
     let failure_event = tokio::time::timeout(Duration::from_secs(1), async {
         loop {
             if let KernelEvent::ServiceStateChanged {

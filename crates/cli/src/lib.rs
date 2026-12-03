@@ -1,12 +1,12 @@
 //! Reusable client plumbing for the command-line operator surfaces.
 //!
-//! `agentctl` intentionally owns no alternate kernel path: it connects and,
-//! when configured, authenticates through the same [`agent_sdk::KernelClient`]
+//! `starlingsctl` intentionally owns no alternate kernel path: it connects and,
+//! when configured, authenticates through the same [`starlings_sdk::KernelClient`]
 //! used by the SDK and TUI.
 
 use std::ops::{Deref, DerefMut};
 
-use agent_sdk::{ConnectionProfile, KernelClient, SdkError};
+use starlings_sdk::{ConnectionProfile, KernelClient, SdkError};
 
 pub mod policy;
 /// Provider registration shared by every first-party host surface.
@@ -15,7 +15,7 @@ pub mod policy;
 /// desktop shell from drifting on credential-source or endpoint behavior.
 pub mod providers;
 
-/// An authenticated (or deliberately unauthenticated) `agentctl` session.
+/// An authenticated (or deliberately unauthenticated) `starlingsctl` session.
 ///
 /// Deref access keeps the binary's command handlers on the typed SDK without
 /// copying that API into this crate. Tests use the same constructor, so command

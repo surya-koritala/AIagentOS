@@ -36,7 +36,7 @@ For every incident:
 - Record detection time, declaration time, commander, affected deployment,
   exact SHA, tenant scope, and the evidence-store location.
 - Freeze unrelated changes. Capture current metrics and redacted structured
-  logs before restarting. Use `agentctl` storage and backup verification
+  logs before restarting. Use `starlingsctl` storage and backup verification
   commands from [DURABILITY.md](DURABILITY.md); never edit SQLite directly.
 - Prefer drain/revoke/deny controls over deleting state. Preserve originals
   before recovery. Do not weaken tenant authorization, package verification,
@@ -74,7 +74,7 @@ be exposed.
    revocation survives restart:
 
    ```bash
-   cargo test -p kernel \
+   cargo test -p starlings-kernel \
      syscall_server::tests::revoked_tenant_session_loses_authority_without_reconnect \
      --locked -- --exact
    cargo test -p integration-tests \
@@ -115,7 +115,7 @@ as SEV-1.
    cargo test -p integration-tests \
      tenancy_props::cross_tenant_state_reads_are_impossible \
      --locked -- --exact
-   cargo test -p kernel \
+   cargo test -p starlings-kernel \
      syscall_server::tests::tenant_authorizer_denies_every_foreign_agent_operation \
      --locked -- --exact
    ```
@@ -148,10 +148,10 @@ package executing behavior outside its manifest. Confirmed execution is SEV-1.
    fails closed:
 
    ```bash
-   cargo test -p kernel \
+   cargo test -p starlings-kernel \
      package::tests::recomputed_checksum_cannot_bypass_signature_verification \
      --locked -- --exact
-   cargo test -p kernel \
+   cargo test -p starlings-kernel \
      package::tests::dependency_confusion_and_privilege_escalation_fail_closed \
      --locked -- --exact
    ```
@@ -186,7 +186,7 @@ recovery point as SEV-2 or higher.
    cargo test -p integration-tests \
      persistence_props::crash_recovery_restores_everything \
      --locked -- --exact
-   cargo test -p kernel \
+   cargo test -p starlings-kernel \
      cluster_control::tests::identity_is_stable_and_proves_private_key_possession \
      --locked -- --exact
    ```
@@ -214,17 +214,17 @@ storage integrity. Treat confirmed integrity loss as SEV-1.
 
 **Recovery and verification**
 
-1. Use confirmed offline `agentctl backup-corruption-recover` according to
+1. Use confirmed offline `starlingsctl backup-corruption-recover` according to
    [DURABILITY.md](DURABILITY.md). It must quarantine originals, verify exact
    trusted backup identity, boot a candidate, and roll back on qualification
    failure.
 2. Prove preservation, qualification, and rollback behavior:
 
    ```bash
-   cargo test -p kernel \
+   cargo test -p starlings-kernel \
      storage::tests::corrupt_recovery_preserves_original_files_and_qualifies_backup \
      --locked -- --exact
-   cargo test -p kernel \
+   cargo test -p starlings-kernel \
      storage::tests::corrupt_recovery_qualification_failure_restores_original_and_keeps_candidate \
      --locked -- --exact
    ```

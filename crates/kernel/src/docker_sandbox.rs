@@ -16,7 +16,7 @@ use crate::sandbox::{
 };
 use crate::AgentId;
 
-const SANDBOX_LABEL: &str = "aiagentos.sandbox=true";
+const SANDBOX_LABEL: &str = "starlings.sandbox=true";
 const MAX_OUTPUT_BYTES: u64 = 1024 * 1024;
 const EXECUTION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 const DEFAULT_MEMORY_BYTES: u64 = 256 * 1024 * 1024;
@@ -37,7 +37,7 @@ pub fn validate_digest_image(image: &str) -> Result<(), String> {
 
 fn container_name(agent_id: AgentId) -> String {
     format!(
-        "aiagentos-{}-{}",
+        "starlings-{}-{}",
         agent_id.simple(),
         uuid::Uuid::new_v4().simple()
     )
@@ -99,7 +99,7 @@ fn hardened_run_args(
         "--label".into(),
         SANDBOX_LABEL.into(),
         "--label".into(),
-        format!("aiagentos.agent={agent_id}"),
+        format!("starlings.agent={agent_id}"),
         "--network".into(),
         "none".into(),
         "--read-only".into(),
@@ -315,7 +315,7 @@ pub async fn execute_hardened(
     }))
 }
 
-/// Remove containers left by an abruptly terminated AgentOS process. This is
+/// Remove containers left by an abruptly terminated Starlings process. This is
 /// intentionally label-scoped and runs only against a verified rootless daemon.
 #[cfg(target_os = "linux")]
 fn cleanup_filter_best_effort(filter: &str) {
@@ -355,7 +355,7 @@ pub fn cleanup_orphans_best_effort() {
 
 #[cfg(target_os = "linux")]
 pub fn cleanup_agent_best_effort(agent_id: AgentId) {
-    cleanup_filter_best_effort(&format!("label=aiagentos.agent={agent_id}"));
+    cleanup_filter_best_effort(&format!("label=starlings.agent={agent_id}"));
 }
 
 #[cfg(test)]
@@ -501,17 +501,17 @@ mod tests {
     /// both and runs this test explicitly.
     #[cfg(target_os = "linux")]
     #[tokio::test]
-    #[ignore = "requires a rootless Docker daemon and AGENTOS_SANDBOX_TEST_IMAGE"]
+    #[ignore = "requires a rootless Docker daemon and STARLINGS_SANDBOX_TEST_IMAGE"]
     async fn live_rootless_container_blocks_escape_and_cleans_cancellation_and_crash() {
-        let image = std::env::var("AGENTOS_SANDBOX_TEST_IMAGE")
-            .expect("AGENTOS_SANDBOX_TEST_IMAGE must name a pulled digest-pinned image");
+        let image = std::env::var("STARLINGS_SANDBOX_TEST_IMAGE")
+            .expect("STARLINGS_SANDBOX_TEST_IMAGE must name a pulled digest-pinned image");
         docker_is_rootless().await.expect("rootless Docker");
         verify_local_image(&image)
             .await
             .expect("pinned local image");
 
         let workspace =
-            std::env::temp_dir().join(format!("aiagentos-live-container-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("starlings-live-container-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&workspace).unwrap();
         let agent = uuid::Uuid::new_v4();
         let script = concat!(
@@ -519,7 +519,7 @@ mod tests {
             "test \"$(id -u)\" = 0; ",
             "grep -Eq '^NoNewPrivs:[[:space:]]+1$' /proc/self/status; ",
             "grep -Eq '^CapEff:[[:space:]]+0+$' /proc/self/status; ",
-            "! touch /etc/aiagentos-root-write; ",
+            "! touch /etc/starlings-root-write; ",
             "test ! -e /workspace/foreign-agent-secret; ",
             "printf qualified > /workspace/qualification.txt; ",
             "! wget -q -T 2 -O- http://1.1.1.1"
@@ -543,7 +543,7 @@ mod tests {
             std::fs::read_to_string(workspace.join("qualification.txt")).unwrap(),
             "qualified"
         );
-        assert!(listed_containers(&format!("label=aiagentos.agent={agent}"))
+        assert!(listed_containers(&format!("label=starlings.agent={agent}"))
             .await
             .is_empty());
 
@@ -565,7 +565,7 @@ mod tests {
             "arguments must never receive implicit shell interpretation"
         );
         assert!(
-            listed_containers(&format!("label=aiagentos.agent={literal_agent}"))
+            listed_containers(&format!("label=starlings.agent={literal_agent}"))
                 .await
                 .is_empty(),
             "literal argv execution must remove its container"
@@ -587,7 +587,7 @@ mod tests {
             "unexpected oversized stdout result: {oversized}"
         );
         assert!(
-            listed_containers(&format!("label=aiagentos.agent={oversized_agent}"))
+            listed_containers(&format!("label=starlings.agent={oversized_agent}"))
                 .await
                 .is_empty(),
             "oversized stdout must still remove its container"
@@ -611,7 +611,7 @@ mod tests {
             "the qualification command must be cancelled"
         );
         assert!(
-            listed_containers(&format!("label=aiagentos.agent={cancelled_agent}"))
+            listed_containers(&format!("label=starlings.agent={cancelled_agent}"))
                 .await
                 .is_empty(),
             "cancellation must synchronously remove the container"
@@ -628,7 +628,7 @@ mod tests {
                 "--label",
                 SANDBOX_LABEL,
                 "--label",
-                &format!("aiagentos.agent={orphan_agent}"),
+                &format!("starlings.agent={orphan_agent}"),
                 "--network",
                 "none",
                 &image,
@@ -655,7 +655,7 @@ mod tests {
             "startup reconciliation must remove crash-orphaned sandboxes"
         );
 
-        if let Ok(evidence_path) = std::env::var("AGENTOS_SANDBOX_EVIDENCE_PATH") {
+        if let Ok(evidence_path) = std::env::var("STARLINGS_SANDBOX_EVIDENCE_PATH") {
             let evidence_path = std::path::PathBuf::from(evidence_path);
             let source_commit = std::env::var("GITHUB_SHA")
                 .ok()
@@ -679,7 +679,7 @@ mod tests {
                 .expect("sandbox evidence requires a readable Git worktree");
             let evidence = serde_json::json!({
                 "schema_version": 1,
-                "suite": "agentos-v1-live-rootless-sandbox",
+                "suite": "starlings-v1-live-rootless-sandbox",
                 "generated_at": chrono::Utc::now().to_rfc3339(),
                 "qualification_class": "live_rootless_linux_sandbox",
                 "production_claim_allowed": false,

@@ -3,109 +3,109 @@
 use std::io::{Read, Write};
 use std::time::Duration;
 
-use agent_cli::{policy, OperatorClient};
-use agent_sdk::ConnectionProfile;
+use starlings_cli::{policy, OperatorClient};
+use starlings_sdk::ConnectionProfile;
 
-/// Canonical `agentctl` usage text, shared by the usage-error and
+/// Canonical `starlingsctl` usage text, shared by the usage-error and
 /// explicit-help paths so the two can never drift apart.
-const USAGE: &str = "usage: agentctl [--addr HOST:PORT] [--token TOKEN] [--tenant TENANT_ID] \
+const USAGE: &str = "usage: starlingsctl [--addr HOST:PORT] [--token TOKEN] [--tenant TENANT_ID] \
          <tenant-create|tenants|tenant-revoke|user-create|users|user-revoke|api-key-issue|api-keys|api-key-revoke|create|clone|list|inspect|message|stream|cancel|checkpoints|checkpoint-resume|checkpoint-delete|capabilities|vfs-mounts|vfs-open|vfs-invoke|vfs-close|vfs-data-open|vfs-kv-open|vfs-data-dup|vfs-data-read|vfs-data-write|vfs-data-list|vfs-data-stat|vfs-namespace-mounts|vfs-mount-entries|vfs-mount|vfs-unmount|vfs-workspace-mounts|vfs-workspace-open|vfs-open-at|vfs-dup|vfs-read|vfs-write|vfs-list|vfs-stat|providers|metrics|protocol|policy-validate|policy-explain|gate-stats|node-control-audit|cluster-membership-audit|cluster-certificate-rollout-audit|package-trust-key|package-revoke-key|package-publish|package-yank|package-fetch|package-search|package-install|package-rollback|package-remove|packages|package-run|pressure|tunables|tunable-set|tunable-rollback|tunable-history|status|pause|resume|stop|kill|wait|services|service-start|service-stop|service-restart|service-reload|service-history|backup-create|backup-retention|backup-status|data-inventory|backup-key-generate|backup-anchor-create|backup-verify|backup-restore|backup-disaster-recover|backup-corruption-recover|backup-remote-publish|backup-remote-fetch|storage-key-generate|storage-encrypt|storage-encrypt-recover|storage-key-rotate|storage-portable-export|storage-portable-verify|storage-portable-import|erase-agent|erase-user|erase-tenant> [ARGS...]\n\
          \n\
          public runtime commands:\n\
-           agentctl [SERVER OPTIONS] tenant-create NAME\n\
-           agentctl [SERVER OPTIONS] tenants\n\
-           agentctl [SERVER OPTIONS] tenant-revoke TENANT_ID --confirm TENANT_ID\n\
-           agentctl [SERVER OPTIONS] [--tenant TENANT_ID] user-create USERNAME EMAIL ROLE\n\
-           agentctl [SERVER OPTIONS] [--tenant TENANT_ID] users\n\
-           agentctl [SERVER OPTIONS] user-revoke USER_ID --confirm USER_ID\n\
-           agentctl [SERVER OPTIONS] [--tenant TENANT_ID] api-key-issue USER_ID NAME\n\
-           agentctl [SERVER OPTIONS] [--tenant TENANT_ID] api-keys\n\
-           agentctl [SERVER OPTIONS] api-key-revoke KEY_ID --confirm KEY_ID\n\
+           starlingsctl [SERVER OPTIONS] tenant-create NAME\n\
+           starlingsctl [SERVER OPTIONS] tenants\n\
+           starlingsctl [SERVER OPTIONS] tenant-revoke TENANT_ID --confirm TENANT_ID\n\
+           starlingsctl [SERVER OPTIONS] [--tenant TENANT_ID] user-create USERNAME EMAIL ROLE\n\
+           starlingsctl [SERVER OPTIONS] [--tenant TENANT_ID] users\n\
+           starlingsctl [SERVER OPTIONS] user-revoke USER_ID --confirm USER_ID\n\
+           starlingsctl [SERVER OPTIONS] [--tenant TENANT_ID] api-key-issue USER_ID NAME\n\
+           starlingsctl [SERVER OPTIONS] [--tenant TENANT_ID] api-keys\n\
+           starlingsctl [SERVER OPTIONS] api-key-revoke KEY_ID --confirm KEY_ID\n\
            --tenant is only for trusted-system bootstrap and inventory.\n\
            ROLE is admin, user, read_only, or operator (read_only alias).\n\
-           agentctl [SERVER OPTIONS] vfs-mounts AGENT_ID\n\
-           agentctl [SERVER OPTIONS] vfs-open AGENT_ID /tools/NAME\n\
-           agentctl [SERVER OPTIONS] vfs-invoke AGENT_ID HANDLE ARGUMENTS_JSON\n\
-           agentctl [SERVER OPTIONS] vfs-close AGENT_ID HANDLE\n\
-           agentctl [SERVER OPTIONS] vfs-data-open AGENT_ID MOUNT_PATH RIGHTS\n\
-           agentctl [SERVER OPTIONS] vfs-kv-open AGENT_ID KV_MOUNT KEY RIGHTS\n\
-           agentctl [SERVER OPTIONS] vfs-data-dup AGENT_ID HANDLE RIGHTS\n\
-           agentctl [SERVER OPTIONS] vfs-data-read AGENT_ID HANDLE [ARGUMENTS_JSON]\n\
-           agentctl [SERVER OPTIONS] vfs-data-write AGENT_ID HANDLE ARGUMENTS_JSON\n\
-           agentctl [SERVER OPTIONS] vfs-data-list AGENT_ID HANDLE\n\
-           agentctl [SERVER OPTIONS] vfs-data-stat AGENT_ID HANDLE\n\
-           agentctl [SERVER OPTIONS] vfs-namespace-mounts AGENT_ID\n\
-           agentctl [SERVER OPTIONS] vfs-mount-entries AGENT_ID MOUNT_PATH\n\
-           agentctl [SERVER OPTIONS] vfs-mount AGENT_ID TABLE_ID TABLE_GENERATION MOUNT_PATH <tools|workspace|memory|kv|ipc>\n\
-           agentctl [SERVER OPTIONS] vfs-unmount AGENT_ID TABLE_ID TABLE_GENERATION MOUNT_PATH MOUNT_ID\n\
-           agentctl [SERVER OPTIONS] vfs-workspace-mounts AGENT_ID\n\
-           agentctl [SERVER OPTIONS] vfs-workspace-open AGENT_ID PATH <file|directory> RIGHTS [--allow-missing]\n\
-           agentctl [SERVER OPTIONS] vfs-open-at AGENT_ID DIRECTORY_HANDLE RELATIVE_PATH <file|directory> RIGHTS [--allow-missing]\n\
-           agentctl [SERVER OPTIONS] vfs-dup AGENT_ID HANDLE RIGHTS\n\
-           agentctl [SERVER OPTIONS] vfs-read AGENT_ID HANDLE [OFFSET [MAX_BYTES]]\n\
-           agentctl [SERVER OPTIONS] vfs-write AGENT_ID HANDLE SOURCE_FILE_OR_DASH\n\
-           agentctl [SERVER OPTIONS] vfs-list AGENT_ID DIRECTORY_HANDLE\n\
-           agentctl [SERVER OPTIONS] vfs-stat AGENT_ID HANDLE\n\
-           agentctl [SERVER OPTIONS] create NAME TASK [PROVIDER [PROFILE [PRIORITY]]]\n\
-           agentctl [SERVER OPTIONS] clone PARENT_ID CHILD_UUID NAME [CAPABILITY_DROP_CSV]\n\
-           agentctl [SERVER OPTIONS] message AGENT_ID MESSAGE\n\
-           agentctl [SERVER OPTIONS] stream REQUEST_ID AGENT_ID MESSAGE\n\
-           agentctl [SERVER OPTIONS] cancel REQUEST_ID AGENT_ID\n\
-           agentctl [SERVER OPTIONS] checkpoints AGENT_ID\n\
-           agentctl [SERVER OPTIONS] checkpoint-resume AGENT_ID CHECKPOINT_ID\n\
-           agentctl [SERVER OPTIONS] checkpoint-delete AGENT_ID CHECKPOINT_ID\n\
-           agentctl [SERVER OPTIONS] capabilities AGENT_ID\n\
-           agentctl [SERVER OPTIONS] providers\n\
-           agentctl [SERVER OPTIONS] metrics\n\
-           agentctl [SERVER OPTIONS] protocol\n\
+           starlingsctl [SERVER OPTIONS] vfs-mounts AGENT_ID\n\
+           starlingsctl [SERVER OPTIONS] vfs-open AGENT_ID /tools/NAME\n\
+           starlingsctl [SERVER OPTIONS] vfs-invoke AGENT_ID HANDLE ARGUMENTS_JSON\n\
+           starlingsctl [SERVER OPTIONS] vfs-close AGENT_ID HANDLE\n\
+           starlingsctl [SERVER OPTIONS] vfs-data-open AGENT_ID MOUNT_PATH RIGHTS\n\
+           starlingsctl [SERVER OPTIONS] vfs-kv-open AGENT_ID KV_MOUNT KEY RIGHTS\n\
+           starlingsctl [SERVER OPTIONS] vfs-data-dup AGENT_ID HANDLE RIGHTS\n\
+           starlingsctl [SERVER OPTIONS] vfs-data-read AGENT_ID HANDLE [ARGUMENTS_JSON]\n\
+           starlingsctl [SERVER OPTIONS] vfs-data-write AGENT_ID HANDLE ARGUMENTS_JSON\n\
+           starlingsctl [SERVER OPTIONS] vfs-data-list AGENT_ID HANDLE\n\
+           starlingsctl [SERVER OPTIONS] vfs-data-stat AGENT_ID HANDLE\n\
+           starlingsctl [SERVER OPTIONS] vfs-namespace-mounts AGENT_ID\n\
+           starlingsctl [SERVER OPTIONS] vfs-mount-entries AGENT_ID MOUNT_PATH\n\
+           starlingsctl [SERVER OPTIONS] vfs-mount AGENT_ID TABLE_ID TABLE_GENERATION MOUNT_PATH <tools|workspace|memory|kv|ipc>\n\
+           starlingsctl [SERVER OPTIONS] vfs-unmount AGENT_ID TABLE_ID TABLE_GENERATION MOUNT_PATH MOUNT_ID\n\
+           starlingsctl [SERVER OPTIONS] vfs-workspace-mounts AGENT_ID\n\
+           starlingsctl [SERVER OPTIONS] vfs-workspace-open AGENT_ID PATH <file|directory> RIGHTS [--allow-missing]\n\
+           starlingsctl [SERVER OPTIONS] vfs-open-at AGENT_ID DIRECTORY_HANDLE RELATIVE_PATH <file|directory> RIGHTS [--allow-missing]\n\
+           starlingsctl [SERVER OPTIONS] vfs-dup AGENT_ID HANDLE RIGHTS\n\
+           starlingsctl [SERVER OPTIONS] vfs-read AGENT_ID HANDLE [OFFSET [MAX_BYTES]]\n\
+           starlingsctl [SERVER OPTIONS] vfs-write AGENT_ID HANDLE SOURCE_FILE_OR_DASH\n\
+           starlingsctl [SERVER OPTIONS] vfs-list AGENT_ID DIRECTORY_HANDLE\n\
+           starlingsctl [SERVER OPTIONS] vfs-stat AGENT_ID HANDLE\n\
+           starlingsctl [SERVER OPTIONS] create NAME TASK [PROVIDER [PROFILE [PRIORITY]]]\n\
+           starlingsctl [SERVER OPTIONS] clone PARENT_ID CHILD_UUID NAME [CAPABILITY_DROP_CSV]\n\
+           starlingsctl [SERVER OPTIONS] message AGENT_ID MESSAGE\n\
+           starlingsctl [SERVER OPTIONS] stream REQUEST_ID AGENT_ID MESSAGE\n\
+           starlingsctl [SERVER OPTIONS] cancel REQUEST_ID AGENT_ID\n\
+           starlingsctl [SERVER OPTIONS] checkpoints AGENT_ID\n\
+           starlingsctl [SERVER OPTIONS] checkpoint-resume AGENT_ID CHECKPOINT_ID\n\
+           starlingsctl [SERVER OPTIONS] checkpoint-delete AGENT_ID CHECKPOINT_ID\n\
+           starlingsctl [SERVER OPTIONS] capabilities AGENT_ID\n\
+           starlingsctl [SERVER OPTIONS] providers\n\
+           starlingsctl [SERVER OPTIONS] metrics\n\
+           starlingsctl [SERVER OPTIONS] protocol\n\
          \n\
          policy authoring commands (offline, machine-readable):\n\
-           agentctl policy-validate POLICY_FILE\n\
-           agentctl policy-explain POLICY_FILE --subject SUBJECT --action ACTION --object OBJECT\n\
+           starlingsctl policy-validate POLICY_FILE\n\
+           starlingsctl policy-explain POLICY_FILE --subject SUBJECT --action ACTION --object OBJECT\n\
          \n\
          system audit commands:\n\
-           agentctl [SERVER OPTIONS] gate-stats\n\
-           agentctl [SERVER OPTIONS] node-control-audit [LIMIT]\n\
-           agentctl [SERVER OPTIONS] cluster-membership-audit [LIMIT]\n\
-           agentctl [SERVER OPTIONS] cluster-certificate-rollout-audit [LIMIT]\n\
+           starlingsctl [SERVER OPTIONS] gate-stats\n\
+           starlingsctl [SERVER OPTIONS] node-control-audit [LIMIT]\n\
+           starlingsctl [SERVER OPTIONS] cluster-membership-audit [LIMIT]\n\
+           starlingsctl [SERVER OPTIONS] cluster-certificate-rollout-audit [LIMIT]\n\
          \n\
          signed package commands:\n\
-           agentctl [SERVER OPTIONS] package-trust-key PUBLISHER KEY_ID PUBLIC_KEY_FILE VALID_FROM [--valid-until RFC3339] [--supersedes KEY_ID]\n\
-           agentctl [SERVER OPTIONS] package-revoke-key KEY_ID --confirm KEY_ID\n\
-           agentctl [SERVER OPTIONS] package-publish ARCHIVE_FILE\n\
-           agentctl [SERVER OPTIONS] package-yank NAME VERSION --confirm NAME@VERSION\n\
-           agentctl [SERVER OPTIONS] package-fetch NAME VERSION OUTPUT_FILE\n\
-           agentctl [SERVER OPTIONS] package-search QUERY\n\
-           agentctl [SERVER OPTIONS] package-install NAME [REQUIREMENT]\n\
-           agentctl [SERVER OPTIONS] package-rollback NAME --confirm NAME\n\
-           agentctl [SERVER OPTIONS] package-remove NAME --confirm NAME\n\
-           agentctl [SERVER OPTIONS] packages\n\
-           agentctl [SERVER OPTIONS] package-run NAME\n\
+           starlingsctl [SERVER OPTIONS] package-trust-key PUBLISHER KEY_ID PUBLIC_KEY_FILE VALID_FROM [--valid-until RFC3339] [--supersedes KEY_ID]\n\
+           starlingsctl [SERVER OPTIONS] package-revoke-key KEY_ID --confirm KEY_ID\n\
+           starlingsctl [SERVER OPTIONS] package-publish ARCHIVE_FILE\n\
+           starlingsctl [SERVER OPTIONS] package-yank NAME VERSION --confirm NAME@VERSION\n\
+           starlingsctl [SERVER OPTIONS] package-fetch NAME VERSION OUTPUT_FILE\n\
+           starlingsctl [SERVER OPTIONS] package-search QUERY\n\
+           starlingsctl [SERVER OPTIONS] package-install NAME [REQUIREMENT]\n\
+           starlingsctl [SERVER OPTIONS] package-rollback NAME --confirm NAME\n\
+           starlingsctl [SERVER OPTIONS] package-remove NAME --confirm NAME\n\
+           starlingsctl [SERVER OPTIONS] packages\n\
+           starlingsctl [SERVER OPTIONS] package-run NAME\n\
          \n\
          storage commands:\n\
-           agentctl [SERVER OPTIONS] backup-create BACKUP_ROOT NAME\n\
-           agentctl [SERVER OPTIONS] backup-retention BACKUP_ROOT KEEP_LATEST MAX_AGE_SECONDS <--dry-run|--confirm>\n\
-           agentctl [SERVER OPTIONS] backup-status\n\
-           agentctl [SERVER OPTIONS] data-inventory\n\
-           agentctl backup-key-generate KEY_ID PRIVATE_KEY_FILE PUBLIC_TRUST_FILE\n\
-           agentctl backup-anchor-create BACKUP_DIR PUBLIC_TRUST_FILE ANCHOR_FILE [--storage-key KEY_FILE]\n\
-           agentctl backup-verify BACKUP_DIR [--storage-key KEY_FILE] [--require-signature PUBLIC_TRUST_FILE] [--require-anchor ANCHOR_FILE]\n\
-           agentctl backup-restore BACKUP_DIR DATABASE [--storage-key KEY_FILE] [--require-signature PUBLIC_TRUST_FILE] [--require-anchor ANCHOR_FILE] --confirm-offline\n\
-           agentctl backup-disaster-recover BACKUP_DIR CONFIG_FILE PUBLIC_TRUST_FILE ANCHOR_FILE --confirm-offline\n\
-           agentctl backup-corruption-recover BACKUP_DIR CONFIG_FILE PUBLIC_TRUST_FILE ANCHOR_FILE EXPECTED_INSTALLATION_ID --confirm-offline\n\
-           agentctl backup-remote-publish BACKUP_DIR PUBLIC_TRUST_FILE ANCHOR_FILE ENDPOINT BUCKET PREFIX RETAIN_UNTIL [--region REGION] [--storage-key KEY_FILE] [--allow-loopback-http] --confirm-compliance-lock\n\
-           agentctl backup-remote-fetch ENDPOINT BUCKET PREFIX PUBLICATION_REPORT DEST_BACKUP_DIR PUBLIC_TRUST_FILE ANCHOR_FILE [--region REGION] [--storage-key KEY_FILE] [--allow-loopback-http]\n\
-           agentctl storage-key-generate KEY_ID KEY_FILE\n\
-           agentctl storage-encrypt DATABASE KEY_FILE --confirm-offline\n\
-           agentctl storage-encrypt-recover DATABASE KEY_FILE --confirm-offline\n\
-           agentctl storage-key-rotate DATABASE CURRENT_KEY_FILE NEXT_KEY_FILE --confirm-offline\n\
-           agentctl storage-portable-export DATABASE BUNDLE_DIR [--storage-key KEY_FILE] --confirm-offline\n\
-           agentctl storage-portable-verify BUNDLE_DIR\n\
-           agentctl storage-portable-import BUNDLE_DIR DATABASE [--storage-key KEY_FILE] --confirm-offline\n\
-           agentctl [SERVER OPTIONS] kill AGENT_ID --confirm AGENT_ID\n\
-           agentctl [SERVER OPTIONS] erase-agent AGENT_ID --confirm AGENT_ID\n\
-           agentctl [SERVER OPTIONS] erase-user USER_ID --confirm USER_ID\n\
-           agentctl [SERVER OPTIONS] erase-tenant TENANT_ID --confirm TENANT_ID";
+           starlingsctl [SERVER OPTIONS] backup-create BACKUP_ROOT NAME\n\
+           starlingsctl [SERVER OPTIONS] backup-retention BACKUP_ROOT KEEP_LATEST MAX_AGE_SECONDS <--dry-run|--confirm>\n\
+           starlingsctl [SERVER OPTIONS] backup-status\n\
+           starlingsctl [SERVER OPTIONS] data-inventory\n\
+           starlingsctl backup-key-generate KEY_ID PRIVATE_KEY_FILE PUBLIC_TRUST_FILE\n\
+           starlingsctl backup-anchor-create BACKUP_DIR PUBLIC_TRUST_FILE ANCHOR_FILE [--storage-key KEY_FILE]\n\
+           starlingsctl backup-verify BACKUP_DIR [--storage-key KEY_FILE] [--require-signature PUBLIC_TRUST_FILE] [--require-anchor ANCHOR_FILE]\n\
+           starlingsctl backup-restore BACKUP_DIR DATABASE [--storage-key KEY_FILE] [--require-signature PUBLIC_TRUST_FILE] [--require-anchor ANCHOR_FILE] --confirm-offline\n\
+           starlingsctl backup-disaster-recover BACKUP_DIR CONFIG_FILE PUBLIC_TRUST_FILE ANCHOR_FILE --confirm-offline\n\
+           starlingsctl backup-corruption-recover BACKUP_DIR CONFIG_FILE PUBLIC_TRUST_FILE ANCHOR_FILE EXPECTED_INSTALLATION_ID --confirm-offline\n\
+           starlingsctl backup-remote-publish BACKUP_DIR PUBLIC_TRUST_FILE ANCHOR_FILE ENDPOINT BUCKET PREFIX RETAIN_UNTIL [--region REGION] [--storage-key KEY_FILE] [--allow-loopback-http] --confirm-compliance-lock\n\
+           starlingsctl backup-remote-fetch ENDPOINT BUCKET PREFIX PUBLICATION_REPORT DEST_BACKUP_DIR PUBLIC_TRUST_FILE ANCHOR_FILE [--region REGION] [--storage-key KEY_FILE] [--allow-loopback-http]\n\
+           starlingsctl storage-key-generate KEY_ID KEY_FILE\n\
+           starlingsctl storage-encrypt DATABASE KEY_FILE --confirm-offline\n\
+           starlingsctl storage-encrypt-recover DATABASE KEY_FILE --confirm-offline\n\
+           starlingsctl storage-key-rotate DATABASE CURRENT_KEY_FILE NEXT_KEY_FILE --confirm-offline\n\
+           starlingsctl storage-portable-export DATABASE BUNDLE_DIR [--storage-key KEY_FILE] --confirm-offline\n\
+           starlingsctl storage-portable-verify BUNDLE_DIR\n\
+           starlingsctl storage-portable-import BUNDLE_DIR DATABASE [--storage-key KEY_FILE] --confirm-offline\n\
+           starlingsctl [SERVER OPTIONS] kill AGENT_ID --confirm AGENT_ID\n\
+           starlingsctl [SERVER OPTIONS] erase-agent AGENT_ID --confirm AGENT_ID\n\
+           starlingsctl [SERVER OPTIONS] erase-user USER_ID --confirm USER_ID\n\
+           starlingsctl [SERVER OPTIONS] erase-tenant TENANT_ID --confirm TENANT_ID";
 
 /// Usage error. Diagnostics go to stderr with a non-zero exit so a mistyped
 /// command can never be mistaken for success by a script.
@@ -114,14 +114,14 @@ fn usage() -> ! {
     std::process::exit(2);
 }
 
-fn workspace_rights(value: &str) -> Vec<agent_sdk::WorkspaceRight> {
+fn workspace_rights(value: &str) -> Vec<starlings_sdk::WorkspaceRight> {
     value
         .split(',')
         .map(|right| match right {
-            "read" => agent_sdk::WorkspaceRight::Read,
-            "write" => agent_sdk::WorkspaceRight::Write,
-            "list" => agent_sdk::WorkspaceRight::List,
-            "stat" => agent_sdk::WorkspaceRight::Stat,
+            "read" => starlings_sdk::WorkspaceRight::Read,
+            "write" => starlings_sdk::WorkspaceRight::Write,
+            "list" => starlings_sdk::WorkspaceRight::List,
+            "stat" => starlings_sdk::WorkspaceRight::Stat,
             _ => usage(),
         })
         .collect()
@@ -130,10 +130,10 @@ fn workspace_rights(value: &str) -> Vec<agent_sdk::WorkspaceRight> {
 fn workspace_request(
     path: String,
     args: &mut impl Iterator<Item = String>,
-) -> agent_sdk::WorkspaceOpenRequest {
+) -> starlings_sdk::WorkspaceOpenRequest {
     let kind = match args.next().as_deref() {
-        Some("file") => agent_sdk::WorkspaceKind::File,
-        Some("directory") => agent_sdk::WorkspaceKind::Directory,
+        Some("file") => starlings_sdk::WorkspaceKind::File,
+        Some("directory") => starlings_sdk::WorkspaceKind::Directory,
         _ => usage(),
     };
     let rights = workspace_rights(&args.next().unwrap_or_else(|| usage()));
@@ -142,7 +142,7 @@ fn workspace_request(
         Some("--allow-missing") if args.next().is_none() => true,
         _ => usage(),
     };
-    agent_sdk::WorkspaceOpenRequest {
+    starlings_sdk::WorkspaceOpenRequest {
         path,
         kind,
         rights,
@@ -347,11 +347,11 @@ async fn main() {
 async fn run() {
     let argv: Vec<String> = std::env::args().collect();
     if argv.len() == 2 && matches!(argv[1].as_str(), "--version" | "-V") {
-        println!("agentctl {}", env!("CARGO_PKG_VERSION"));
+        println!("starlingsctl {}", env!("CARGO_PKG_VERSION"));
         return;
     }
     // Help must be answered before the connection profile is resolved. Reaching
-    // `OperatorClient::connect_profile` first made `agentctl --help` fail with a
+    // `OperatorClient::connect_profile` first made `starlingsctl --help` fail with a
     // transport error against a server the caller never asked to reach.
     if argv[1..]
         .iter()
@@ -362,7 +362,7 @@ async fn run() {
 
     let mut args = argv.into_iter().skip(1).peekable();
     let mut address_override = None;
-    let mut token = std::env::var("AGENT_SERVER_TOKEN").ok();
+    let mut token = std::env::var("STARLINGS_SERVER_TOKEN").ok();
     let mut tenant_override = None;
 
     while matches!(
@@ -392,13 +392,13 @@ async fn run() {
     // the way to `connect_profile`, which would report a transport failure for
     // what is really a typo.
     if command.starts_with('-') {
-        eprintln!("agentctl: unrecognized option '{command}'\n");
+        eprintln!("starlingsctl: unrecognized option '{command}'\n");
         usage();
     }
 
     if command == "user-create" {
         let role = args.clone().nth(2).unwrap_or_else(|| usage());
-        if agent_sdk::Role::parse(&role).is_none() {
+        if starlings_sdk::Role::parse(&role).is_none() {
             usage();
         }
     }
@@ -409,7 +409,7 @@ async fn run() {
     }
 
     let mut profile = ConnectionProfile::from_env().unwrap_or_else(|error| {
-        eprintln!("agentctl: {error}");
+        eprintln!("starlingsctl: {error}");
         std::process::exit(2);
     });
     if let Some(address) = address_override {
@@ -419,7 +419,7 @@ async fn run() {
         .await
         .unwrap_or_else(|error| {
             eprintln!(
-                "agentctl: could not connect to {}: {error}",
+                "starlingsctl: could not connect to {}: {error}",
                 profile.address
             );
             std::process::exit(1);
@@ -951,7 +951,7 @@ async fn run_online(
             let target = args.next().unwrap_or_else(|| usage());
             require_target_confirmation(&mut args, &target);
             let revoked = client
-                .revoke_tenant(target, agent_sdk::CONFIRM_IDENTITY_REVOCATION)
+                .revoke_tenant(target, starlings_sdk::CONFIRM_IDENTITY_REVOCATION)
                 .await
                 .unwrap_or_else(|error| fail(error));
             print_json(
@@ -963,7 +963,7 @@ async fn run_online(
         "user-create" => {
             let username = args.next().unwrap_or_else(|| usage());
             let email = args.next().unwrap_or_else(|| usage());
-            let role = agent_sdk::Role::parse(&args.next().unwrap_or_else(|| usage()))
+            let role = starlings_sdk::Role::parse(&args.next().unwrap_or_else(|| usage()))
                 .unwrap_or_else(|| usage());
             if args.next().is_some() {
                 usage();
@@ -995,7 +995,7 @@ async fn run_online(
             let target = args.next().unwrap_or_else(|| usage());
             require_target_confirmation(&mut args, &target);
             let revoked = client
-                .revoke_user(target, agent_sdk::CONFIRM_IDENTITY_REVOCATION)
+                .revoke_user(target, starlings_sdk::CONFIRM_IDENTITY_REVOCATION)
                 .await
                 .unwrap_or_else(|error| fail(error));
             print_json(
@@ -1037,7 +1037,7 @@ async fn run_online(
             let target = args.next().unwrap_or_else(|| usage());
             require_target_confirmation(&mut args, &target);
             let revoked = client
-                .revoke_api_key(target, agent_sdk::CONFIRM_IDENTITY_REVOCATION)
+                .revoke_api_key(target, starlings_sdk::CONFIRM_IDENTITY_REVOCATION)
                 .await
                 .unwrap_or_else(|error| fail(error));
             print_json(
@@ -1107,7 +1107,7 @@ async fn run_online(
             println!(
                 "{}",
                 serde_json::to_string_pretty(&snapshot).unwrap_or_else(|error| {
-                    fail(agent_sdk::SdkError::Kernel(format!(
+                    fail(starlings_sdk::SdkError::Kernel(format!(
                         "snapshot encoding failed: {error}"
                     )))
                 })
@@ -1397,11 +1397,11 @@ async fn run_online(
                 .unwrap_or_else(|_| usage());
             let path = args.next().unwrap_or_else(|| usage());
             let kind = match args.next().unwrap_or_else(|| usage()).as_str() {
-                "tools" => agent_sdk::MountKind::Tools,
-                "workspace" => agent_sdk::MountKind::Workspace,
-                "memory" => agent_sdk::MountKind::Memory,
-                "kv" => agent_sdk::MountKind::Kv,
-                "ipc" => agent_sdk::MountKind::Ipc,
+                "tools" => starlings_sdk::MountKind::Tools,
+                "workspace" => starlings_sdk::MountKind::Workspace,
+                "memory" => starlings_sdk::MountKind::Memory,
+                "kv" => starlings_sdk::MountKind::Kv,
+                "ipc" => starlings_sdk::MountKind::Ipc,
                 _ => usage(),
             };
             if args.next().is_some() {
@@ -1505,13 +1505,13 @@ async fn run_online(
                 std::io::stdin()
                     .take(limit)
                     .read_to_end(&mut bytes)
-                    .unwrap_or_else(|error| fail(agent_sdk::SdkError::Transport(error)));
+                    .unwrap_or_else(|error| fail(starlings_sdk::SdkError::Transport(error)));
             } else {
                 std::fs::File::open(source)
-                    .unwrap_or_else(|error| fail(agent_sdk::SdkError::Transport(error)))
+                    .unwrap_or_else(|error| fail(starlings_sdk::SdkError::Transport(error)))
                     .take(limit)
                     .read_to_end(&mut bytes)
-                    .unwrap_or_else(|error| fail(agent_sdk::SdkError::Transport(error)));
+                    .unwrap_or_else(|error| fail(starlings_sdk::SdkError::Transport(error)));
             }
             let written_bytes = client
                 .vfs_write_bytes(agent, handle, &bytes)
@@ -1783,7 +1783,7 @@ async fn run_online(
             println!(
                 "{}",
                 serde_json::to_string_pretty(&stats).unwrap_or_else(|error| {
-                    fail(agent_sdk::SdkError::Kernel(format!(
+                    fail(starlings_sdk::SdkError::Kernel(format!(
                         "pressure encoding failed: {error}"
                     )))
                 })
@@ -1798,7 +1798,7 @@ async fn run_online(
             println!(
                 "{}",
                 serde_json::to_string_pretty(&tunables).unwrap_or_else(|error| {
-                    fail(agent_sdk::SdkError::Kernel(format!(
+                    fail(starlings_sdk::SdkError::Kernel(format!(
                         "tunable encoding failed: {error}"
                     )))
                 })
@@ -1824,7 +1824,7 @@ async fn run_online(
             println!(
                 "{}",
                 serde_json::to_string_pretty(&tunable).unwrap_or_else(|error| {
-                    fail(agent_sdk::SdkError::Kernel(format!(
+                    fail(starlings_sdk::SdkError::Kernel(format!(
                         "tunable encoding failed: {error}"
                     )))
                 })
@@ -1850,7 +1850,7 @@ async fn run_online(
             println!(
                 "{}",
                 serde_json::to_string_pretty(&tunable).unwrap_or_else(|error| {
-                    fail(agent_sdk::SdkError::Kernel(format!(
+                    fail(starlings_sdk::SdkError::Kernel(format!(
                         "tunable encoding failed: {error}"
                     )))
                 })
@@ -1872,7 +1872,7 @@ async fn run_online(
             println!(
                 "{}",
                 serde_json::to_string_pretty(&entries).unwrap_or_else(|error| {
-                    fail(agent_sdk::SdkError::Kernel(format!(
+                    fail(starlings_sdk::SdkError::Kernel(format!(
                         "tunable audit encoding failed: {error}"
                     )))
                 })
@@ -1920,7 +1920,7 @@ async fn run_online(
                             backup_root,
                             keep_latest,
                             max_age_seconds,
-                            agent_sdk::CONFIRM_BACKUP_RETENTION,
+                            starlings_sdk::CONFIRM_BACKUP_RETENTION,
                         )
                         .await
                 }
@@ -1959,7 +1959,7 @@ async fn run_online(
                 .unwrap_or_else(|_| usage());
             require_target_confirmation(&mut args, &target);
             let receipt = client
-                .erase_agent_data(agent_id, agent_sdk::CONFIRM_DATA_ERASURE)
+                .erase_agent_data(agent_id, starlings_sdk::CONFIRM_DATA_ERASURE)
                 .await
                 .unwrap_or_else(|error| fail(error));
             print_json(&receipt, "deletion receipt");
@@ -1969,7 +1969,7 @@ async fn run_online(
             let user_id = args.next().unwrap_or_else(|| usage());
             require_target_confirmation(&mut args, &user_id);
             let receipt = client
-                .erase_user_data(user_id, agent_sdk::CONFIRM_DATA_ERASURE)
+                .erase_user_data(user_id, starlings_sdk::CONFIRM_DATA_ERASURE)
                 .await
                 .unwrap_or_else(|error| fail(error));
             print_json(&receipt, "deletion receipt");
@@ -1979,7 +1979,7 @@ async fn run_online(
             let tenant_id = args.next().unwrap_or_else(|| usage());
             require_target_confirmation(&mut args, &tenant_id);
             let receipt = client
-                .erase_tenant_data(tenant_id, agent_sdk::CONFIRM_DATA_ERASURE)
+                .erase_tenant_data(tenant_id, starlings_sdk::CONFIRM_DATA_ERASURE)
                 .await
                 .unwrap_or_else(|error| fail(error));
             print_json(&receipt, "deletion receipt");
@@ -2054,7 +2054,7 @@ async fn run_online(
             println!(
                 "{}",
                 serde_json::to_string_pretty(&history).unwrap_or_else(|error| {
-                    fail(agent_sdk::SdkError::Kernel(format!(
+                    fail(starlings_sdk::SdkError::Kernel(format!(
                         "service history encoding failed: {error}"
                     )))
                 })
@@ -2104,18 +2104,18 @@ async fn run_online(
     println!("{}", result.unwrap_or_else(|error| fail(error)));
 }
 
-fn fail(error: agent_sdk::SdkError) -> ! {
-    eprintln!("agentctl: {error}");
+fn fail(error: starlings_sdk::SdkError) -> ! {
+    eprintln!("starlingsctl: {error}");
     std::process::exit(1);
 }
 
 fn fail_storage(error: kernel::ContextError) -> ! {
-    eprintln!("agentctl: {error}");
+    eprintln!("starlingsctl: {error}");
     std::process::exit(1);
 }
 
 fn fail_operator(message: String) -> ! {
-    eprintln!("agentctl: {message}");
+    eprintln!("starlingsctl: {message}");
     std::process::exit(1);
 }
 
@@ -2123,7 +2123,7 @@ fn print_json(value: &impl serde::Serialize, label: &str) {
     println!(
         "{}",
         serde_json::to_string_pretty(value).unwrap_or_else(|error| fail(
-            agent_sdk::SdkError::Kernel(format!("{label} encoding failed: {error}"))
+            starlings_sdk::SdkError::Kernel(format!("{label} encoding failed: {error}"))
         ))
     );
 }

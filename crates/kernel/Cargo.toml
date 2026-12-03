@@ -1,5 +1,5 @@
 [package]
-name = "kernel"
+name = "starlings-kernel"
 version = "0.4.0-rc.1"
 edition = "2021"
 license.workspace = true
@@ -63,3 +63,7 @@ tempfile = "3"
 
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { version = "0.61", features = ["Win32_NetworkManagement_NetManagement"] }
+
+[lib]
+name = "kernel"
+path = "src/lib.rs"

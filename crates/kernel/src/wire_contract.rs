@@ -1555,13 +1555,13 @@ fn tagged_union_schema(title: &str, tag: &str, variants: &[Variant]) -> Value {
 fn mcp_schema() -> Value {
     json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "AI Agent OS MCP JSON-RPC request",
+        "title": "Starlings MCP JSON-RPC request",
         "type": "object",
         "properties": {
             "jsonrpc": {"const": "2.0"},
             "id": {},
             "method": {
-                "enum": ["initialize", "ping", "agentos/authenticate", "tools/list", "tools/call"]
+                "enum": ["initialize", "ping", "starlings/authenticate", "tools/list", "tools/call"]
             },
             "params": {"type": ["object", "null"]}
         },
@@ -1603,11 +1603,11 @@ pub fn protocol_description() -> ProtocolDescription {
                 "after all replies are consumed, client half-closes output and waits for peer EOF"
                     .into(),
         },
-        request_schema: tagged_union_schema("AI Agent OS syscall request", "op", REQUEST_VARIANTS),
-        reply_schema: tagged_union_schema("AI Agent OS syscall reply", "status", REPLY_VARIANTS),
+        request_schema: tagged_union_schema("Starlings syscall request", "op", REQUEST_VARIANTS),
+        reply_schema: tagged_union_schema("Starlings syscall reply", "status", REPLY_VARIANTS),
         mcp_schema: mcp_schema(),
         event_schema: tagged_union_schema(
-            "AI Agent OS message stream event",
+            "Starlings message stream event",
             "event",
             EVENT_VARIANTS,
         ),

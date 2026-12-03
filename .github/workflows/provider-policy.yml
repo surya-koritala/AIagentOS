@@ -41,8 +41,8 @@ jobs:
           fi
       - name: Kernel policy and existing compatibility fixtures
         run: |
-          cargo test -p kernel connector:: --locked
-          cargo test -p kernel primary_tool_policy_rejection --locked
+          cargo test -p starlings-kernel connector:: --locked
+          cargo test -p starlings-kernel primary_tool_policy_rejection --locked
       - name: Governed shim and operator policy fixtures
         run: cargo test -p integration-tests provider_policy --locked
       - name: Require formatted source for final evidence

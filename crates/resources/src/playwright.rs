@@ -336,7 +336,7 @@ async fn bounded<T, E>(
 
 fn create_isolated_profile() -> Result<TempDir, String> {
     let profile = tempfile::Builder::new()
-        .prefix("agentos-browser-")
+        .prefix("starlings-browser-")
         .tempdir()
         .map_err(|_| "browser profile creation failed".to_string())?;
     #[cfg(unix)]
@@ -473,11 +473,11 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires AGENTOS_TEST_CHROME and permission to launch a disposable browser"]
+    #[ignore = "requires STARLINGS_TEST_CHROME and permission to launch a disposable browser"]
     async fn live_browser_denies_downloads_isolates_sessions_and_removes_profiles() {
-        let executable = std::env::var_os("AGENTOS_TEST_CHROME")
+        let executable = std::env::var_os("STARLINGS_TEST_CHROME")
             .map(PathBuf::from)
-            .expect("AGENTOS_TEST_CHROME must point to a disposable Chromium binary");
+            .expect("STARLINGS_TEST_CHROME must point to a disposable Chromium binary");
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let download_requests = Arc::new(AtomicUsize::new(0));
@@ -499,7 +499,7 @@ mod tests {
                     let probe = request.starts_with("GET /probe ");
                     let has_private_cookie = request
                         .lines()
-                        .any(|line| line == "Cookie: agentos_profile=private-marker");
+                        .any(|line| line == "Cookie: starlings_profile=private-marker");
                     let (headers, body) = if download {
                         requests.fetch_add(1, Ordering::SeqCst);
                         (
@@ -510,7 +510,7 @@ mod tests {
                     } else if seed {
                         (
                             "Content-Type: text/html; charset=utf-8\r\n\
-                             Set-Cookie: agentos_profile=private-marker; Path=/; \
+                             Set-Cookie: starlings_profile=private-marker; Path=/; \
                              HttpOnly; SameSite=Strict\r\n",
                             "<!doctype html><title>Seeded</title><body>profile seeded</body>",
                         )

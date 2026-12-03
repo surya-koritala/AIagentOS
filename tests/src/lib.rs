@@ -1,4 +1,4 @@
-//! AI Agent OS Integration & Property-Based Tests
+//! Starlings Integration & Property-Based Tests
 //!
 //! This crate contains integration tests and property-based tests
 //! that validate cross-crate behavior and correctness properties.

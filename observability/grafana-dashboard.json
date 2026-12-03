@@ -2,7 +2,7 @@
   "annotations": {
     "list": []
   },
-  "description": "AgentOS telemetry contract v1 operational dashboard. Request, queue, enforcement, durability, and backup views use bounded public metrics only.",
+  "description": "Starlings telemetry contract v1 operational dashboard. Request, queue, enforcement, durability, and backup views use bounded public metrics only.",
   "editable": false,
   "graphTooltip": 1,
   "panels": [
@@ -12,7 +12,7 @@
       "type": "stat",
       "targets": [
         {
-          "expr": "sum(rate(agentos_requests_total{outcome=\"success\"}[5m])) / clamp_min(sum(rate(agentos_requests_total{outcome=~\"success|failed|timed_out|cancelled\"}[5m])), 0.000001)",
+          "expr": "sum(rate(starlings_requests_total{outcome=\"success\"}[5m])) / clamp_min(sum(rate(starlings_requests_total{outcome=~\"success|failed|timed_out|cancelled\"}[5m])), 0.000001)",
           "legendFormat": "success ratio"
         }
       ],
@@ -40,7 +40,7 @@
       "type": "timeseries",
       "targets": [
         {
-          "expr": "sum by (subsystem, outcome) (rate(agentos_requests_total[5m]))",
+          "expr": "sum by (subsystem, outcome) (rate(starlings_requests_total[5m]))",
           "legendFormat": "{{subsystem}} / {{outcome}}"
         }
       ],
@@ -53,7 +53,7 @@
       "type": "timeseries",
       "targets": [
         {
-          "expr": "histogram_quantile(0.95, sum by (subsystem, le) (rate(agentos_request_duration_seconds_bucket{outcome=\"success\"}[5m])))",
+          "expr": "histogram_quantile(0.95, sum by (subsystem, le) (rate(starlings_request_duration_seconds_bucket{outcome=\"success\"}[5m])))",
           "legendFormat": "{{subsystem}}"
         }
       ],
@@ -65,7 +65,7 @@
       "title": "Requests in flight",
       "type": "stat",
       "targets": [
-        { "expr": "agentos_requests_in_flight", "legendFormat": "requests" }
+        { "expr": "starlings_requests_in_flight", "legendFormat": "requests" }
       ],
       "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
       "gridPos": { "h": 4, "w": 6, "x": 0, "y": 6 }
@@ -76,7 +76,7 @@
       "type": "timeseries",
       "targets": [
         {
-          "expr": "agentos_turn_admission",
+          "expr": "starlings_turn_admission",
           "legendFormat": "{{state}}"
         }
       ],
@@ -89,7 +89,7 @@
       "type": "timeseries",
       "targets": [
         {
-          "expr": "agentos_llm_cores",
+          "expr": "starlings_llm_cores",
           "legendFormat": "{{state}}"
         }
       ],
@@ -102,7 +102,7 @@
       "type": "timeseries",
       "targets": [
         {
-          "expr": "sum by (result) (rate(agentos_syscall_gate_total[5m]))",
+          "expr": "sum by (result) (rate(starlings_syscall_gate_total[5m]))",
           "legendFormat": "{{result}}"
         }
       ],
@@ -115,7 +115,7 @@
       "type": "stat",
       "targets": [
         {
-          "expr": "agentos_quota_storage_healthy",
+          "expr": "starlings_quota_storage_healthy",
           "legendFormat": "healthy"
         }
       ],
@@ -140,7 +140,7 @@
       "type": "stat",
       "targets": [
         {
-          "expr": "(time() - agentos_backup_last_success_unixtime_seconds) / 3600",
+          "expr": "(time() - starlings_backup_last_success_unixtime_seconds) / 3600",
           "legendFormat": "hours"
         }
       ],
@@ -166,11 +166,11 @@
       "type": "timeseries",
       "targets": [
         {
-          "expr": "agentos_backup_consecutive_failures",
+          "expr": "starlings_backup_consecutive_failures",
           "legendFormat": "consecutive failures"
         },
         {
-          "expr": "rate(agentos_backup_successes_total[1h])",
+          "expr": "rate(starlings_backup_successes_total[1h])",
           "legendFormat": "successes / second"
         }
       ],
@@ -183,7 +183,7 @@
       "type": "timeseries",
       "targets": [
         {
-          "expr": "sum by (operation, outcome) (rate(agentos_lifecycle_operations_total[5m]))",
+          "expr": "sum by (operation, outcome) (rate(starlings_lifecycle_operations_total[5m]))",
           "legendFormat": "{{operation}} / {{outcome}}"
         }
       ],
@@ -193,11 +193,11 @@
   ],
   "refresh": "30s",
   "schemaVersion": 39,
-  "tags": ["agentos", "telemetry-contract-v1"],
+  "tags": ["starlings", "telemetry-contract-v1"],
   "templating": { "list": [] },
   "time": { "from": "now-6h", "to": "now" },
   "timezone": "browser",
-  "title": "AgentOS Production Operations",
-  "uid": "agentos-production-v1",
+  "title": "Starlings Production Operations",
+  "uid": "starlings-production-v1",
   "version": 1
 }

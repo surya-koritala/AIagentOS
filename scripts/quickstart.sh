@@ -1,7 +1,7 @@
 #!/bin/sh
-# AI Agent OS — one-command bootstrap of the wire server.
+# Starlings — one-command bootstrap of the wire server.
 #
-# Builds the image, starts the `agentos-server` service (the kernel exposing the
+# Builds the image, starts the `starlings-server` service (the kernel exposing the
 # JSON syscall protocol on tcp://localhost:7777), waits for it to become healthy
 # (the healthcheck sends a real `node_info` syscall), then does its own
 # round-trip and prints the reply.
@@ -13,8 +13,8 @@
 # for the enforcement / non-LLM syscalls.
 set -eu
 
-PORT="${AGENTOS_SERVER_PORT:-7777}"
-SERVICE="agentos-server"
+PORT="${STARLINGS_SERVER_PORT:-7777}"
+SERVICE="starlings-server"
 
 # docker compose (v2) vs legacy docker-compose.
 if docker compose version >/dev/null 2>&1; then

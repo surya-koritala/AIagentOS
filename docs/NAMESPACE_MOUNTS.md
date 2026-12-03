@@ -36,17 +36,17 @@ through every supported entry point. Durable mount configuration and distributed
 mount replication are outside this delivered slice.
 
 ```bash
-agentctl vfs-namespace-mounts AGENT_ID
-agentctl vfs-mount AGENT_ID TABLE_ID TABLE_GENERATION /commands tools
-agentctl vfs-mount-entries AGENT_ID /commands
-agentctl vfs-open AGENT_ID /commands/read_file
-agentctl vfs-invoke AGENT_ID HANDLE '{"path":"README.md"}'
-agentctl vfs-namespace-mounts AGENT_ID
-agentctl vfs-unmount AGENT_ID TABLE_ID TABLE_GENERATION /commands MOUNT_ID
+starlingsctl vfs-namespace-mounts AGENT_ID
+starlingsctl vfs-mount AGENT_ID TABLE_ID TABLE_GENERATION /commands tools
+starlingsctl vfs-mount-entries AGENT_ID /commands
+starlingsctl vfs-open AGENT_ID /commands/read_file
+starlingsctl vfs-invoke AGENT_ID HANDLE '{"path":"README.md"}'
+starlingsctl vfs-namespace-mounts AGENT_ID
+starlingsctl vfs-unmount AGENT_ID TABLE_ID TABLE_GENERATION /commands MOUNT_ID
 ```
 
 The SDK exposes the same typed methods and `MountKind::{Tools, Workspace, Memory, Kv, Ipc}`.
 Read the table again after each administrative change and pass its new generation.
 Clients must explicitly reconcile an indeterminate mutation outcome.
 
-Servers advertise `namespace_mounts`. [Data mounts](DATA_VFS.md) cover memory/KV/IPC; full qualification remains in [#392](https://github.com/surya-koritala/AIagentOS/issues/392).
+Servers advertise `namespace_mounts`. [Data mounts](DATA_VFS.md) cover memory/KV/IPC; full qualification remains in [#392](https://github.com/surya-koritala/starlings/issues/392).

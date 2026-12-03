@@ -46,7 +46,7 @@ cargo run --package os-benchmark --bin capacity-qualification --locked -- \
 Run the complete deterministic baseline from a clean release commit:
 
 ```bash
-AGENTOS_QUALIFICATION_ENVIRONMENT=staging-x64-8cpu-32g \
+STARLINGS_QUALIFICATION_ENVIRONMENT=staging-x64-8cpu-32g \
   cargo run --release --package os-benchmark \
   --bin capacity-qualification --locked -- \
   --all --output target/qualification/capacity-baseline.json
@@ -129,7 +129,7 @@ candidate has the retained evidence above, the safe public capacity status is
 The binary unit tests validate the exact profile inventory, schema failure
 behavior, percentile calculation, and a smoke execution of every workload.
 The manually dispatched `Capacity qualification` workflow runs the release
-suite on a repository-owned `agentos-capacity` runner and uploads the JSON and
+suite on a repository-owned `starlings-capacity` runner and uploads the JSON and
 resource report. A missing self-hosted runner is `not_run`, never a pass.
 
 Release reviewers compare an exact-commit artifact with the previous qualified

@@ -29,7 +29,7 @@ class QualificationError(RuntimeError):
 
 
 SCHEMA_VERSION = 1
-SUITE = "agentos-v1-external-deletion-retention"
+SUITE = "starlings-v1-external-deletion-retention"
 OBSERVATION_CLASS = "external_deletion_retention_observation"
 REVIEW_CLASS = "independent_external_deletion_retention_review"
 REPORT_CLASS = "exact_release_candidate_external_deletion_retention"

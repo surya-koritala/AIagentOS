@@ -147,7 +147,7 @@
         {:else if !credentialStoreAvailable}
           The platform credential store is unavailable. Set {provider === 'azure-openai' ? 'AZURE_OPENAI_API_KEY' : provider === 'openai' ? 'OPENAI_API_KEY' : 'ANTHROPIC_API_KEY'} before starting the app.
         {:else}
-          The credential will be stored by the operating system, not in the AgentOS config file.
+          The credential will be stored by the operating system, not in the Starlings config file.
         {/if}
       </p>
       {#if configuredProviders.includes(provider) && credentialStoreAvailable}
@@ -172,8 +172,8 @@
 
   <section>
     <h3>Data</h3>
-    <p class="hint">Database: {config.data_dir || '~/.local/share/ai-agent-os'}/agent_os.db</p>
-    <p class="hint">Config: ~/.config/ai-agent-os/config.toml</p>
+    <p class="hint">Database: {config.data_dir || '~/.local/share/starlings'}/agent_os.db</p>
+    <p class="hint">Config: ~/.config/starlings/config.toml</p>
   </section>
 
   <section aria-labelledby="software-update-heading">

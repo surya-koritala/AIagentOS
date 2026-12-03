@@ -628,7 +628,7 @@ impl SyscallGate {
     ) -> Self {
         if !mac_enforcing {
             tracing::warn!(
-                target: "agentos::security",
+                target: "starlings::security",
                 "constructing a syscall gate with MAC enforcement DISABLED"
             );
         }
@@ -681,7 +681,7 @@ impl SyscallGate {
     #[cfg(any(test, doc))]
     pub fn unconfined() -> Self {
         tracing::warn!(
-            target: "agentos::security",
+            target: "starlings::security",
             "constructing an UNCONFINED syscall gate; all tool security checks are bypassed"
         );
         let mut gate = Self::new(std::sync::Arc::new(CgroupManager::new()));
@@ -743,7 +743,7 @@ impl SyscallGate {
     pub async fn set_mac_enforcing(&self, enforcing: bool) {
         if !enforcing {
             tracing::warn!(
-                target: "agentos::security",
+                target: "starlings::security",
                 "disabling MAC enforcement on a live syscall gate"
             );
         }

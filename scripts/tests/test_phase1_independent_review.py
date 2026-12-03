@@ -54,7 +54,7 @@ class Phase1IndependentReviewTests(unittest.TestCase):
     def build(self, workspace, observation_path, **overrides):
         arguments = {
             "actor": "independent-reviewer-1",
-            "repository": "surya-koritala/AIagentOS",
+            "repository": "surya-koritala/starlings",
             "run_id": 700,
             "run_attempt": 1,
             "release_candidate": RELEASE_CANDIDATE,
@@ -169,7 +169,7 @@ class Phase1IndependentReviewTests(unittest.TestCase):
                 "--actor",
                 "independent-reviewer-1",
                 "--repository",
-                "surya-koritala/AIagentOS",
+                "surya-koritala/starlings",
                 "--run-id",
                 "700",
                 "--run-attempt",
@@ -201,7 +201,7 @@ class Phase1IndependentReviewTests(unittest.TestCase):
         for contract in (
             "profile: phase1-independent-review",
             "environment: phase1-review",
-            "agentos-review",
+            "starlings-review",
             'test "$GITHUB_RUN_ATTEMPT" = "1"',
             "--actor \"$GITHUB_ACTOR\"",
             "phase1-review-observation.json",
@@ -212,9 +212,9 @@ class Phase1IndependentReviewTests(unittest.TestCase):
             self.assertIn(contract, workflow)
         for contract in (
             '"profile": "phase1-independent-review"',
-            '"enable_variable": "AGENTOS_PHASE1_REVIEW_ENABLED"',
+            '"enable_variable": "STARLINGS_PHASE1_REVIEW_ENABLED"',
             '"environment": "phase1-review"',
-            '"AGENTOS_PHASE1_REVIEW_DIR"',
+            '"STARLINGS_PHASE1_REVIEW_DIR"',
         ):
             self.assertIn(contract, protected_plan)
 

@@ -26,7 +26,7 @@ async fn main() {
         .unwrap();
 
     println!("╔═══════════════════════════════════════════╗");
-    println!("║  AI Agent OS — Real-World Benchmark Suite ║");
+    println!("║  Starlings — Real-World Benchmark Suite ║");
     println!("╚═══════════════════════════════════════════╝\n");
 
     let mut passed = 0;
@@ -57,7 +57,7 @@ async fn main() {
     // ─── USE CASE 2: Read + analyze + summarize ──────────────────────
     print!("2. Read our README and count features... ");
     let out = kernel.send_message(handle.id,
-        "Read /home/surya/AI Agent OS/README.md and tell me exactly how many bullet points are in the Features section. Just the number."
+        "Read /home/surya/Starlings/README.md and tell me exactly how many bullet points are in the Features section. Just the number."
     ).await.unwrap();
     total_tokens += out.tokens_used;
     if out.content.contains("10") || out.content.contains("11") || out.content.contains("12") {

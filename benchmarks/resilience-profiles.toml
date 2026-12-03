@@ -1,5 +1,5 @@
 schema_version = 1
-suite = "agentos-v1-resilience"
+suite = "starlings-v1-resilience"
 
 [turn_overload]
 operations = 12

@@ -25,7 +25,7 @@ fn assert_exact_version(binary: &str, path: &str) {
 
 #[test]
 fn shipped_cli_binaries_report_the_exact_build_version_without_side_effects() {
-    assert_exact_version("agent", env!("CARGO_BIN_EXE_agent"));
-    assert_exact_version("agent-server", env!("CARGO_BIN_EXE_agent-server"));
-    assert_exact_version("agentctl", env!("CARGO_BIN_EXE_agentctl"));
+    assert_exact_version("starlings", env!("CARGO_BIN_EXE_starlings"));
+    assert_exact_version("starlings-server", env!("CARGO_BIN_EXE_starlings-server"));
+    assert_exact_version("starlingsctl", env!("CARGO_BIN_EXE_starlingsctl"));
 }

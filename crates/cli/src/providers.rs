@@ -1,5 +1,5 @@
-//! LLM provider registration shared by the interactive `agent` CLI and the
-//! `agent-server` syscall daemon. Reads `config.llm_provider` (and the matching
+//! LLM provider registration shared by the interactive `starlings` CLI and the
+//! `starlings-server` syscall daemon. Reads `config.llm_provider` (and the matching
 //! API-key/env vars) and registers the corresponding `LlmProviderAdapter` with
 //! the kernel connector, so `SendMessage` syscalls reach a real backend.
 
@@ -145,7 +145,7 @@ pub fn register_providers(kernel: &AgentKernelImpl, config: &Config) {
         }
         // In-process GGUF inference — no network, no sidecar. Only compiled with
         // `--features candle`; reads the model + tokenizer paths from the env
-        // (AGENTOS_GGUF_MODEL / AGENTOS_TOKENIZER). A load failure or missing
+        // (STARLINGS_GGUF_MODEL / STARLINGS_TOKENIZER). A load failure or missing
         // model degrades to a logged warning, leaving the non-LLM syscalls live.
         #[cfg(feature = "candle")]
         "on-device" => match adapters::on_device::OnDeviceConfig::from_env() {
@@ -156,7 +156,7 @@ pub fn register_providers(kernel: &AgentKernelImpl, config: &Config) {
                 Err(e) => tracing::error!("on-device model load failed: {e}"),
             },
             None => tracing::warn!(
-                "llm_provider=on-device but AGENTOS_GGUF_MODEL/AGENTOS_TOKENIZER are unset"
+                "llm_provider=on-device but STARLINGS_GGUF_MODEL/STARLINGS_TOKENIZER are unset"
             ),
         },
         _ => {}

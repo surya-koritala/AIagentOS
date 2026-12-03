@@ -34,7 +34,7 @@ from test_phase1_promotion_qualification import (  # noqa: E402
 )
 
 
-REPOSITORY = "surya-koritala/AIagentOS"
+REPOSITORY = "surya-koritala/starlings"
 
 
 class CampaignAssemblyWorkspace:
@@ -235,7 +235,7 @@ class Phase1CampaignAssemblyTests(unittest.TestCase):
             "phase1-campaign-${{ inputs.release_candidate }}-${{ github.sha }}",
             workflow,
         )
-        self.assertNotIn("AGENTOS_PHASE1_EVIDENCE_DIR", workflow)
+        self.assertNotIn("STARLINGS_PHASE1_EVIDENCE_DIR", workflow)
 
 
 if __name__ == "__main__":

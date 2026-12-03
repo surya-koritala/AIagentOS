@@ -9,11 +9,11 @@ that policy without editing Rust.
 
 The Linux analogue is SELinux: you author a policy module, a tool validates it
 (`checkpolicy`), and another explains decisions (`sesearch` / `audit2why`). Here
-the policy is a TOML document, `agentctl policy-validate` checks it, and
-`agentctl policy-explain` answers "would this be allowed, and which rule
+the policy is a TOML document, `starlingsctl policy-validate` checks it, and
+`starlingsctl policy-explain` answers "would this be allowed, and which rule
 decides?". Both commands are bounded, offline, and emit JSON for automation.
-The embedded `agent` developer shell retains human-oriented `agent policy
-validate` / `agent policy explain` aliases, but `agentctl` is the canonical
+The embedded `starlings` developer shell retains human-oriented `starlings policy
+validate` / `starlings policy explain` aliases, but `starlingsctl` is the canonical
 operator surface.
 
 ## The document format
@@ -92,7 +92,7 @@ matches, `default` decides. Because matching is first-match-wins:
 ## Validating a policy
 
 ```bash
-agentctl policy-validate path/to/policy.toml
+starlingsctl policy-validate path/to/policy.toml
 ```
 
 Prints a machine-readable report with the document version, mode, explicit
@@ -140,7 +140,7 @@ accidentally making an unrelated tool appear covered.
 ## Explaining a decision (dry-run)
 
 ```bash
-agentctl policy-explain path/to/policy.toml \
+starlingsctl policy-explain path/to/policy.toml \
   --subject profile:read-only --action read --object /home/u/notes
 ```
 
@@ -170,7 +170,7 @@ default decided:
 Point the kernel at a policy file from its config (`config.toml`):
 
 ```toml
-policy_file = "/etc/agent-os/policy.toml"
+policy_file = "/etc/starlings/policy.toml"
 ```
 
 When `policy_file` is set it is the **source of truth** and supersedes the

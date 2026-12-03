@@ -29,7 +29,7 @@ class QualificationError(RuntimeError):
 
 
 SCHEMA_VERSION = 1
-SUITE = "agentos-v1-destructive-storage-profile"
+SUITE = "starlings-v1-destructive-storage-profile"
 OBSERVATION_CLASS = "destructive_storage_profile_observation"
 REVIEW_CLASS = "independent_destructive_storage_review"
 REPORT_CLASS = "exact_release_candidate_destructive_storage_profile"

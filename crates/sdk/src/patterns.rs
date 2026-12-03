@@ -25,9 +25,9 @@
 //! ## Example
 //!
 //! ```no_run
-//! use agent_sdk::{Agent, patterns::{ReActLoop, DirectiveReasoner}};
+//! use starlings_sdk::{Agent, patterns::{ReActLoop, DirectiveReasoner}};
 //!
-//! # async fn run() -> Result<(), agent_sdk::SdkError> {
+//! # async fn run() -> Result<(), starlings_sdk::SdkError> {
 //! let mut agent = Agent::builder()
 //!     .name("researcher")
 //!     .task("answer the question using tools")

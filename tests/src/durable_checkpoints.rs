@@ -569,7 +569,7 @@ async fn public_pause_completion_race_never_leaves_an_orphan_checkpoint() {
 
 #[test]
 fn paused_checkpoint_survives_server_restart_and_resumes() {
-    let root = std::env::temp_dir().join(format!("aiagentos-checkpoint-{}", uuid::Uuid::new_v4()));
+    let root = std::env::temp_dir().join(format!("starlings-checkpoint-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&root).unwrap();
     let db = root.join("kernel.sqlite");
     let runtime = tokio::runtime::Runtime::new().unwrap();
@@ -632,7 +632,7 @@ fn paused_checkpoint_survives_server_restart_and_resumes() {
 #[test]
 fn restart_resume_does_not_repeat_a_completed_tool_side_effect() {
     let root = std::env::temp_dir().join(format!(
-        "aiagentos-checkpoint-tool-restart-{}",
+        "starlings-checkpoint-tool-restart-{}",
         uuid::Uuid::new_v4()
     ));
     std::fs::create_dir_all(&root).unwrap();

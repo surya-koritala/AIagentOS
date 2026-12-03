@@ -5,7 +5,7 @@ exact binding. See [Namespace mounts](NAMESPACE_MOUNTS.md) for authority,
 generation, restart, and in-flight-operation semantics.
 
 The initial VFS slice exposes the live tool registry at `/tools/<name>` through
-the JSON syscall ABI, Rust SDK, and `agentctl`. It is an agent object namespace
+the JSON syscall ABI, Rust SDK, and `starlingsctl`. It is an agent object namespace
 on the host OS, with one built-in tool mount.
 
 `vfs_mounts` returns sorted, namespace-visible paths, a truncation flag, and the
@@ -41,10 +41,10 @@ in-flight calls, or external effects transfer with a handle.
 ## Use
 
 ```bash
-agentctl vfs-mounts AGENT_ID
-agentctl vfs-open AGENT_ID /tools/read_file
-agentctl vfs-invoke AGENT_ID HANDLE '{"path":"README.md"}'
-agentctl vfs-close AGENT_ID HANDLE
+starlingsctl vfs-mounts AGENT_ID
+starlingsctl vfs-open AGENT_ID /tools/read_file
+starlingsctl vfs-invoke AGENT_ID HANDLE '{"path":"README.md"}'
+starlingsctl vfs-close AGENT_ID HANDLE
 ```
 
 The path argument to `read_file` remains relative to the agent's governed
@@ -70,6 +70,6 @@ visible registration to obtain an independent descriptor. Every descriptor is
 agent-owned, ephemeral, and closed on restart or clone. There is no implicit
 inheritance of descriptors, approvals, credentials or live operations.
 
-Issue [#392](https://github.com/surya-koritala/AIagentOS/issues/392) retains its
+Issue [#392](https://github.com/surya-koritala/starlings/issues/392) retains its
 broader acceptance and qualification requirements. Durable copy-on-write
 cloning in #393 and the coding agent in #394 build on these contracts.

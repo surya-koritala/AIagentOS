@@ -474,7 +474,7 @@ mod tests {
         assert!(
             crate::metrics::MetricsSnapshot::collect(&kernel)
                 .render_prometheus()
-                .contains("agentos_background_task_panics_total 1"),
+                .contains("starlings_background_task_panics_total 1"),
             "the panic count must reach the Prometheus exposition"
         );
     }
@@ -517,7 +517,7 @@ mod tests {
     #[tokio::test]
     async fn runtime_runs_configured_startup_backup_without_blocking_workers() {
         let root =
-            std::env::temp_dir().join(format!("agentos-runtime-backup-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("starlings-runtime-backup-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         let kernel =
             Arc::new(crate::AgentKernelImpl::with_db_path(&root.join("agent_os.db")).unwrap());

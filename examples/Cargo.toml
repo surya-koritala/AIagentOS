@@ -10,8 +10,8 @@ name = "cli-test"
 path = "cli_test.rs"
 
 [dependencies]
-kernel = { path = "../crates/kernel", version = "=0.4.0-rc.1" }
-adapters = { path = "../crates/adapters", version = "=0.4.0-rc.1" }
+kernel = { package = "starlings-kernel", path = "../crates/kernel", version = "=0.4.0-rc.1" }
+adapters = { package = "starlings-adapters", path = "../crates/adapters", version = "=0.4.0-rc.1" }
 tokio = { version = "1", features = ["full"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 dirs = "6"

@@ -4,12 +4,12 @@
 
 use std::sync::Arc;
 
-use agent_sdk::KernelClient;
-use agent_tui::app::App;
 use kernel::syscall_server::{
     Syscall, SyscallClient, SyscallReply, SyscallServer, PROTOCOL_VERSION,
 };
 use kernel::AgentKernelImpl;
+use starlings_sdk::KernelClient;
+use starlings_tui::app::App;
 use tauri_app::DesktopMetricsView;
 
 #[tokio::test]

@@ -37,6 +37,9 @@ const BACKUP_AUTHENTICITY_FORMAT_VERSION: u32 = 1;
 const BACKUP_TRUST_FORMAT_VERSION: u32 = 1;
 pub const BACKUP_RECOVERY_ANCHOR_FORMAT_VERSION: u32 = 1;
 const BACKUP_SIGNATURE_ALGORITHM: &str = "ed25519";
+// Frozen on-disk format identifiers. The database filename, the backup lock
+// filename and these signing domains predate the Starlings rename and are
+// part of backup formats 1 and 2; changing them needs a new format version.
 const BACKUP_SIGNING_DOMAIN_V1: &[u8] = b"AIAGENTOS-BACKUP-MANIFEST-V1\0";
 const BACKUP_SIGNING_DOMAIN_V2: &[u8] = b"AIAGENTOS-BACKUP-MANIFEST-V2\0";
 const BACKUP_ENCRYPTION_FORMAT_VERSION: u32 = 1;
@@ -3261,7 +3264,7 @@ fn qualify_recovered_database(
 /// preserving every original SQLite file for forensic custody.
 ///
 /// This deliberately does not weaken [`restore_backup`]. The destination must
-/// exist, must fail complete AIagentOS database verification, and must be
+/// exist, must fail complete Starlings database verification, and must be
 /// offline. The caller supplies the expected installation UUID independently
 /// so a signed backup from another installation cannot be substituted merely
 /// because corruption made the local identity unreadable.
@@ -4172,7 +4175,7 @@ mod tests {
     impl TestDirectory {
         fn new(label: &str) -> Self {
             let path = std::env::temp_dir().join(format!(
-                "aiagentos-storage-{label}-{}",
+                "starlings-storage-{label}-{}",
                 uuid::Uuid::new_v4()
             ));
             create_private_directory(&path).unwrap();

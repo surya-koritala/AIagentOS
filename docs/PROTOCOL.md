@@ -12,19 +12,19 @@ The numbered in-process syscall prototype is not part of this contract.
 
 ## Canonical clients and parity
 
-There is one canonical operator client: **`agentctl`**. It is the
+There is one canonical operator client: **`starlingsctl`**. It is the
 non-interactive, scriptable reference for public administrative operations.
-There is one canonical programmatic client: **`agent_sdk::KernelClient`**. The
+There is one canonical programmatic client: **`starlings_sdk::KernelClient`**. The
 wire schema remains the ultimate compatibility authority; neither client may
 invent a privileged operation outside it.
 
 | Surface | Intended role | Feature-parity expectation |
 |---|---|---|
-| `agentctl` | Canonical headless operator client | New public administrative operations land here first or declare an explicit tracked exception. It must preserve typed errors, authorization, confirmations, and machine-readable output. |
+| `starlingsctl` | Canonical headless operator client | New public administrative operations land here first or declare an explicit tracked exception. It must preserve typed errors, authorization, confirmations, and machine-readable output. |
 | Rust SDK (`KernelClient`) | Canonical typed programmatic client | Covers the public wire contract and is the shared implementation boundary for first-party remote clients. |
-| `agent-tui` | Focused interactive operator view | May expose a deliberate subset, but shared operations must match `agentctl` authorization, target identity, state, errors, and metrics. Missing breadth is not called parity. |
+| `starlings-tui` | Focused interactive operator view | May expose a deliberate subset, but shared operations must match `starlingsctl` authorization, target identity, state, errors, and metrics. Missing breadth is not called parity. |
 | Tauri/Svelte desktop | Focused end-user/operator application | May expose a deliberate subset, but its backend must use `KernelClient`; shared operations follow the same security and state contract. |
-| `agent` | Embedded single-agent developer shell | Not an operator client and not a feature-parity target. It hosts a kernel in-process for an interactive conversation. Administrative automation belongs in `agentctl`. |
+| `starlings` | Embedded single-agent developer shell | Not an operator client and not a feature-parity target. It hosts a kernel in-process for an interactive conversation. Administrative automation belongs in `starlingsctl`. |
 | Raw JSON / MCP | Interoperability surfaces | Must match protocol authorization and typed failure semantics; they do not define first-party UX breadth. |
 
 “Parity” means behavioral parity for an operation a surface exposes, not an
@@ -36,13 +36,13 @@ projections are separately checked against the same raw snapshot. Feature
 breadth, accessibility, and signed desktop distribution remain release criteria
 rather than implied parity.
 
-`agentctl` exposes the public runtime path without bypasses: `create`, `clone`,
+`starlingsctl` exposes the public runtime path without bypasses: `create`, `clone`,
 `message`, `stream`, `cancel`, `checkpoints`, `checkpoint-resume`,
 `checkpoint-delete`, `capabilities`, `providers`, `metrics`, and `protocol`
 map directly to `KernelClient`. A tenant API key therefore scopes creation,
 listing, messages, checkpoints, and enforcement details to that tenant.
 `stream` writes newline-delimited JSON event and completion records and flushes
-each event so a second `agentctl cancel REQUEST_ID AGENT_ID` process can cancel
+each event so a second `starlingsctl cancel REQUEST_ID AGENT_ID` process can cancel
 the exact active request. Global Prometheus metrics still require a trusted
 system operator; a tenant credential cannot use the command to bypass that
 wire authorization.
@@ -240,7 +240,7 @@ explicit request-id operation described below.
 
 ### Reconnect and replay safety
 
-A `ConnectionProfile` session used by the SDK, `agentctl`, TUI, and desktop
+A `ConnectionProfile` session used by the SDK, `starlingsctl`, TUI, and desktop
 renegotiates the protocol and restores its latest successfully authenticated
 credential after a broken transport. An explicitly enumerated read-only
 operation may then be replayed once. A second transport failure is returned to
@@ -363,7 +363,7 @@ Protocol v2 errors have:
 Stable codes cover authentication, authorization, invalid requests/arguments,
 not found, permission, quota, sandbox, conflict, unavailable, timeout,
 cancelled, incompatible version, provider, lifecycle, and internal failures.
-`agent_sdk::SdkError::Wire` preserves the code and retry hint. The legacy
+`starlings_sdk::SdkError::Wire` preserves the code and retry hint. The legacy
 `SdkError::Kernel` form remains for v1 replies and local SDK validation.
 
 ## Authentication and transport variants
@@ -374,10 +374,10 @@ cancelled, incompatible version, provider, lifecycle, and internal failures.
   revalidated for every request.
 - TLS verifies the server certificate; shared/tenant authentication occurs
   inside the encrypted stream.
-- Setting `AGENT_SERVER_TLS_CLIENT_CA` makes the TLS handshake mutually
+- Setting `STARLINGS_SERVER_TLS_CLIENT_CA` makes the TLS handshake mutually
   authenticated. `ClusterClient::connect_tls` accepts a rustls client config
   carrying the client certificate and cluster trust roots.
-- `AGENT_SERVER_TLS_CLIENT_CRL` adds fail-closed individual client-certificate
+- `STARLINGS_SERVER_TLS_CLIENT_CRL` adds fail-closed individual client-certificate
   revocation. The CRL must cover the presented chain and must not be expired.
 - A TLS listener can reload its certificate, key, optional client CA, and
   optional CRL as one monotonic trust generation. New handshakes use the
@@ -448,7 +448,7 @@ Tenant credentials are denied, and deletion requires `confirm: true`;
 ```json
 {
   "op": "enforce_storage_backup_retention",
-  "backup_root": "/var/lib/agentos/backups",
+  "backup_root": "/var/lib/starlings/backups",
   "keep_latest": 7,
   "max_age_seconds": 2592000,
   "dry_run": true,
@@ -487,7 +487,7 @@ The reply is `data_erased` with a nullable `receipt`. `null` means no classified
 data existed. A receipt is durable and contains no subject identifier, tenant,
 actor, reason, prompt, path, or deleted value. The typed SDK requires the
 explicit `CONFIRM_DATA_ERASURE` proof value. For both data erasure and forced
-agent termination, `agentctl` requires `--confirm` followed by the exact target
+agent termination, `starlingsctl` requires `--confirm` followed by the exact target
 identifier. A different identifier fails before any wire request. The TUI
 binds an uppercase-`X` confirmation mode to the displayed agent name and full
 identifier, states that the action force-stops the agent, and requires a second
@@ -643,7 +643,7 @@ fences, and expose bounded health through `maintenance_status`.
 
 This is not yet a partition-tolerant production membership and mutation-fencing
 protocol. When strict `[cluster_raft]` configuration is enabled,
-`agent-server` routes public membership and ownership mutations through a
+`starlings-server` routes public membership and ownership mutations through a
 durable OpenRaft majority and serves their reads after a linearizability
 barrier. Followers forward those authority requests to the current leader over
 the exact identity-pinned mTLS peer transport. The replicated state machine
@@ -751,8 +751,8 @@ Versioned fixtures:
 Regenerate a version after an intentional schema change:
 
 ```bash
-cargo run -p kernel --example export-wire-fixtures --locked -- 1 > protocol/v1/requests.json
-cargo run -p kernel --example export-wire-fixtures --locked -- 2 > protocol/v2/requests.json
+cargo run -p starlings-kernel --example export-wire-fixtures --locked -- 1 > protocol/v1/requests.json
+cargo run -p starlings-kernel --example export-wire-fixtures --locked -- 2 > protocol/v2/requests.json
 python3 scripts/verify_wire_fixtures.py
 ```
 
@@ -763,8 +763,8 @@ third-party Python dependency:
 ```bash
 python3 scripts/verify_wire_fixtures.py --address tcp://127.0.0.1:7777
 # Authenticated server:
-AGENTOS_TOKEN=… python3 scripts/verify_wire_fixtures.py \
-  --address tcp://127.0.0.1:7777 --token-env AGENTOS_TOKEN
+STARLINGS_TOKEN=… python3 scripts/verify_wire_fixtures.py \
+  --address tcp://127.0.0.1:7777 --token-env STARLINGS_TOKEN
 ```
 
 The runner performs only `Hello`, optional `Authenticate`, and
@@ -779,7 +779,7 @@ extended-security workflow fuzzes whole envelopes and fragmented/reordered
 transport input independently. SDK tests exercise the same real server
 boundary, preserve typed errors and enforcement introspection, and prove
 second-connection request cancellation plus typed liveness and close APIs.
-One shared scenario runner also drives the SDK, `agentctl`, TUI refresh,
+One shared scenario runner also drives the SDK, `starlingsctl`, TUI refresh,
 desktop backend, raw protocol, and MCP client. Every surface must prove
 pre-auth liveness, typed missing/invalid authentication, tenant-scoped
 visibility, allowed owner behavior, identical foreign/absent denial,

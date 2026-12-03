@@ -58,8 +58,8 @@ async fn start_child(root: &Path, mode: &str) -> (Child, Ready) {
     std::fs::create_dir_all(&child_temporary).unwrap();
     let mut child = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", CHILD_TEST, "--nocapture", "--test-threads=1"])
-        .env("AGENTOS_VFS_CRASH_ROOT", root)
-        .env("AGENTOS_VFS_CRASH_MODE", mode)
+        .env("STARLINGS_VFS_CRASH_ROOT", root)
+        .env("STARLINGS_VFS_CRASH_MODE", mode)
         .env("TMPDIR", &child_temporary)
         .env("TMP", &child_temporary)
         .env("TEMP", &child_temporary)
@@ -98,11 +98,11 @@ async fn crash(mut child: Child) {
 /// discovery returns immediately; the parent test owns each process and root.
 #[tokio::test]
 async fn vfs_crash_child_process() {
-    let Some(root) = std::env::var_os("AGENTOS_VFS_CRASH_ROOT") else {
+    let Some(root) = std::env::var_os("STARLINGS_VFS_CRASH_ROOT") else {
         return;
     };
     let root = std::path::PathBuf::from(root);
-    let mode = std::env::var("AGENTOS_VFS_CRASH_MODE").unwrap();
+    let mode = std::env::var("STARLINGS_VFS_CRASH_MODE").unwrap();
     let kernel = Arc::new(AgentKernelImpl::with_db_path(&root.join("state.db")).unwrap());
     let agent = if mode == "recover" {
         let agent: crate::AgentId = std::fs::read_to_string(root.join("agent-id"))

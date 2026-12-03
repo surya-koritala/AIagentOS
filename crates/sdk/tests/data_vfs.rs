@@ -1,7 +1,7 @@
-use agent_sdk::{KernelClient, WireErrorCode, WorkspaceRight as Right};
 use kernel::permissions::PermissionSystem;
 use kernel::syscall_server::SyscallServer;
 use kernel::{AgentConfig, AgentKernelImpl, Priority};
+use starlings_sdk::{KernelClient, WireErrorCode, WorkspaceRight as Right};
 use std::sync::Arc;
 
 struct Fixture {
@@ -594,7 +594,7 @@ async fn data_mutations_keep_exact_destination_fences_and_node_drain() {
     let f = Fixture::new().await;
     let actor = f.agent("fenced", "team").await;
     let mut client = f.client().await;
-    let proof = agent_sdk::AgentMutationFenceProof {
+    let proof = starlings_sdk::AgentMutationFenceProof {
         cluster_id: uuid::Uuid::new_v4().to_string(),
         owner_node_id: f.kernel.cluster_control.status().unwrap().identity.node_id,
         authority_term: 1,
@@ -652,7 +652,7 @@ async fn data_mutations_keep_exact_destination_fences_and_node_drain() {
     let node = f.kernel.cluster_control.status().unwrap();
     client
         .set_node_availability(
-            agent_sdk::NodeAvailability::Draining,
+            starlings_sdk::NodeAvailability::Draining,
             node.generation,
             "data drain proof",
         )
@@ -684,7 +684,8 @@ async fn data_mutations_keep_exact_destination_fences_and_node_drain() {
 
 #[tokio::test]
 async fn persistent_data_survives_restart_and_old_descriptors_do_not() {
-    let root = std::env::temp_dir().join(format!("agentos-data-restart-{}", uuid::Uuid::new_v4()));
+    let root =
+        std::env::temp_dir().join(format!("starlings-data-restart-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&root).unwrap();
     let path = root.join("state.db");
     let actor;

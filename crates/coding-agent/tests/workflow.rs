@@ -1,10 +1,10 @@
-use agent_sdk::KernelClient;
 use async_trait::async_trait;
 use coding_agent::io::JobIo;
 use coding_agent::provider::ProposalProvider;
 use coding_agent::types::*;
 use coding_agent::{run_job, Error, TestRunner};
 use kernel::{AgentConfig, AgentKernelImpl, Priority};
+use starlings_sdk::KernelClient;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
@@ -447,10 +447,10 @@ async fn request_budget_exhaustion_leaves_no_live_or_durable_child() {
             .control
             .vfs_open_workspace(
                 j.parent.to_string(),
-                agent_sdk::WorkspaceOpenRequest {
+                starlings_sdk::WorkspaceOpenRequest {
                     path: format!("/workspace/{path}"),
-                    kind: agent_sdk::WorkspaceKind::File,
-                    rights: vec![agent_sdk::WorkspaceRight::Read],
+                    kind: starlings_sdk::WorkspaceKind::File,
+                    rights: vec![starlings_sdk::WorkspaceRight::Read],
                     allow_missing: false,
                 },
             )
@@ -525,16 +525,16 @@ async fn speculative_branch_cannot_gain_network_or_escape_workspace_authority() 
         .unwrap_err();
     assert_eq!(
         denied.wire_code(),
-        Some(agent_sdk::WireErrorCode::PermissionDenied)
+        Some(starlings_sdk::WireErrorCode::PermissionDenied)
     );
     assert!(io
         .client
         .vfs_open_workspace(
             child.to_string(),
-            agent_sdk::WorkspaceOpenRequest {
+            starlings_sdk::WorkspaceOpenRequest {
                 path: "/workspace/../outside".into(),
-                kind: agent_sdk::WorkspaceKind::File,
-                rights: vec![agent_sdk::WorkspaceRight::Read],
+                kind: starlings_sdk::WorkspaceKind::File,
+                rights: vec![starlings_sdk::WorkspaceRight::Read],
                 allow_missing: false,
             }
         )
@@ -546,7 +546,7 @@ async fn speculative_branch_cannot_gain_network_or_escape_workspace_authority() 
         .unwrap();
     io.control.kill_agent(child.to_string()).await.unwrap();
     io.control
-        .erase_agent_data(child, agent_sdk::CONFIRM_DATA_ERASURE)
+        .erase_agent_data(child, starlings_sdk::CONFIRM_DATA_ERASURE)
         .await
         .unwrap();
     io.client.close().await.unwrap();

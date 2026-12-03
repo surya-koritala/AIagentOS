@@ -310,7 +310,7 @@ mod tests {
     #[tokio::test]
     async fn independent_sqlite_handles_cannot_both_win_the_same_revision() {
         let db_path = std::env::temp_dir().join(format!(
-            "agentos-operator-cas-{}.sqlite",
+            "starlings-operator-cas-{}.sqlite",
             uuid::Uuid::new_v4()
         ));
         // This white-box test deliberately models two SQLite participants.

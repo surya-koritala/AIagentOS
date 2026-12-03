@@ -11,7 +11,6 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use agent_sdk::KernelClient;
 use chrono::Utc;
 use kernel::config::{BudgetConfig, Config};
 use kernel::connector::{
@@ -23,6 +22,7 @@ use kernel::metrics::MetricsSnapshot;
 use kernel::syscall_server::{SyscallServer, WireConnectionMetrics};
 use kernel::{AgentKernelImpl, ConnectorError, ProviderId};
 use serde::{Deserialize, Serialize};
+use starlings_sdk::KernelClient;
 use tokio::task::{JoinHandle, JoinSet};
 
 const DEFAULT_CONFIG: &str = include_str!("../../soak-profiles.toml");
@@ -572,7 +572,7 @@ async fn wait_for_wire_drain(metrics: &WireConnectionMetrics) -> bool {
 
 async fn run_soak(config: &SoakConfig, state_dir: &Path) -> Result<SoakResult, String> {
     prepare_state_dir(state_dir)?;
-    let database = state_dir.join("agentos-soak.sqlite3");
+    let database = state_dir.join("starlings-soak.sqlite3");
     let context =
         Arc::new(SqliteContextManager::new(&database).map_err(|error| error.to_string())?);
     let mut budgets = BudgetConfig {
@@ -786,7 +786,7 @@ fn source_metadata() -> SourceMetadata {
 
 fn environment_metadata() -> EnvironmentMetadata {
     EnvironmentMetadata {
-        environment_id: std::env::var("AGENTOS_QUALIFICATION_ENVIRONMENT")
+        environment_id: std::env::var("STARLINGS_QUALIFICATION_ENVIRONMENT")
             .ok()
             .filter(|value| !value.trim().is_empty())
             .unwrap_or_else(|| "unspecified".into()),

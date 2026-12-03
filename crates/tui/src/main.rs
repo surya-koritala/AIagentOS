@@ -1,14 +1,14 @@
-//! `agent-tui` — a Rust terminal UI for observing and driving AI Agent OS.
+//! `starlings-tui` — a Rust terminal UI for observing and driving Starlings.
 //!
 //! Connects to a running kernel syscall server (the same boundary the SDK uses)
 //! and shows live agents, gate-enforcement counters, and node load; you can
 //! create agents and send turns without leaving the terminal. Rust-native
 //! (ratatui + crossterm) — no web stack.
 //!
-//! Usage: `agent-tui [--addr ADDR] [--token TOKEN]` (default
-//! `127.0.0.1:7777`). `AGENTOS_ADDR` and `AGENT_SERVER_TOKEN` provide the same
+//! Usage: `starlings-tui [--addr ADDR] [--token TOKEN]` (default
+//! `127.0.0.1:7777`). `STARLINGS_ADDR` and `STARLINGS_SERVER_TOKEN` provide the same
 //! settings without exposing a token in shell history. Start a server first
-//! with `agent-server`. Use `agent-tui --version` to print the exact build
+//! with `starlings-server`. Use `starlings-tui --version` to print the exact build
 //! version without connecting.
 //!
 //! Keys: `j`/`k` (or arrows) move · `r` refresh · `c` create (`name|task`) ·
@@ -28,15 +28,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use agent_sdk::{ClusterCertificateRolloutPhase, ConnectionProfile};
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind};
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap};
 use ratatui::Frame;
+use starlings_sdk::{ClusterCertificateRolloutPhase, ConnectionProfile};
 
-use agent_tui::{
+use starlings_tui::{
     app::{App, Key, MessageStreamUpdate, Mode, UiAction},
     TuiClient, TuiMessageClient,
 };
@@ -48,7 +48,7 @@ const SYSTEM_AUDIT_LIMIT: usize = 50;
 fn main() -> io::Result<()> {
     let argv: Vec<String> = std::env::args().collect();
     if argv.len() == 2 && matches!(argv[1].as_str(), "--version" | "-V") {
-        println!("agent-tui {}", env!("CARGO_PKG_VERSION"));
+        println!("starlings-tui {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
 
@@ -59,8 +59,8 @@ fn main() -> io::Result<()> {
     let mut client = match rt.block_on(TuiClient::connect_profile(&profile, token.as_deref())) {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("agent-tui: could not connect to {addr}: {e}");
-            eprintln!("hint: start a kernel first with `agent-server [ADDR]`.");
+            eprintln!("starlings-tui: could not connect to {addr}: {e}");
+            eprintln!("hint: start a kernel first with `starlings-server [ADDR]`.");
             std::process::exit(1);
         }
     };
@@ -79,10 +79,10 @@ fn main() -> io::Result<()> {
 
 fn connection_options() -> (ConnectionProfile, Option<String>) {
     let mut profile = ConnectionProfile::from_env().unwrap_or_else(|error| {
-        eprintln!("agent-tui: {error}");
+        eprintln!("starlings-tui: {error}");
         std::process::exit(2);
     });
-    let mut token = std::env::var("AGENT_SERVER_TOKEN").ok();
+    let mut token = std::env::var("STARLINGS_SERVER_TOKEN").ok();
     let mut positional_addr = false;
     let mut args = std::env::args().skip(1);
     while let Some(argument) = args.next() {
@@ -100,7 +100,7 @@ fn connection_options() -> (ConnectionProfile, Option<String>) {
 }
 
 fn usage() -> ! {
-    eprintln!("usage: agent-tui [--addr HOST:PORT] [--token TOKEN] [HOST:PORT]");
+    eprintln!("usage: starlings-tui [--addr HOST:PORT] [--token TOKEN] [HOST:PORT]");
     std::process::exit(2);
 }
 
@@ -575,15 +575,15 @@ fn render_header(f: &mut Frame, area: Rect, app: &App) {
         Style::default().fg(Color::Cyan)
     } else {
         match app.operator_state.freshness {
-            agent_tui::app::DataFreshness::Loading => Style::default().fg(Color::Yellow),
-            agent_tui::app::DataFreshness::Fresh => Style::default().fg(Color::Green),
-            agent_tui::app::DataFreshness::Partial => Style::default().fg(Color::Yellow),
-            agent_tui::app::DataFreshness::Stale => Style::default().fg(Color::Red),
+            starlings_tui::app::DataFreshness::Loading => Style::default().fg(Color::Yellow),
+            starlings_tui::app::DataFreshness::Fresh => Style::default().fg(Color::Green),
+            starlings_tui::app::DataFreshness::Partial => Style::default().fg(Color::Yellow),
+            starlings_tui::app::DataFreshness::Stale => Style::default().fg(Color::Red),
         }
     }
     .add_modifier(Modifier::BOLD);
     let line = Line::from(vec![
-        Span::styled("AI Agent OS", Style::default().add_modifier(Modifier::BOLD)),
+        Span::styled("Starlings", Style::default().add_modifier(Modifier::BOLD)),
         Span::raw(format!("  @ {}   ", app.addr)),
         Span::styled(format!("{}   ", app.operator_state.label()), operator_style),
         Span::styled(

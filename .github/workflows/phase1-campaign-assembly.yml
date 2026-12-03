@@ -35,11 +35,11 @@ permissions:
   id-token: write
 
 env:
-  AGENTOS_RELEASE_CANDIDATE: ${{ inputs.release_candidate }}
-  AGENTOS_TARGET_ENVIRONMENT: ${{ inputs.target_environment_id }}
-  AGENTOS_ON_DEVICE_ENVIRONMENT: ${{ inputs.on_device_environment_id }}
-  AGENTOS_PROMOTED_PROVIDERS_JSON: ${{ inputs.promoted_providers_json }}
-  AGENTOS_PHASE1_RUN_IDS_JSON: ${{ inputs.run_ids_json }}
+  STARLINGS_RELEASE_CANDIDATE: ${{ inputs.release_candidate }}
+  STARLINGS_TARGET_ENVIRONMENT: ${{ inputs.target_environment_id }}
+  STARLINGS_ON_DEVICE_ENVIRONMENT: ${{ inputs.on_device_environment_id }}
+  STARLINGS_PROMOTED_PROVIDERS_JSON: ${{ inputs.promoted_providers_json }}
+  STARLINGS_PHASE1_RUN_IDS_JSON: ${{ inputs.run_ids_json }}
 
 jobs:
   authenticated-campaign:
@@ -55,13 +55,13 @@ jobs:
         run: |
           python3 scripts/phase1_campaign_assembly.py --validate
           python3 scripts/phase1_campaign_provenance.py --validate
-          [[ "$AGENTOS_RELEASE_CANDIDATE" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-rc\.[1-9][0-9]*$ ]]
+          [[ "$STARLINGS_RELEASE_CANDIDATE" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-rc\.[1-9][0-9]*$ ]]
           [[ "$GITHUB_ACTOR" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,38}$ ]]
           [[ "$GITHUB_TRIGGERING_ACTOR" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,38}$ ]]
           test "$GITHUB_RUN_ATTEMPT" = "1"
-          test "$GITHUB_REF" = "refs/tags/${AGENTOS_RELEASE_CANDIDATE}"
-          test "$(git cat-file -t "$AGENTOS_RELEASE_CANDIDATE")" = "tag"
-          test "$(git rev-list -n 1 "$AGENTOS_RELEASE_CANDIDATE")" = "$GITHUB_SHA"
+          test "$GITHUB_REF" = "refs/tags/${STARLINGS_RELEASE_CANDIDATE}"
+          test "$(git cat-file -t "$STARLINGS_RELEASE_CANDIDATE")" = "tag"
+          test "$(git rev-list -n 1 "$STARLINGS_RELEASE_CANDIDATE")" = "$GITHUB_SHA"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git diff --quiet
           git diff --cached --quiet
@@ -69,12 +69,12 @@ jobs:
         run: |
           mkdir -p target/phase1/campaign
           jq -n \
-            --arg release_candidate "$AGENTOS_RELEASE_CANDIDATE" \
+            --arg release_candidate "$STARLINGS_RELEASE_CANDIDATE" \
             --arg commit "$GITHUB_SHA" \
-            --arg target_environment "$AGENTOS_TARGET_ENVIRONMENT" \
-            --arg on_device_environment "$AGENTOS_ON_DEVICE_ENVIRONMENT" \
-            --argjson providers "$AGENTOS_PROMOTED_PROVIDERS_JSON" \
-            --argjson run_ids "$AGENTOS_PHASE1_RUN_IDS_JSON" \
+            --arg target_environment "$STARLINGS_TARGET_ENVIRONMENT" \
+            --arg on_device_environment "$STARLINGS_ON_DEVICE_ENVIRONMENT" \
+            --argjson providers "$STARLINGS_PROMOTED_PROVIDERS_JSON" \
+            --argjson run_ids "$STARLINGS_PHASE1_RUN_IDS_JSON" \
             '{
               schema_version: 1,
               qualification_class: "restricted_phase1_campaign_assembly_request",
@@ -166,7 +166,7 @@ jobs:
             printf '### Restricted Phase 1 evidence campaign\n\n'
             printf -- '- Commit: `%s`\n' "$GITHUB_SHA"
             printf -- '- Release candidate: `%s`\n' \
-              "$AGENTOS_RELEASE_CANDIDATE"
+              "$STARLINGS_RELEASE_CANDIDATE"
             printf -- '- Evidence reports: `%s`\n' \
               "$(jq '.artifacts | length' "$campaign")"
             printf -- '- Promoted providers: `%s`\n' \

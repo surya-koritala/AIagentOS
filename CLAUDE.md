@@ -13,20 +13,20 @@ Starlings is a Rust workspace that implements a Linux-kernel-inspired runtime fo
 cargo test --workspace --exclude tauri-app
 
 # Test a single crate / module / test name
-cargo test --package kernel
-cargo test --package kernel execution            # filter by name substring
-cargo test --package adapters
+cargo test --package starlings-kernel
+cargo test --package starlings-kernel execution            # filter by name substring
+cargo test --package starlings-adapters
 cargo test --package integration-tests           # property + e2e tests in tests/src/
 
 # Lint / format (CI gates on fmt; clippy is continue-on-error but treats warnings as errors locally)
 cargo fmt --all -- --check
 cargo clippy --workspace --exclude tauri-app -- -D warnings
 
-# Run the headless agent CLI (binary is `agent`, not `agent-cli`)
-cargo run --package agent-cli                          # interactive REPL
-cargo run --package agent-cli -- -c "do something"     # one-shot
-cargo run --package agent-cli -- --conversation <ID>   # resume
-echo "input" | cargo run --package agent-cli -- "prompt"  # pipe mode
+# Run the headless agent CLI (binary is `starlings`, not `starlings-cli`)
+cargo run --package starlings-cli                          # interactive REPL
+cargo run --package starlings-cli -- -c "do something"     # one-shot
+cargo run --package starlings-cli -- --conversation <ID>   # resume
+echo "input" | cargo run --package starlings-cli -- "prompt"  # pipe mode
 
 # Tauri desktop app (requires libgtk-3-dev, libwebkit2gtk-4.1-dev, libayatana-appindicator3-dev, librsvg2-dev on Linux)
 cd crates/tauri-app/ui && npm install && npx vite build
@@ -48,7 +48,7 @@ crates/
   kernel/      # The OS kernel — 50+ modules, each maps to a Linux subsystem
   adapters/    # LLM provider adapters (Azure OpenAI, OpenAI, Anthropic, local Ollama)
   resources/   # Resource providers (filesystem, network, application)
-  cli/         # `agent` binary — headless terminal client
+  cli/         # `starlings` binary — headless terminal client
   tauri-app/   # Desktop app (Rust backend + Svelte/Vite frontend)
 tests/         # Property-based + e2e tests (proptest, wiremock); package name `integration-tests`
 benchmarks/    # OS-level benchmarks + SWE-bench harness
@@ -63,7 +63,7 @@ examples/      # CLI usage examples
 - `AgentKernelImpl::with_db_path(path)` — persistent SQLite at a chosen path
 - `AgentKernelImpl::from_config(&config)` — reads `config.data_dir` and persists to `agent_os.db`
 
-The documented top-level entry points are the free functions `kernel::boot(&config)` and `kernel::boot_in_memory()` (lib.rs): they build the kernel **and** call `AgentKernelImpl::start_runtime()`, which spawns the scheduler observer that publishes the CFS pick into procfs as `current_agent`. Token-rate windows use durable fixed epochs and therefore do not need an in-process reset timer. `from_config`/`new` do *not* start the runtime themselves. The CLI, Tauri app, and `agent-server` intentionally construct from config and then call `start_runtime`; new entry points must use `boot()` or perform that same explicit startup.
+The documented top-level entry points are the free functions `kernel::boot(&config)` and `kernel::boot_in_memory()` (lib.rs): they build the kernel **and** call `AgentKernelImpl::start_runtime()`, which spawns the scheduler observer that publishes the CFS pick into procfs as `current_agent`. Token-rate windows use durable fixed epochs and therefore do not need an in-process reset timer. `from_config`/`new` do *not* start the runtime themselves. The CLI, Tauri app, and `starlings-server` intentionally construct from config and then call `start_runtime`; new entry points must use `boot()` or perform that same explicit startup.
 
 Agent creation flows through `create_agent_full`, which *admits* the agent to the priority `scheduler` (non-blocking — `scheduler.admit`) and enqueues it into the CFS run queue. Admission is to the *system*, not the CPU: a freshly-created agent isn't executing, so creation never blocks on the concurrency gate (this is the #38 fix — previously creation called the blocking `schedule()`, so the 11th live agent stalled ~10s then failed with `QueueFull`). The agent is marked `Running` only for the duration of each turn in `send_message` (`set_running`/`set_queued`), so `running_agents` reflects real concurrency; concurrent *execution* is bounded by the `rate_limiter` (`budgets.max_concurrent`, default 3). The blocking `AgentScheduler::schedule` / `MAX_CONCURRENT_AGENTS = 10` machinery remains as a standalone primitive but is no longer on the creation path.
 
@@ -98,7 +98,7 @@ When adding a new tool, **classify it in `syscall_gate::classify_tool`** so it i
 | `tools`, `tool_descriptors`, `mount_table`, `custom_tools` | VFS: tools are files, descriptors mount at paths |
 | `ipc` | Inter-agent messaging + delegation, broker-routed; agent discovery is via the agent directory (`discover_agents`). (Raw socket/pipe primitives were unwired scaffold and removed — `IpcManager` is the live path.) |
 | `mac`, `permissions`, `namespaces`, `sandbox`, `cgroups` | Security: SELinux-style MAC, capabilities, isolation |
-| `init_system`, `agentctl`, `agentps` | systemd-style service files + dependency ordering |
+| `init_system`, `starlingsctl`, `agentps` | systemd-style service files + dependency ordering |
 | `syscall_interface` | Numbered syscalls with errno + capability checks |
 | `procfs`, `observability`, `event_loop` | /proc filesystem + audit logging |
 | `agentpkg`, `package`, `marketplace` | apt-like package manager |

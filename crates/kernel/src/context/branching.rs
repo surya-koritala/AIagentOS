@@ -329,7 +329,7 @@ fn seal_tail(
     let inserted = conn.execute(
         "INSERT INTO execution_context_snapshots(id,tenant_id,parent_id,version,payload_json,payload_hash,node_hash,message_count,logical_bytes,depth,spill_manifest_hash)
          SELECT ?1,?2,?3,?4,messages_json,?5,?6,?7,?8,?9,?10 FROM conversations WHERE id = ?11
-           AND messages_hash = agentos_digest(messages_json)",
+           AND messages_hash = starlings_digest(messages_json)",
         params![metadata.id.to_string(),tenant,&parent,metadata.version,&digest,node_hash(&metadata,tenant,&parent,&digest,&empty_manifest)?,metadata.message_count,metadata.logical_bytes,metadata.depth,&empty_manifest,conversation]
     ).map_err(sql_error)?;
     if inserted != 1 {
@@ -796,7 +796,7 @@ mod tests {
 
     #[test]
     fn signed_native_history_survives_shared_fork_restart_and_parent_erasure() {
-        let dir = std::env::temp_dir().join(format!("agentos-native-history-{}", Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("starlings-native-history-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("store.db");
         let (parent, child, expected) = {
@@ -978,7 +978,7 @@ mod tests {
 
     #[test]
     fn restart_and_tenant_erasure_preserve_then_collect_shared_history() {
-        let dir = std::env::temp_dir().join(format!("agentos-branch-storage-{}", Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("starlings-branch-storage-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("store.db");
         {
@@ -1009,7 +1009,8 @@ mod tests {
     #[test]
     fn encrypted_restart_keeps_shared_history_inside_the_protected_database() {
         use crate::storage_encryption::StorageEncryptionKey;
-        let dir = std::env::temp_dir().join(format!("agentos-encrypted-branch-{}", Uuid::new_v4()));
+        let dir =
+            std::env::temp_dir().join(format!("starlings-encrypted-branch-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("store.db");
         {
@@ -1046,7 +1047,7 @@ mod tests {
             "fork.child_conversation",
             "fork.child_reference",
         ] {
-            let dir = std::env::temp_dir().join(format!("agentos-fork-crash-{}", Uuid::new_v4()));
+            let dir = std::env::temp_dir().join(format!("starlings-fork-crash-{}", Uuid::new_v4()));
             std::fs::create_dir_all(&dir).unwrap();
             let path = dir.join("store.db");
             let (parent, child);
@@ -1065,10 +1066,10 @@ mod tests {
                     "--ignored",
                     "--nocapture",
                 ])
-                .env("AIAGENTOS_FORK_CRASH_DB", &path)
-                .env("AIAGENTOS_FORK_PARENT", parent.to_string())
-                .env("AIAGENTOS_FORK_CHILD", child.to_string())
-                .env("AIAGENTOS_TEST_EXIT_MULTI_TABLE_AFTER_STEP", step)
+                .env("STARLINGS_FORK_CRASH_DB", &path)
+                .env("STARLINGS_FORK_PARENT", parent.to_string())
+                .env("STARLINGS_FORK_CHILD", child.to_string())
+                .env("STARLINGS_TEST_EXIT_MULTI_TABLE_AFTER_STEP", step)
                 .status()
                 .unwrap();
             assert_eq!(
@@ -1091,12 +1092,12 @@ mod tests {
     #[test]
     #[ignore = "subprocess crash fixture"]
     fn fork_crash_child() {
-        let path = std::env::var_os("AIAGENTOS_FORK_CRASH_DB").expect("fixture path");
-        let parent = std::env::var("AIAGENTOS_FORK_PARENT")
+        let path = std::env::var_os("STARLINGS_FORK_CRASH_DB").expect("fixture path");
+        let parent = std::env::var("STARLINGS_FORK_PARENT")
             .unwrap()
             .parse()
             .unwrap();
-        let child = std::env::var("AIAGENTOS_FORK_CHILD")
+        let child = std::env::var("STARLINGS_FORK_CHILD")
             .unwrap()
             .parse()
             .unwrap();

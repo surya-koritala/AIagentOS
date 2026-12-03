@@ -1947,7 +1947,7 @@ mod tests {
     }
 
     // Regression guard for the CLI wiring fix: once a syscall gate is installed
-    // on the executor (as the `agent` CLI now does via `set_syscall_gate`), tool
+    // on the executor (as the `starlings` CLI now does via `set_syscall_gate`), tool
     // calls must be enforced against the agent's capabilities. A tool requiring a
     // missing capability is denied by the kernel; a tool requiring none passes.
     #[tokio::test]

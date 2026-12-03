@@ -5,7 +5,7 @@ Thank you for your interest in contributing! This project is open source and we 
 ## Getting Started
 
 1. Fork the repository
-2. Clone your fork: `git clone https://github.com/YOUR_USERNAME/AIagentOS.git`
+2. Clone your fork: `git clone https://github.com/YOUR_USERNAME/Starlings.git`
 3. Create a branch: `git checkout -b feature/your-feature`
 4. Make your changes
 5. Run the relevant tests, then `./scripts/ci-local.sh` before requesting review
@@ -27,7 +27,7 @@ Thank you for your interest in contributing! This project is open source and we 
 ```bash
 cargo build                    # Build all crates
 cargo test                     # Run all tests
-cargo test --package kernel    # Test specific crate
+cargo test --package starlings-kernel    # Test specific crate
 ./scripts/ci-local.sh          # Reproduce host-compatible release gates
 ```
 
@@ -143,8 +143,8 @@ We use [Conventional Commits](https://www.conventionalcommits.org/):
 Run specific test suites:
 
 ```bash
-cargo test --package kernel execution    # Execution loop tests
-cargo test --package adapters            # Adapter tests
+cargo test --package starlings-kernel execution    # Execution loop tests
+cargo test --package starlings-adapters            # Adapter tests
 cargo test --package integration-tests   # Property + E2E tests
 ```
 

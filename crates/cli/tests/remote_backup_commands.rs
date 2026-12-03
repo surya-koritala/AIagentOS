@@ -15,8 +15,10 @@ struct TempDirectory(PathBuf);
 
 impl TempDirectory {
     fn new() -> Self {
-        let path =
-            std::env::temp_dir().join(format!("agentctl-remote-backup-{}", uuid::Uuid::new_v4()));
+        let path = std::env::temp_dir().join(format!(
+            "starlingsctl-remote-backup-{}",
+            uuid::Uuid::new_v4()
+        ));
         fs::create_dir(&path).unwrap();
         Self(path)
     }
@@ -68,8 +70,8 @@ async fn mount_upload(
         .await;
 }
 
-fn agentctl() -> &'static Path {
-    Path::new(env!("CARGO_BIN_EXE_agentctl"))
+fn starlingsctl() -> &'static Path {
+    Path::new(env!("CARGO_BIN_EXE_starlingsctl"))
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -118,7 +120,7 @@ async fn cli_publishes_only_a_verified_compliance_locked_backup() {
     )
     .await;
 
-    let output = Command::new(agentctl())
+    let output = Command::new(starlingsctl())
         .args([
             "backup-remote-publish",
             backup_dir.to_str().unwrap(),
@@ -139,7 +141,7 @@ async fn cli_publishes_only_a_verified_compliance_locked_backup() {
         .unwrap();
     assert!(
         output.status.success(),
-        "agentctl failed:\nstdout={}\nstderr={}",
+        "starlingsctl failed:\nstdout={}\nstderr={}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
@@ -157,7 +159,7 @@ async fn cli_publishes_only_a_verified_compliance_locked_backup() {
     let publication_path = root.0.join("remote-publication.json");
     fs::write(&publication_path, &output.stdout).unwrap();
     let fetched = root.0.join("fresh-host-backup");
-    let fetch_output = Command::new(agentctl())
+    let fetch_output = Command::new(starlingsctl())
         .args([
             "backup-remote-fetch",
             &server.uri(),
@@ -177,7 +179,7 @@ async fn cli_publishes_only_a_verified_compliance_locked_backup() {
         .unwrap();
     assert!(
         fetch_output.status.success(),
-        "agentctl fetch failed:\nstdout={}\nstderr={}",
+        "starlingsctl fetch failed:\nstdout={}\nstderr={}",
         String::from_utf8_lossy(&fetch_output.stdout),
         String::from_utf8_lossy(&fetch_output.stderr)
     );
@@ -197,7 +199,7 @@ async fn cli_publishes_only_a_verified_compliance_locked_backup() {
 
 #[test]
 fn cli_requires_explicit_compliance_lock_confirmation() {
-    let output = Command::new(agentctl())
+    let output = Command::new(starlingsctl())
         .args([
             "backup-remote-publish",
             "/backup",
@@ -214,5 +216,5 @@ fn cli_requires_explicit_compliance_lock_confirmation() {
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("usage: agentctl"));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("usage: starlingsctl"));
 }

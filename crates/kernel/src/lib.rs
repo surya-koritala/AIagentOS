@@ -1,4 +1,4 @@
-//! AI Agent OS Kernel
+//! Starlings Kernel
 //!
 //! Core types, error hierarchy, and module declarations for the Agent Kernel.
 
@@ -972,7 +972,7 @@ impl ResourceProvider for BuiltinNetworkProvider {
             }
             "browse" => client
                 .get(url)
-                .header("User-Agent", "Mozilla/5.0 AIAgentOS/1.0")
+                .header("User-Agent", "Mozilla/5.0 Starlings/1.0")
                 .send()
                 .await
                 .map_err(|e| ResourceError::OperationFailed(e.to_string()))?,
@@ -1249,7 +1249,7 @@ impl Drop for ActiveTurnRegistration<'_> {
 
 #[cfg(test)]
 fn crash_live_erasure_after_step_for_test(step: &str) {
-    if std::env::var("AIAGENTOS_TEST_EXIT_LIVE_ERASURE_AFTER_STEP").as_deref() == Ok(step) {
+    if std::env::var("STARLINGS_TEST_EXIT_LIVE_ERASURE_AFTER_STEP").as_deref() == Ok(step) {
         std::process::exit(88);
     }
 }
@@ -1433,7 +1433,7 @@ impl AgentKernelImpl {
         }
         let context_manager = Arc::new(context_store);
         tracing::info!(
-            target: "agentos::storage",
+            target: "starlings::storage",
             storage_encryption_enabled = context_manager.storage_encryption_key_id().is_some(),
             storage_encryption_key_id = context_manager
                 .storage_encryption_key_id()
@@ -1448,7 +1448,7 @@ impl AgentKernelImpl {
         let (mac_enforcing, mac_rules) = config.resolve_mac().map_err(KernelError::Policy)?;
         if !mac_enforcing {
             tracing::warn!(
-                target: "agentos::security",
+                target: "starlings::security",
                 "MAC enforcement is DISABLED by local configuration; tool policy is permissive"
             );
         }
@@ -5840,7 +5840,7 @@ mod tests {
     #[test]
     fn invalid_budget_config_is_rejected_before_creating_the_data_directory() {
         let root =
-            std::env::temp_dir().join(format!("agentos-invalid-budget-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("starlings-invalid-budget-{}", uuid::Uuid::new_v4()));
         let config = crate::config::Config {
             data_dir: root.join("nested"),
             budgets: crate::config::BudgetConfig {
@@ -5867,7 +5867,7 @@ mod tests {
     #[test]
     fn scheduled_backup_config_is_applied_and_invalid_policy_has_no_storage_side_effect() {
         let root =
-            std::env::temp_dir().join(format!("agentos-backup-config-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("starlings-backup-config-{}", uuid::Uuid::new_v4()));
         let invalid = crate::config::Config {
             data_dir: root.join("invalid-data"),
             backup: crate::config::BackupScheduleConfig {
@@ -5913,7 +5913,7 @@ mod tests {
     #[tokio::test]
     async fn hot_erasure_purges_managed_backups_before_agent_user_and_tenant_commits() {
         let root = std::env::temp_dir().join(format!(
-            "agentos-managed-backup-erasure-{}",
+            "starlings-managed-backup-erasure-{}",
             uuid::Uuid::new_v4()
         ));
         let backup_root = root.join("backups");
@@ -6017,7 +6017,7 @@ mod tests {
     #[tokio::test]
     async fn unsafe_managed_backup_root_aborts_before_live_or_durable_erasure() {
         let root = std::env::temp_dir().join(format!(
-            "agentos-managed-backup-refusal-{}",
+            "starlings-managed-backup-refusal-{}",
             uuid::Uuid::new_v4()
         ));
         let backup_root = root.join("backups");
@@ -6070,8 +6070,10 @@ mod tests {
 
     #[test]
     fn encrypted_config_persists_restarts_and_rejects_wrong_or_missing_keys() {
-        let root =
-            std::env::temp_dir().join(format!("agentos-encrypted-config-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!(
+            "starlings-encrypted-config-{}",
+            uuid::Uuid::new_v4()
+        ));
         let key_dir = root.join("operator-keys");
         std::fs::create_dir_all(&key_dir).unwrap();
         let key_path = key_dir.join("storage.json");
@@ -6180,7 +6182,7 @@ mod tests {
         fn new(scope: &str, step: &str) -> Self {
             let safe_step = step.replace('.', "-");
             let root = std::env::temp_dir().join(format!(
-                "agentos-live-erasure-{scope}-{safe_step}-{}",
+                "starlings-live-erasure-{scope}-{safe_step}-{}",
                 uuid::Uuid::new_v4()
             ));
             std::fs::create_dir_all(&root).unwrap();
@@ -6313,10 +6315,10 @@ mod tests {
         let child = std::process::Command::new(std::env::current_exe().unwrap())
             .arg("--ignored")
             .arg("live_erasure_crash_child_only")
-            .env("AIAGENTOS_TEST_EXIT_LIVE_ERASURE_AFTER_STEP", step)
-            .env("AIAGENTOS_TEST_LIVE_ERASURE_DATABASE", &database.path)
-            .env("AIAGENTOS_TEST_LIVE_ERASURE_SCOPE", scope)
-            .env("AIAGENTOS_TEST_LIVE_ERASURE_SUBJECT", subject)
+            .env("STARLINGS_TEST_EXIT_LIVE_ERASURE_AFTER_STEP", step)
+            .env("STARLINGS_TEST_LIVE_ERASURE_DATABASE", &database.path)
+            .env("STARLINGS_TEST_LIVE_ERASURE_SCOPE", scope)
+            .env("STARLINGS_TEST_LIVE_ERASURE_SUBJECT", subject)
             // Rehydration reconciles the process-local managed workspace root.
             // Give every crash child its own root so it cannot classify a
             // concurrently running test process's workspaces as orphaned.
@@ -6426,12 +6428,12 @@ mod tests {
     #[tokio::test]
     #[ignore = "child-process helper for live-erasure coordinator crash regression"]
     async fn live_erasure_crash_child_only() {
-        let Some(database) = std::env::var_os("AIAGENTOS_TEST_LIVE_ERASURE_DATABASE") else {
+        let Some(database) = std::env::var_os("STARLINGS_TEST_LIVE_ERASURE_DATABASE") else {
             return;
         };
-        let scope = std::env::var("AIAGENTOS_TEST_LIVE_ERASURE_SCOPE")
+        let scope = std::env::var("STARLINGS_TEST_LIVE_ERASURE_SCOPE")
             .expect("live erasure crash helper requires a scope");
-        let subject = std::env::var("AIAGENTOS_TEST_LIVE_ERASURE_SUBJECT")
+        let subject = std::env::var("STARLINGS_TEST_LIVE_ERASURE_SUBJECT")
             .expect("live erasure crash helper requires a subject");
         let database_path = std::path::Path::new(&database);
         let config = crate::config::Config {
@@ -8569,7 +8571,7 @@ mod tests {
     #[tokio::test]
     async fn direct_application_provider_never_runs_an_ambient_host_command() {
         let marker = std::env::temp_dir().join(format!(
-            "agentos-ambient-process-denied-{}",
+            "starlings-ambient-process-denied-{}",
             uuid::Uuid::new_v4()
         ));
         let result = BuiltinAppProvider
@@ -8577,7 +8579,7 @@ mod tests {
                 "launch",
                 &serde_json::json!({
                     "command": "/bin/sh",
-                    "args": ["-c", "touch \"$1\"", "agentos-child", marker.to_string_lossy()]
+                    "args": ["-c", "touch \"$1\"", "starlings-child", marker.to_string_lossy()]
                 }),
             )
             .await;

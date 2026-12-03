@@ -21,7 +21,7 @@ the resource broker, and (where declared) a sandbox.
 - A loopback-only open TCP listener or a Unix-domain socket is a trusted local
   system/operator boundary. Calls have system authority; socket access and any
   local proxy therefore become part of the trusted computing base.
-- `AGENT_SERVER_TOKEN` authenticates a trusted system/operator caller. It is not
+- `STARLINGS_SERVER_TOKEN` authenticates a trusted system/operator caller. It is not
   a tenant credential and intentionally retains system authority.
 - Tenant API keys and sessions resolve to a user, tenant, role, and hashed
   credential identity. The server re-resolves them for every call, holds the
@@ -29,7 +29,7 @@ the resource broker, and (where declared) a sandbox.
 
 Non-loopback TCP startup fails closed unless both the system shared secret and
 TLS certificate/key are configured. The development-only
-`AGENT_SERVER_ALLOW_INSECURE_REMOTE=1` override must be protected by an external
+`STARLINGS_SERVER_ALLOW_INSECURE_REMOTE=1` override must be protected by an external
 trusted network boundary. Tenant credentials do not turn an open server into an
 unscoped caller: once presented, that connection remains tenant-scoped and a
 revoked credential cannot fall back to system authority.

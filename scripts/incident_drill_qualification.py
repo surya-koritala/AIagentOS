@@ -75,7 +75,7 @@ SCENARIOS = (
         runbook_anchor="docs/INCIDENT_RESPONSE.md#credential-compromise",
         commands=(
             cargo_test(
-                "kernel",
+                "starlings-kernel",
                 "syscall_server::tests::revoked_tenant_session_loses_authority_without_reconnect",
                 "credential.live-session-revocation",
             ),
@@ -97,7 +97,7 @@ SCENARIOS = (
                 "tenant-leak.cross-tenant-state-denial",
             ),
             cargo_test(
-                "kernel",
+                "starlings-kernel",
                 "syscall_server::tests::tenant_authorizer_denies_every_foreign_agent_operation",
                 "tenant-leak.foreign-operation-denial",
             ),
@@ -109,12 +109,12 @@ SCENARIOS = (
         runbook_anchor="docs/INCIDENT_RESPONSE.md#malicious-package",
         commands=(
             cargo_test(
-                "kernel",
+                "starlings-kernel",
                 "package::tests::recomputed_checksum_cannot_bypass_signature_verification",
                 "package.signature-bypass-denial",
             ),
             cargo_test(
-                "kernel",
+                "starlings-kernel",
                 "package::tests::dependency_confusion_and_privilege_escalation_fail_closed",
                 "package.dependency-confusion-denial",
             ),
@@ -131,7 +131,7 @@ SCENARIOS = (
                 "node-loss.committed-state-recovery",
             ),
             cargo_test(
-                "kernel",
+                "starlings-kernel",
                 "cluster_control::tests::identity_is_stable_and_proves_private_key_possession",
                 "node-loss.durable-node-identity",
             ),
@@ -143,12 +143,12 @@ SCENARIOS = (
         runbook_anchor="docs/INCIDENT_RESPONSE.md#corrupt-database",
         commands=(
             cargo_test(
-                "kernel",
+                "starlings-kernel",
                 "storage::tests::corrupt_recovery_preserves_original_files_and_qualifies_backup",
                 "database.corrupt-recovery-qualification",
             ),
             cargo_test(
-                "kernel",
+                "starlings-kernel",
                 "storage::tests::corrupt_recovery_qualification_failure_restores_original_and_keeps_candidate",
                 "database.failed-recovery-rollback",
             ),
@@ -421,7 +421,7 @@ def run_qualification(
     passed = all(item["passed"] is True for item in scenario_results)
     return {
         "schema_version": 1,
-        "suite": "agentos-v1-incident-response",
+        "suite": "starlings-v1-incident-response",
         "generated_at": dt.datetime.now(dt.timezone.utc)
         .replace(microsecond=0)
         .isoformat()

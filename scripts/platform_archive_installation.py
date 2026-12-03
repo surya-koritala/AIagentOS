@@ -131,12 +131,12 @@ def qualify(dist: Path, archive: Path, target: str, commit: str, output: Path) -
     }
     process = None
     output.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="agentos-installed-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="starlings-installed-") as temporary:
         root = Path(temporary)
         binaries = extract_archive(archive, root)
         environment = {key: value for key, value in os.environ.items()
                        if not key.startswith(("AGENT", "AZURE", "OPENAI", "ANTHROPIC", "GEMINI"))}
-        environment.update({"HOME": str(root), "AGENT_SERVER_TOKEN": secrets.token_hex(32)})
+        environment.update({"HOME": str(root), "STARLINGS_SERVER_TOKEN": secrets.token_hex(32)})
         version_replies = {}
         for name in EXPECTED_BINARIES:
             reply = subprocess.run([str(binaries[name]), "--version"], env=environment,
@@ -160,14 +160,14 @@ def qualify(dist: Path, archive: Path, target: str, commit: str, output: Path) -
             "setup_complete = true\n",
             encoding="utf-8",
         )
-        environment["AGENT_SERVER_CONFIG"] = str(config)
+        environment["STARLINGS_SERVER_CONFIG"] = str(config)
         with socket.socket() as reservation:
             reservation.bind(("127.0.0.1", 0))
             port = reservation.getsockname()[1]
-        token = environment["AGENT_SERVER_TOKEN"]
+        token = environment["STARLINGS_SERVER_TOKEN"]
         with output.with_suffix(".server.log").open("wb") as log:
             try:
-                process = _start(binaries["agent-server"], port, environment, log)
+                process = _start(binaries["starlings-server"], port, environment, log)
                 for credential in (None, "wrong-fixture-token"):
                     reply = request(port, credential, {"op": "node_info"}) if credential is None else None
                     if credential is None:
@@ -190,7 +190,7 @@ def qualify(dist: Path, archive: Path, target: str, commit: str, output: Path) -
                 if len(set(agents)) != 3:
                     raise InstallationError("installed server did not create distinct agent identities")
                 _stop(process)
-                process = _start(binaries["agent-server"], port, environment, log)
+                process = _start(binaries["starlings-server"], port, environment, log)
                 for index, agent in enumerate(agents):
                     reply = require_status(request(port, token, {"op": "storage_get", "agent_id": agent, "key": "same-key"}), "storage_value")
                     if reply.get("value") != f"private-{index}":

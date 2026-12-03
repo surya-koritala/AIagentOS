@@ -1,4 +1,3 @@
-use agent_sdk::KernelClient;
 use async_trait::async_trait;
 use kernel::connector::{
     LlmProviderAdapter, LlmRequestOptions, LlmResponse, LlmSession, LlmUsage, ProviderCapabilities,
@@ -6,6 +5,7 @@ use kernel::connector::{
 };
 use kernel::syscall_server::SyscallServer;
 use kernel::{AgentConfig, AgentKernelImpl, ConnectorError, Priority};
+use starlings_sdk::KernelClient;
 use std::sync::{Arc, Mutex};
 
 type CapturedRequests = Arc<Mutex<Vec<Vec<StandardMessage>>>>;
@@ -211,8 +211,10 @@ async fn branched_conversation_is_consumed_by_normal_public_wire_execution() {
 
 #[tokio::test]
 async fn parent_and_child_restore_their_private_history_after_a_kernel_restart() {
-    let root =
-        std::env::temp_dir().join(format!("agentos-execution-branch-{}", uuid::Uuid::new_v4()));
+    let root = std::env::temp_dir().join(format!(
+        "starlings-execution-branch-{}",
+        uuid::Uuid::new_v4()
+    ));
     std::fs::create_dir_all(&root).unwrap();
     let path = root.join("store.db");
     let (parent, child, parent_prefix, child_prefix);
@@ -289,8 +291,8 @@ async fn parent_and_child_restore_their_private_history_after_a_kernel_restart()
                 "/kv",
                 "restored-policy",
                 vec![
-                    agent_sdk::WorkspaceRight::Read,
-                    agent_sdk::WorkspaceRight::Write,
+                    starlings_sdk::WorkspaceRight::Read,
+                    starlings_sdk::WorkspaceRight::Write,
                 ],
             )
             .await
@@ -338,7 +340,7 @@ async fn parent_and_child_restore_their_private_history_after_a_kernel_restart()
 
 #[tokio::test]
 async fn wire_page_in_and_named_namespace_isolation_survive_restart_and_parent_erasure() {
-    let root = std::env::temp_dir().join(format!("agentos-spill-wire-{}", uuid::Uuid::new_v4()));
+    let root = std::env::temp_dir().join(format!("starlings-spill-wire-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&root).unwrap();
     let path = root.join("store.db");
     let (parent, child, foreign);
@@ -431,7 +433,7 @@ async fn wire_page_in_and_named_namespace_isolation_survive_restart_and_parent_e
             None
         );
         client
-            .erase_agent_data(parent, agent_sdk::CONFIRM_DATA_ERASURE)
+            .erase_agent_data(parent, starlings_sdk::CONFIRM_DATA_ERASURE)
             .await
             .unwrap();
         assert_eq!(
@@ -452,7 +454,7 @@ async fn wire_page_in_and_named_namespace_isolation_survive_restart_and_parent_e
 
 #[tokio::test]
 async fn clone_wire_enforces_tenants_roles_identity_and_fresh_vfs_handles() {
-    use agent_sdk::{WireErrorCode, WorkspaceKind, WorkspaceOpenRequest, WorkspaceRight};
+    use starlings_sdk::{WireErrorCode, WorkspaceKind, WorkspaceOpenRequest, WorkspaceRight};
     let kernel = Arc::new(AgentKernelImpl::new().unwrap());
     let tenant = kernel.create_tenant("clone-owner").await.unwrap();
     let other_tenant = kernel.create_tenant("clone-foreign").await.unwrap();
@@ -971,7 +973,7 @@ async fn concurrent_public_branch_writes_and_parent_erasure_preserve_child_histo
     }
     assert_eq!(requests.lock().unwrap().len(), 2);
     parent_client
-        .erase_agent_data(parent, agent_sdk::CONFIRM_DATA_ERASURE)
+        .erase_agent_data(parent, starlings_sdk::CONFIRM_DATA_ERASURE)
         .await
         .unwrap();
     child_client
@@ -996,7 +998,7 @@ async fn concurrent_public_branch_writes_and_parent_erasure_preserve_child_histo
 
 #[tokio::test]
 async fn fenced_clone_requires_both_exact_destination_proofs() {
-    use agent_sdk::{AgentMutationFenceProof, ReservedAgentIdentity, WireErrorCode};
+    use starlings_sdk::{AgentMutationFenceProof, ReservedAgentIdentity, WireErrorCode};
     let kernel = Arc::new(AgentKernelImpl::new().unwrap());
     let parent = kernel
         .create_agent_full(config("fenced parent"))
@@ -1128,7 +1130,10 @@ async fn public_clone_rejects_an_active_provider_turn_without_admitting_a_child(
         .kernel_message()
         .unwrap()
         .contains("active or queued turn"));
-    assert_eq!(error.wire_code(), Some(agent_sdk::WireErrorCode::Lifecycle));
+    assert_eq!(
+        error.wire_code(),
+        Some(starlings_sdk::WireErrorCode::Lifecycle)
+    );
     assert!(kernel
         .context_manager
         .agent_tenant(child)
@@ -1167,7 +1172,7 @@ async fn public_clone_and_parent_erasure_have_one_consistent_lifecycle_order() {
     let child = uuid::Uuid::new_v4();
     let (cloned, erased) = tokio::join!(
         cloning.clone_agent(parent.to_string(), child, "race child", vec![]),
-        erasing.erase_agent_data(parent, agent_sdk::CONFIRM_DATA_ERASURE)
+        erasing.erase_agent_data(parent, starlings_sdk::CONFIRM_DATA_ERASURE)
     );
     assert!(erased.unwrap().is_some());
     assert!(kernel
@@ -1186,7 +1191,7 @@ async fn public_clone_and_parent_erasure_have_one_consistent_lifecycle_order() {
             prefix
         );
         assert!(erasing
-            .erase_agent_data(child, agent_sdk::CONFIRM_DATA_ERASURE)
+            .erase_agent_data(child, starlings_sdk::CONFIRM_DATA_ERASURE)
             .await
             .unwrap()
             .is_some());

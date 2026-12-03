@@ -75,7 +75,7 @@ attempts, workflow paths, artifact names, and report digests. The final Phase 1
 decision hash-binds that report.
 
 The independent review is authenticated separately. A reviewer-controlled
-`phase1-review` environment and `agentos-review` runner execute
+`phase1-review` environment and `starlings-review` runner execute
 `phase1-independent-review.yml` from the exact annotated RC tag. The workflow:
 
 - rejects reruns and accepts only attempt 1 from a fresh `workflow_dispatch`;
@@ -246,7 +246,7 @@ decisions and digests enter the final release bundle.
    artifact, then write the hash-bound `phase1-review-observation.json` in the
    separate review store.
 6. Configure the `phase1-review` environment and
-   `AGENTOS_PHASE1_REVIEW_DIR`, then have that reviewer dispatch
+   `STARLINGS_PHASE1_REVIEW_DIR`, then have that reviewer dispatch
    `phase1-independent-review.yml` using the RC tag as the workflow ref and the
    campaign run ID. Retain the successful fresh review run ID; do not rerun it.
 7. Dispatch

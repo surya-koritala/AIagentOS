@@ -22,7 +22,7 @@ cancellation but uses a separate server correlation ID for logs.
 The structured span path is:
 
 ```text
-agentos.request
+starlings.request
 └── kernel.dispatch
     └── kernel.component (kernel | provider | tool | persistence)
 ```
@@ -32,7 +32,7 @@ event contains the static authorization action, fixed subsystem, outcome, and
 duration. It does not record credentials, tenant/user/agent IDs, prompts,
 memory contents, tool arguments/results, paths, or URLs.
 
-`agentos_requests_total` classifies each completed dispatch as `success`,
+`starlings_requests_total` classifies each completed dispatch as `success`,
 `rejected`, `failed`, `timed_out`, or `cancelled`. Rejections include expected
 client, authentication, authorization, policy, quota, lifecycle, and not-found
 responses; they are not availability failures. Dropping an in-flight dispatch
@@ -47,7 +47,7 @@ are the supported trace export.
 
 ## Export, disable, and privacy
 
-Metric HTTP export is opt-in: leave `AGENT_SERVER_METRICS_ADDR` unset to keep
+Metric HTTP export is opt-in: leave `STARLINGS_SERVER_METRICS_ADDR` unset to keep
 the listener disabled. The system-authorized wire `metrics` operation remains
 available to trusted operators and cannot be disabled independently in v1.
 Set `LOG_FORMAT=json` to export structured traces on stdout, or set
@@ -72,7 +72,7 @@ already met them:
 | Availability | `success / (success + failed + timed_out + cancelled)` | at least 99.5% | rolling 30 days |
 | Syscall latency | request histogram, split by bounded subsystem | non-agent/tool p95 below 1 second; agent p95 below 30 seconds with provider profile | rolling 24 hours |
 | Queue wait | turn/LLM wait-time deltas divided by admissions, plus waiting/capacity and starvation totals | mean below 250 ms and zero starvation increments under the qualified profile | rolling 24 hours |
-| LLM success | eligible `agent` request outcomes, provider health/circuit state, and exact live-provider qualification | at least 99% excluding policy/quota rejection | rolling 24 hours |
+| LLM success | eligible `starlings` request outcomes, provider health/circuit state, and exact live-provider qualification | at least 99% excluding policy/quota rejection | rolling 24 hours |
 | Tool success | eligible `tool` request outcomes and gate decisions | at least 99.5% after allowed admission | rolling 24 hours |
 | Auth and sandbox denial | rejected auth requests and bounded gate denial reasons | zero unexpected allows; denial volume has no success target | per release and incident |
 | Data durability | quota-ledger health, storage encryption state, signed-backup success/freshness, and restore drill | ledger healthy continuously; verified backup within 25 hours; restore drill passes | continuous/per release |
@@ -122,7 +122,7 @@ ineligible as proof of a human game day.
 ### Availability budget burn
 
 Confirm the contract version and deployment SHA, split
-`agentos_requests_total` by subsystem/outcome, inspect correlated JSON spans for
+`starlings_requests_total` by subsystem/outcome, inspect correlated JSON spans for
 the first failing subsystem, and check quota, queues, backup/storage health, and
 provider availability. Stop new admission or drain the node if failures are
 storage-integrity or isolation related. Do not retry non-retryable rejections.

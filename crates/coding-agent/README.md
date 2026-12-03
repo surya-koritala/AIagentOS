@@ -1,6 +1,6 @@
 # Bounded Rust coding agent
 
-`agent-code` is a single-node repository-maintenance application on the kernel.
+`starlings-code` is a single-node repository-maintenance application on the kernel.
 It captures declared UTF-8 files through workspace handles, saves an actual
 governed provider conversation, and clones that history for speculative fixes.
 Each child receives an explicitly seeded private workspace. A proposal can edit
@@ -22,7 +22,7 @@ the Rust image already pinned in the repository's container build:
 
 ```bash
 docker pull rust:1.99.0-slim-bookworm@sha256:452176c0cefca88c0b3184ce85a4eb03e3d4fa05d2afb5366abcba853221019e
-cargo run -p coding-agent --bin agent-code --locked -- fixture \
+cargo run -p coding-agent --bin starlings-code --locked -- fixture \
   --image rust:1.99.0-slim-bookworm@sha256:452176c0cefca88c0b3184ce85a4eb03e3d4fa05d2afb5366abcba853221019e \
   --data-dir /tmp/coding-job-1
 ```
@@ -60,7 +60,7 @@ An example manifest:
 ```
 
 ```bash
-agent-code run --repo /absolute/repository --manifest task.json \
+starlings-code run --repo /absolute/repository --manifest task.json \
   --model "$CODING_MODEL" --input-price-per-1k "$CODING_INPUT_PRICE" \
   --output-price-per-1k "$CODING_OUTPUT_PRICE" \
   --image "$CODING_RUST_IMAGE" --data-dir /tmp/coding-real-job
@@ -84,7 +84,7 @@ One data directory owns one job and one live kernel process. `--pause-after-bran
 stops at a durable boundary. Continue with:
 
 ```bash
-agent-code resume --data-dir /tmp/coding-job-1
+starlings-code resume --data-dir /tmp/coding-job-1
 ```
 
 Completed proposals, patch replacements and test receipts are not replayed.

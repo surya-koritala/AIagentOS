@@ -3,31 +3,6 @@
 version = 4
 
 [[package]]
-name = "adapters"
-version = "0.4.0-rc.1"
-dependencies = [
- "anyhow",
- "async-trait",
- "candle-core",
- "candle-transformers",
- "chrono",
- "futures-core",
- "kernel",
- "proptest",
- "reqwest 0.12.28",
- "ring",
- "serde",
- "serde_json",
- "thiserror 2.0.18",
- "tokenizers 0.21.4",
- "tokio",
- "tokio-stream",
- "tokio-util",
- "tracing",
- "wiremock",
-]
-
-[[package]]
 name = "addr2line"
 version = "0.26.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -51,64 +26,6 @@ dependencies = [
  "cfg-if",
  "cipher",
  "cpufeatures",
-]
-
-[[package]]
-name = "agent-cli"
-version = "0.4.0-rc.1"
-dependencies = [
- "adapters",
- "agent-sdk",
- "async-trait",
- "chrono",
- "dirs",
- "kernel",
- "libc",
- "rcgen",
- "rustls",
- "serde",
- "serde_json",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "uuid",
- "wiremock",
-]
-
-[[package]]
-name = "agent-sdk"
-version = "0.4.0-rc.1"
-dependencies = [
- "adapters",
- "async-trait",
- "base64 0.23.1",
- "chrono",
- "kernel",
- "rcgen",
- "ring",
- "rustls",
- "serde",
- "serde_json",
- "thiserror 2.0.18",
- "tokio",
- "tokio-rustls",
- "tokio-util",
- "uuid",
- "wiremock",
-]
-
-[[package]]
-name = "agent-tui"
-version = "0.4.0-rc.1"
-dependencies = [
- "agent-sdk",
- "async-trait",
- "kernel",
- "ratatui",
- "serde_json",
- "tokio",
- "tokio-util",
- "uuid",
 ]
 
 [[package]]
@@ -1143,10 +1060,10 @@ checksum = "c8d4a3bb8b1e0c1050499d1815f5ab16d04f0959b233085fb31653fbfc9d98f9"
 name = "cli-test"
 version = "0.4.0-rc.1"
 dependencies = [
- "adapters",
  "dirs",
- "kernel",
  "rusqlite",
+ "starlings-adapters",
+ "starlings-kernel",
  "tokio",
 ]
 
@@ -1163,15 +1080,15 @@ dependencies = [
 name = "coding-agent"
 version = "0.4.0-rc.1"
 dependencies = [
- "adapters",
- "agent-sdk",
  "async-trait",
  "chrono",
- "kernel",
  "proptest",
  "ring",
  "serde",
  "serde_json",
+ "starlings-adapters",
+ "starlings-kernel",
+ "starlings-sdk",
  "thiserror 2.0.18",
  "tokio",
  "tokio-util",
@@ -3509,21 +3426,21 @@ dependencies = [
 name = "integration-tests"
 version = "0.4.0-rc.1"
 dependencies = [
- "adapters",
- "agent-cli",
- "agent-sdk",
- "agent-tui",
  "anyhow",
  "async-trait",
  "chrono",
  "futures",
- "kernel",
  "proptest",
- "resources",
  "rusqlite",
  "semver",
  "serde",
  "serde_json",
+ "starlings-adapters",
+ "starlings-cli",
+ "starlings-kernel",
+ "starlings-resources",
+ "starlings-sdk",
+ "starlings-tui",
  "tauri-app",
  "tokio",
  "toml 1.1.6+spec-1.1.0",
@@ -3760,44 +3677,6 @@ dependencies = [
  "hashbrown 0.16.1",
  "portable-atomic",
  "thiserror 2.0.18",
-]
-
-[[package]]
-name = "kernel"
-version = "0.4.0-rc.1"
-dependencies = [
- "anyhow",
- "async-trait",
- "base64 0.23.1",
- "cap-primitives",
- "cap-std",
- "chrono",
- "dashmap",
- "dirs",
- "futures-core",
- "libc",
- "openraft",
- "proptest",
- "rcgen",
- "reqwest 0.12.28",
- "ring",
- "rusqlite",
- "rustls",
- "semver",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.18",
- "tokio",
- "tokio-rustls",
- "tokio-util",
- "toml 1.1.6+spec-1.1.0",
- "tracing",
- "uuid",
- "wasmtime",
- "windows-sys 0.61.2",
- "wiremock",
- "zeroize",
 ]
 
 [[package]]
@@ -4783,18 +4662,18 @@ dependencies = [
 name = "os-benchmark"
 version = "0.4.0-rc.1"
 dependencies = [
- "adapters",
- "agent-sdk",
  "async-trait",
  "chrono",
  "coding-agent",
- "kernel",
  "libc",
  "ring",
  "rusqlite",
  "semver",
  "serde",
  "serde_json",
+ "starlings-adapters",
+ "starlings-kernel",
+ "starlings-sdk",
  "tempfile",
  "tokio",
  "tokio-util",
@@ -5850,28 +5729,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "resources"
-version = "0.4.0-rc.1"
-dependencies = [
- "anyhow",
- "async-trait",
- "chromiumoxide",
- "futures",
- "kernel",
- "proptest",
- "reqwest 0.12.28",
- "rusqlite",
- "scraper",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.18",
- "tokio",
- "tracing",
- "urlencoding",
-]
-
-[[package]]
 name = "ring"
 version = "0.17.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6667,6 +6524,149 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 
 [[package]]
+name = "starlings-adapters"
+version = "0.4.0-rc.1"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "candle-core",
+ "candle-transformers",
+ "chrono",
+ "futures-core",
+ "proptest",
+ "reqwest 0.12.28",
+ "ring",
+ "serde",
+ "serde_json",
+ "starlings-kernel",
+ "thiserror 2.0.18",
+ "tokenizers 0.21.4",
+ "tokio",
+ "tokio-stream",
+ "tokio-util",
+ "tracing",
+ "wiremock",
+]
+
+[[package]]
+name = "starlings-cli"
+version = "0.4.0-rc.1"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "dirs",
+ "libc",
+ "rcgen",
+ "rustls",
+ "serde",
+ "serde_json",
+ "starlings-adapters",
+ "starlings-kernel",
+ "starlings-sdk",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+ "wiremock",
+]
+
+[[package]]
+name = "starlings-kernel"
+version = "0.4.0-rc.1"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "base64 0.23.1",
+ "cap-primitives",
+ "cap-std",
+ "chrono",
+ "dashmap",
+ "dirs",
+ "futures-core",
+ "libc",
+ "openraft",
+ "proptest",
+ "rcgen",
+ "reqwest 0.12.28",
+ "ring",
+ "rusqlite",
+ "rustls",
+ "semver",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tokio",
+ "tokio-rustls",
+ "tokio-util",
+ "toml 1.1.6+spec-1.1.0",
+ "tracing",
+ "uuid",
+ "wasmtime",
+ "windows-sys 0.61.2",
+ "wiremock",
+ "zeroize",
+]
+
+[[package]]
+name = "starlings-resources"
+version = "0.4.0-rc.1"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "chromiumoxide",
+ "futures",
+ "proptest",
+ "reqwest 0.12.28",
+ "rusqlite",
+ "scraper",
+ "serde",
+ "serde_json",
+ "starlings-kernel",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tokio",
+ "tracing",
+ "urlencoding",
+]
+
+[[package]]
+name = "starlings-sdk"
+version = "0.4.0-rc.1"
+dependencies = [
+ "async-trait",
+ "base64 0.23.1",
+ "chrono",
+ "rcgen",
+ "ring",
+ "rustls",
+ "serde",
+ "serde_json",
+ "starlings-adapters",
+ "starlings-kernel",
+ "thiserror 2.0.18",
+ "tokio",
+ "tokio-rustls",
+ "tokio-util",
+ "uuid",
+ "wiremock",
+]
+
+[[package]]
+name = "starlings-tui"
+version = "0.4.0-rc.1"
+dependencies = [
+ "async-trait",
+ "ratatui",
+ "serde_json",
+ "starlings-kernel",
+ "starlings-sdk",
+ "tokio",
+ "tokio-util",
+ "uuid",
+]
+
+[[package]]
 name = "static_assertions"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6976,15 +6976,15 @@ dependencies = [
 name = "tauri-app"
 version = "0.4.0-rc.1"
 dependencies = [
- "agent-cli",
- "agent-sdk",
  "async-trait",
  "base64 0.23.1",
- "kernel",
  "keyring",
  "minisign-verify",
  "serde",
  "serde_json",
+ "starlings-cli",
+ "starlings-kernel",
+ "starlings-sdk",
  "tauri",
  "tauri-build",
  "tauri-plugin-updater",

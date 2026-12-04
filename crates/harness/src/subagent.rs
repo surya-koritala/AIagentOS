@@ -16,11 +16,12 @@ use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use tokio::sync::mpsc::UnboundedSender;
 
+use crate::approval::{ToolApprovalRequest, ToolApprover};
 use crate::config::HarnessConfig;
 use crate::docs::{DecisionKind, PlanStep, SessionDoc, StepKind};
 use crate::port::{
-    AgentId, ChildSpec, KernelPort, PendingRequest, PortError, ReplySchema, RequestKind, ToolEvent,
-    TurnOutcome, TurnShape,
+    AgentId, ApprovalCall, ApprovalDecision, ChildSpec, KernelPort, PendingRequest, PortError,
+    ReplySchema, RequestKind, ToolEvent, TurnOutcome, TurnShape,
 };
 use crate::prompts;
 use crate::state::{ChildFinding, ChildRecord, OrchestratorEvent, SubagentResult, SubagentStatus};
@@ -53,6 +54,8 @@ pub(crate) struct Shared {
     /// The tools the kernel offers the main agent, as of the last plan.
     /// Empty until a plan has been written.
     offered: std::sync::RwLock<Vec<String>>,
+    /// Who decides tool calls that need approval; `None` leaves them refused.
+    approver: std::sync::RwLock<Option<Arc<dyn ToolApprover>>>,
 }
 
 /// Why a sub-agent turn did not complete.
@@ -79,6 +82,8 @@ pub(crate) enum ChildRun {
 /// Per-turn bookkeeping while a turn is driven through its pauses.
 pub(crate) struct TurnContext {
     pub(crate) step_id: String,
+    /// The role shown with an approval request.
+    pub(crate) role: String,
     pub(crate) depth: u32,
     pub(crate) is_main: bool,
     pub(crate) may_escalate: bool,
@@ -92,6 +97,7 @@ impl TurnContext {
     pub(crate) fn main(step_id: &str) -> Self {
         Self {
             step_id: step_id.to_string(),
+            role: "orchestrator".to_string(),
             depth: 0,
             is_main: true,
             may_escalate: false,
@@ -183,7 +189,78 @@ impl Shared {
             main_turn: tokio::sync::Mutex::new(()),
             main_paused: AtomicBool::new(false),
             offered: std::sync::RwLock::new(Vec::new()),
+            approver: std::sync::RwLock::new(None),
         }
+    }
+
+    /// Attach or detach the approver of tool calls.
+    pub(crate) fn set_approver(&self, approver: Option<Arc<dyn ToolApprover>>) {
+        if let Ok(mut slot) = self.approver.write() {
+            *slot = approver;
+        }
+    }
+
+    pub(crate) fn approver(&self) -> Option<Arc<dyn ToolApprover>> {
+        self.approver.read().ok().and_then(|slot| slot.clone())
+    }
+
+    /// Put a paused tool call to the attached approver and record the
+    /// decision. The kernel grants nothing until the decision is handed
+    /// back through the port.
+    async fn decide_approval(
+        &self,
+        agent: AgentId,
+        context: &TurnContext,
+        pending: &PendingRequest,
+    ) -> ApprovalDecision {
+        let call = pending.approval.clone().unwrap_or(ApprovalCall {
+            tool: String::new(),
+            arguments: pending.arguments.to_string(),
+            policy: kernel::tools::ApprovalPolicy::User,
+        });
+        let decision = match self.approver() {
+            Some(approver) => {
+                approver
+                    .decide(&ToolApprovalRequest {
+                        agent,
+                        step_id: context.step_id.clone(),
+                        role: context.role.clone(),
+                        call_id: pending.id.clone(),
+                        tool: call.tool.clone(),
+                        arguments: call.arguments.clone(),
+                        policy: call.policy,
+                    })
+                    .await
+            }
+            None => ApprovalDecision::Denied {
+                reason: crate::approval::NO_APPROVER.to_string(),
+            },
+        };
+        let approved = matches!(decision, ApprovalDecision::Approved { .. });
+        self.emit(OrchestratorEvent::ToolApprovalDecided {
+            agent,
+            step_id: context.step_id.clone(),
+            tool: call.tool.clone(),
+            approved,
+        });
+        let _ = self
+            .workspace
+            .log(
+                if approved {
+                    "tool_approved"
+                } else {
+                    "tool_denied"
+                },
+                &format!(
+                    "step {} ({}): {} {}",
+                    context.step_id,
+                    context.role,
+                    call.tool,
+                    truncate(&call.arguments, 512)
+                ),
+            )
+            .await;
+        decision
     }
 
     pub(crate) fn emit(&self, event: OrchestratorEvent) {
@@ -235,12 +312,28 @@ impl Shared {
                 let Some(pending) = outcome.pending.take() else {
                     return Ok(Driven::Finished(outcome));
                 };
+                if pending.kind == RequestKind::ToolApproval {
+                    // The wait for the decision is the user's time, not the
+                    // agent's: only the resumed segment is bounded.
+                    let decision = self.decide_approval(agent, context, &pending).await;
+                    outcome = self
+                        .bounded(
+                            context.wall_time,
+                            self.waiter.retry(|| {
+                                self.port
+                                    .answer_approval(agent, &pending.id, decision.clone())
+                            }),
+                        )
+                        .await?;
+                    continue;
+                }
                 let answer = match pending.kind {
                     RequestKind::SpawnAgent => self.delegate(agent, &pending, context).await,
                     RequestKind::AskUser | RequestKind::AskParent if context.is_main => {
                         NO_USER_FROM_MAIN.to_string()
                     }
-                    RequestKind::AskUser | RequestKind::AskParent => {
+                    // `ToolApproval` was served above and never reaches here.
+                    RequestKind::AskUser | RequestKind::AskParent | RequestKind::ToolApproval => {
                         context.question_rounds += 1;
                         if context.question_rounds > self.config.max_question_rounds {
                             NO_MORE_QUESTIONS.to_string()
@@ -696,6 +789,10 @@ impl Shared {
                     ))
                 }
             };
+            // A call that needs approval pauses the sub-agent only while
+            // somebody is attached who can decide it.
+            self.port
+                .set_tool_approvals(child, self.approver().is_some());
             self.emit(OrchestratorEvent::SubagentStarted {
                 step_id: task.step_id.clone(),
                 role: task.role.clone(),
@@ -775,6 +872,7 @@ impl Shared {
         };
         let mut context = TurnContext {
             step_id: record.step_id.clone(),
+            role: record.role.clone(),
             depth,
             is_main: false,
             may_escalate,

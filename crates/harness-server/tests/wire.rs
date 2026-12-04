@@ -11,7 +11,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::{json_reply, kernel_at, main_config, main_phase, register, step_done, Call, Reply};
+use common::{
+    done, json_reply, kernel_at, main_config, main_phase, register, step_done, Call, Reply,
+};
 use harness_server::{ConversationHub, HubConfig};
 use kernel::auth::Role;
 use kernel::syscall_server::SyscallServer;
@@ -1352,4 +1354,145 @@ async fn auto_mode_lets_triage_answer_directly() {
     assert!(items
         .iter()
         .any(|item| matches!(item, TurnItem::ModeChosen { mode, .. } if mode == "direct")));
+}
+
+// ─── A sub-agent's tool approval over the wire ──────────────────────────────
+
+fn delete_step_script(call: &Call) -> Reply {
+    let plan = json!([
+        {"id": "s1", "title": "remove the stale file", "detail": "delete victim.txt",
+         "role": "implementer", "tools": ["delete_file"], "changing": true},
+    ]);
+    if call.phase == "define-done" {
+        return done(json!([
+            {"id": "c1", "description": "the stale file is gone", "kind": "file_absent",
+             "verify": "stat victim.txt", "path": "victim.txt"},
+        ]));
+    }
+    if let Some(reply) = main_phase(call, "full", plan) {
+        return reply;
+    }
+    match (call.phase.as_str(), call.round()) {
+        ("step s1", 0) => Reply::Tool("delete_file", json!({"path": "victim.txt"})),
+        ("step s1", _) => json_reply(json!({
+            "status": "done", "summary": format!("result: {}", call.tool_results.join(" | ")),
+            "findings": [], "files_touched": ["victim.txt"], "open_questions": [],
+        })),
+        _ => Reply::Text("plain answer".into()),
+    }
+}
+
+#[tokio::test]
+async fn a_sub_agents_tool_approval_is_a_server_request_and_survives_a_reconnect() {
+    let server = Server::new(delete_step_script).await;
+    let victim = server.workspace.join("victim.txt");
+    std::fs::write(&victim, "precious").unwrap();
+    let mut thread = server.thread().await;
+    let thread_id = thread.thread_id().to_string();
+    let main_agent = thread.info().agent_id.clone();
+    let mut turn = thread
+        .start_turn(
+            "remove the stale file",
+            TurnOptions::interactive().with_mode(TurnMode::Orchestrate),
+        )
+        .await
+        .unwrap();
+    let mut items = Vec::new();
+    let plan = next_request(&mut turn, &mut items).await;
+    plan_request(&plan);
+    thread.approve(&plan.request_id).await.unwrap();
+
+    // The worker's call pauses and is put to the client, naming who asks.
+    let request = next_request(&mut turn, &mut items).await;
+    let ServerRequestBody::ToolApproval {
+        tool,
+        arguments_summary,
+        action,
+        policy,
+        origin,
+        ..
+    } = &request.body
+    else {
+        panic!("expected a tool approval, got {request:?}");
+    };
+    assert_eq!(tool, "delete_file");
+    assert_eq!(policy, "user");
+    assert!(
+        arguments_summary.contains("victim.txt"),
+        "{arguments_summary}"
+    );
+    assert!(action.is_some());
+    let origin = origin
+        .clone()
+        .expect("a sub-agent's request names its origin");
+    assert_eq!(origin.step_id, "s1");
+    assert_eq!(origin.role, "implementer");
+    assert_ne!(origin.agent_id, main_agent, "the sub-agent asks");
+    assert!(victim.exists(), "nothing ran while the request was pending");
+
+    // Both connections are lost; the request is listed and delivered again.
+    drop(turn);
+    drop(thread);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let mut thread =
+        ThreadClient::resume(server.connect().await, server.connect().await, thread_id)
+            .await
+            .unwrap();
+    let status = thread.info().turn.clone().unwrap();
+    assert_eq!(status.state, TurnState::WaitingForClient);
+    assert_eq!(thread.info().pending_requests, vec![request.clone()]);
+    let mut replay = thread
+        .attach_turn(status.turn_id.clone(), None)
+        .await
+        .unwrap();
+    let mut replayed = Vec::new();
+    // The plan approval was answered; the replay raises the open request.
+    let again = loop {
+        let next = next_request(&mut replay, &mut replayed).await;
+        if next.request_id == request.request_id {
+            break next;
+        }
+    };
+    assert_eq!(again, request);
+
+    thread.approve(&request.request_id).await.unwrap();
+    let (outcome, rest, more) = drive(&mut thread, replay, |_| None).await;
+    assert!(more.is_empty(), "asked once: {more:?}");
+    assert_eq!(outcome.stop_reason, StopReason::Completed, "{rest:#?}");
+    assert!(!victim.exists(), "the approved call ran");
+    assert!(
+        rest.iter().any(|item| matches!(
+            item,
+            TurnItem::Verification { result, .. } if result == "completed"
+        )),
+        "{rest:#?}"
+    );
+}
+
+#[tokio::test]
+async fn a_headless_orchestrated_turn_refuses_a_sub_agents_call_without_asking() {
+    let server = Server::with_config(delete_step_script, |config| {
+        config.harness.auto_approve = harness::AutoApprove::Always;
+    })
+    .await;
+    let victim = server.workspace.join("victim.txt");
+    std::fs::write(&victim, "precious").unwrap();
+    let mut thread = server.thread().await;
+    let turn = thread
+        .start_turn(
+            "remove the stale file",
+            TurnOptions::headless().with_mode(TurnMode::Orchestrate),
+        )
+        .await
+        .unwrap();
+    let (_outcome, items, requests) = drive(&mut thread, turn, |_| None).await;
+    assert!(requests.is_empty(), "{requests:?}");
+    assert!(victim.exists(), "the refused call did not run");
+    assert!(
+        items.iter().any(|item| matches!(
+            item,
+            TurnItem::Verification { result, .. } if result != "completed"
+        )),
+        "{items:#?}"
+    );
 }

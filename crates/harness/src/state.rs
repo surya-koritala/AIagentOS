@@ -518,6 +518,17 @@ pub enum OrchestratorEvent {
         /// user.
         answer: Option<String>,
     },
+    /// A tool call that needed approval was decided by the attached surface.
+    ToolApprovalDecided {
+        /// The agent whose call it was.
+        agent: AgentId,
+        /// The step.
+        step_id: String,
+        /// The tool.
+        tool: String,
+        /// Whether the call was approved.
+        approved: bool,
+    },
     /// A sub-agent finished.
     SubagentFinished {
         /// Its result.

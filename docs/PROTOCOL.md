@@ -454,6 +454,20 @@ A tool approval grants the gate's exact, single-use approval for that call
 `ToolRegistry::authorize_and_acquire_call` like any other. An identical call
 later in the turn asks again.
 
+The `tool_approval` body carries `call_id`, `tool`, `arguments_summary` (the
+arguments with the values the kernel masks replaced by digests),
+`arguments_digest`, `action` (the gate's action class) and `policy`. In an
+orchestrated turn the calls of the run's sub-agents (workers, step
+verifiers) that need approval are raised as the same `tool_approval`
+request, with one more field, `origin {agent_id, step_id, role}`, naming the
+sub-agent and the plan step that ask. The answer is authorized by the rule
+below and becomes the exact, single-use grant for that sub-agent's call
+only: it cannot be used by the thread's own agent, a sibling sub-agent or a
+later identical call. Sub-agents that run side by side ask one at a time. A
+client that did not declare `tool_approvals` is never asked; the kernel
+refuses those calls and the run's report lists them. Approving the plan
+grants no tool approvals.
+
 A pending request survives a lost connection: `thread_resume` lists it, and
 `turn_attach` delivers the `server_request` item again. It does not survive a
 server restart, since turns live in the hosting process.

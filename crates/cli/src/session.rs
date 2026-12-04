@@ -140,9 +140,32 @@ pub fn render_plan_approval(report: Option<&Report>, plan_version: u64, prompt: 
 }
 
 /// The approval prompt for one tool call.
-pub fn render_tool_approval(tool: &str, arguments: &str, policy: &str) -> String {
+///
+/// `asker` names a sub-agent of an orchestrated run when the call is not
+/// the thread's own agent's; `action` is the kernel's action class.
+pub fn render_tool_approval(
+    asker: Option<&str>,
+    tool: &str,
+    arguments: &str,
+    action: Option<&str>,
+    policy: &str,
+) -> String {
+    let who = match asker {
+        Some(asker) => {
+            let mut who = asker.to_string();
+            if let Some(first) = who.get_mut(..1) {
+                first.make_ascii_uppercase();
+            }
+            who
+        }
+        None => "The agent".to_string(),
+    };
+    let class = action
+        .filter(|action| !action.is_empty())
+        .map(|action| format!(" ({action})"))
+        .unwrap_or_default();
     format!(
-        "? The agent wants to run {tool} {arguments}\n  This call needs {policy} approval and runs once if you allow it.\n  [y]es   [n]o\n"
+        "? {who} wants to run {tool}{class} {arguments}\n  This call needs {policy} approval and runs once if you allow it.\n  [y]es   [n]o\n"
     )
 }
 
@@ -260,13 +283,21 @@ fn answer_request(
         ServerRequestBody::ToolApproval {
             tool,
             arguments_summary,
+            action,
             policy,
+            origin,
             ..
         } => {
             let _ = write!(
                 out,
                 "\n{}",
-                render_tool_approval(tool, arguments_summary, policy)
+                render_tool_approval(
+                    origin.as_ref().map(|origin| origin.label()).as_deref(),
+                    tool,
+                    arguments_summary,
+                    action.as_deref(),
+                    policy
+                )
             );
             loop {
                 // End of input never approves anything.
@@ -415,6 +446,34 @@ mod tests {
         for line in ["", "  ", "ok", "sure", "1", "yy"] {
             assert_eq!(parse_tool_approval(line), None, "{line:?}");
         }
+    }
+
+    #[test]
+    fn a_sub_agents_approval_prompt_names_who_asks_and_the_action_class() {
+        let origin = kernel::conversation::ApprovalOrigin {
+            agent_id: "a".into(),
+            step_id: "s4".into(),
+            role: "verifier".into(),
+        };
+        let prompt = render_tool_approval(
+            Some(&origin.label()),
+            "run_command",
+            r#"{"command":"pytest"}"#,
+            Some("execute"),
+            "user",
+        );
+        assert!(
+            prompt.starts_with(
+                "? The verifier sub-agent on step s4 wants to run run_command (execute) "
+            ),
+            "{prompt}"
+        );
+        assert!(prompt.contains("pytest"), "{prompt}");
+        let direct = render_tool_approval(None, "delete_file", "{}", None, "user");
+        assert!(
+            direct.starts_with("? The agent wants to run delete_file {}"),
+            "{direct}"
+        );
     }
 
     #[test]

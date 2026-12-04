@@ -101,7 +101,7 @@ pub enum Entry {
     },
     /// A server request and, once resolved, how.
     Request {
-        request: ServerRequest,
+        request: Box<ServerRequest>,
         resolution: Option<String>,
     },
     /// The orchestrator's report: what was found and what is proposed.
@@ -352,7 +352,7 @@ impl ConversationView {
                 self.answering = false;
                 self.pending = Some(request.clone());
                 self.push(Entry::Request {
-                    request,
+                    request: Box::new(request),
                     resolution: None,
                 });
                 return;
@@ -814,9 +814,14 @@ impl ConversationView {
                             tool,
                             arguments_summary,
                             policy,
+                            origin,
                             ..
                         } => lines.push(format!(
-                            "? approve {tool} {arguments_summary} ({policy} approval, runs once)"
+                            "? approve {tool} {arguments_summary}{} ({policy} approval, runs once)",
+                            origin
+                                .as_ref()
+                                .map(|origin| format!(" for {}", origin.label()))
+                                .unwrap_or_default()
                         )),
                         ServerRequestBody::PlanApproval {
                             plan_version,
@@ -916,6 +921,7 @@ mod tests {
                 arguments_digest: "sha256:1".into(),
                 action: None,
                 policy: "user".into(),
+                origin: None,
             },
         )
     }

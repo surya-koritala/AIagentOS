@@ -503,6 +503,18 @@ impl Orchestrator {
         Ok(orchestrator)
     }
 
+    /// Attach (or, with `None`, detach) whoever decides tool calls that
+    /// need approval. While one is attached, such a call by the main agent
+    /// or one of its sub-agents pauses and is put to it; the answer becomes
+    /// the kernel's exact, single-use approval of that call. With none
+    /// attached the kernel refuses those calls, as in a headless run.
+    pub fn set_tool_approver(&self, approver: Option<Arc<dyn crate::ToolApprover>>) {
+        self.shared
+            .port
+            .set_tool_approvals(self.shared.agent, approver.is_some());
+        self.shared.set_approver(approver);
+    }
+
     /// Replace the done-contract verifier.
     pub fn with_verifier(mut self, verifier: Arc<dyn Verifier>) -> Self {
         self.verifier = verifier;

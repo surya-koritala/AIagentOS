@@ -342,11 +342,15 @@ impl Shared {
                 call_id,
                 tool,
                 arguments_summary,
+                origin,
                 ..
             } => (
                 PermissionToolCall {
                     tool_call_id: call_id.clone(),
-                    title: format!("Run {tool}"),
+                    title: match origin {
+                        Some(origin) => format!("Run {tool} for {}", origin.label()),
+                        None => format!("Run {tool}"),
+                    },
                     kind: tool_kind(tool),
                     status: ToolCallStatus::Pending,
                     raw_input: raw_input(arguments_summary),

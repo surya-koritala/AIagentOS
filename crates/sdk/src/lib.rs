@@ -56,8 +56,9 @@ pub use kernel::cluster_control::{
 };
 pub use kernel::context::{ContextPressureStats, DeletionReceipt};
 pub use kernel::conversation::{
-    ClientCapabilities, ServerRequest, ServerRequestAnswer, ServerRequestBody, StopReason,
-    ThreadFile, ThreadInfo, TimeoutPolicy, TurnItem, TurnMode, TurnState, TurnStatus, TurnUsage,
+    ApprovalOrigin, ClientCapabilities, ServerRequest, ServerRequestAnswer, ServerRequestBody,
+    StopReason, ThreadFile, ThreadInfo, TimeoutPolicy, TurnItem, TurnMode, TurnState, TurnStatus,
+    TurnUsage,
 };
 pub use kernel::data_inventory::{DataInventoryEntry, StorageDataInventory};
 pub use kernel::init_system::{ServiceHistoryEntry, ServiceRuntimeInfo};

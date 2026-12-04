@@ -10,6 +10,18 @@ moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
 
+- Sub-agent tool approvals reach the user (live acceptance fault 1). In an
+  orchestrated run a worker's or step verifier's call that needs approval
+  (for example `run_command`) used to be refused even in an interactive
+  session. The sub-agent's turn now pauses in the kernel, the orchestrator
+  passes the request to the surface (`harness::ToolApprover`,
+  `Orchestrator::set_tool_approver`), and the answer becomes the kernel's
+  exact, single-use grant for that one call through the same
+  `answer_tool_approval` path a direct turn uses. The hub raises it as the
+  usual `tool_approval` server request with a new optional `origin
+  {agent_id, step_id, role}`; the CLI prompt, TUI and ACP permission request
+  name the asking sub-agent and the action class. Headless clients are never
+  asked and the call is still refused.
 - Cleared the Rust advisory gate (#490). `cargo deny --all-features check`
   passes again; CI runs it with all features, which is how it found 61
   findings where a default-feature local run showed 21.

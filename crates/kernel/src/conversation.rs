@@ -460,6 +460,10 @@ pub enum ServerRequestBody {
         /// Approval level the tool's declaration requires: `user` or
         /// `administrator`.
         policy: String,
+        /// Set when the call was made by a sub-agent of an orchestrated run
+        /// rather than by the thread's own agent: who is asking.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        origin: Option<ApprovalOrigin>,
     },
     /// The orchestrator's plan needs a decision.
     PlanApproval {
@@ -482,6 +486,34 @@ impl ServerRequestBody {
             Self::ToolApproval { .. } => "tool_approval",
             Self::PlanApproval { .. } => "plan_approval",
         }
+    }
+}
+
+/// The sub-agent whose tool call a `tool_approval` request is about.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApprovalOrigin {
+    /// The sub-agent. An approval is granted to this agent's call only.
+    pub agent_id: String,
+    /// The plan step it is working on.
+    pub step_id: String,
+    /// Its role in the run (`implementer`, `verifier`, ...).
+    pub role: String,
+}
+
+impl ApprovalOrigin {
+    /// Who is asking, in words: `the verifier sub-agent on step s4`.
+    pub fn label(&self) -> String {
+        let clean = |text: &str| {
+            text.chars()
+                .filter(|character| !character.is_control())
+                .take(64)
+                .collect::<String>()
+        };
+        format!(
+            "the {} sub-agent on step {}",
+            clean(&self.role),
+            clean(&self.step_id)
+        )
     }
 }
 
@@ -1195,6 +1227,7 @@ mod tests {
             arguments_digest: "d".into(),
             action: None,
             policy: policy.into(),
+            origin: None,
         }
     }
 

@@ -145,6 +145,36 @@ pub enum RequestKind {
     AskParent,
     /// `spawn_agent`: a request to delegate a task to a sub-agent.
     SpawnAgent,
+    /// The gate needs an exact approval for one tool call before it runs.
+    ToolApproval,
+}
+
+/// The call a turn paused on because the gate needs an approval for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApprovalCall {
+    /// The tool the agent called.
+    pub tool: String,
+    /// The call's arguments as observers may see them (JSON text, with the
+    /// values the kernel masks replaced by digests).
+    pub arguments: String,
+    /// The approval level the tool's declaration requires.
+    pub policy: kernel::tools::ApprovalPolicy,
+}
+
+/// The decision on a paused tool call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ApprovalDecision {
+    /// Run the call once. `level` is the approval level the approver holds;
+    /// the kernel refuses a level below what the tool requires.
+    Approved {
+        /// The approver's level.
+        level: kernel::tools::ApprovalPolicy,
+    },
+    /// Do not run the call; the model is told why.
+    Denied {
+        /// Why.
+        reason: String,
+    },
 }
 
 /// A paused turn's request, waiting for an answer.
@@ -160,6 +190,8 @@ pub struct PendingRequest {
     pub choices: Vec<String>,
     /// The tool call's full arguments.
     pub arguments: serde_json::Value,
+    /// For [`RequestKind::ToolApproval`]: the call waiting for a decision.
+    pub approval: Option<ApprovalCall>,
 }
 
 /// One tool call observed during a turn.
@@ -243,6 +275,20 @@ pub trait KernelPort: Send + Sync {
         request_id: &str,
         answer: &str,
     ) -> Result<TurnOutcome, PortError>;
+    /// Decide the tool call `agent`'s turn paused on and resume the turn. An
+    /// approval becomes the kernel's exact, single-use grant for that one
+    /// call of that one agent; nothing else is granted.
+    async fn answer_approval(
+        &self,
+        _agent: AgentId,
+        _request_id: &str,
+        _decision: ApprovalDecision,
+    ) -> Result<TurnOutcome, PortError> {
+        Err(PortError::new("this port cannot answer tool approvals"))
+    }
+    /// Let `agent`'s turns pause on a call that needs approval (`true`), or
+    /// have such calls refused outright (`false`, the default).
+    fn set_tool_approvals(&self, _agent: AgentId, _enabled: bool) {}
     /// Mark `agent` as supervised: its `spawn_agent` and `ask_parent` calls
     /// pause the turn so the orchestrator can serve them.
     fn supervise(&self, agent: AgentId, supervised: bool);
@@ -450,8 +496,16 @@ impl InProcessKernel {
             let kind = match question.tool.as_str() {
                 "ask_parent" => RequestKind::AskParent,
                 "spawn_agent" => RequestKind::SpawnAgent,
+                kernel::execution::TOOL_APPROVAL_PAUSE => RequestKind::ToolApproval,
                 _ => RequestKind::AskUser,
             };
+            let approval = (kind == RequestKind::ToolApproval).then(|| ApprovalCall {
+                tool: question.target_tool.clone(),
+                arguments: question.arguments.clone(),
+                policy: question
+                    .approval_policy
+                    .unwrap_or(kernel::tools::ApprovalPolicy::User),
+            });
             PendingRequest {
                 id: question.id,
                 kind,
@@ -459,6 +513,7 @@ impl InProcessKernel {
                 choices: question.choices,
                 arguments: serde_json::from_str(&question.arguments)
                     .unwrap_or(serde_json::Value::Null),
+                approval,
             }
         });
         Ok(TurnOutcome {
@@ -731,6 +786,37 @@ impl KernelPort for InProcessKernel {
             result
         };
         self.collect(agent, "", run, receiver).await
+    }
+
+    async fn answer_approval(
+        &self,
+        agent: AgentId,
+        request_id: &str,
+        decision: ApprovalDecision,
+    ) -> Result<TurnOutcome, PortError> {
+        use kernel::execution::ToolApprovalDecision;
+        let (decision, level) = match decision {
+            ApprovalDecision::Approved { level } => (ToolApprovalDecision::Approved, level),
+            ApprovalDecision::Denied { reason } => (
+                ToolApprovalDecision::Denied { reason },
+                kernel::tools::ApprovalPolicy::None,
+            ),
+        };
+        let (sender, receiver) = tokio::sync::mpsc::channel(256);
+        let run = async {
+            let result = self
+                .kernel
+                .answer_tool_approval(agent, request_id, decision, level, Some(sender))
+                .await;
+            result
+        };
+        self.collect(agent, "", run, receiver).await
+    }
+
+    fn set_tool_approvals(&self, agent: AgentId, enabled: bool) {
+        let mut interaction = self.kernel.agent_interaction(agent);
+        interaction.tool_approvals = enabled;
+        self.kernel.set_agent_interaction(agent, interaction);
     }
 
     fn supervise(&self, agent: AgentId, supervised: bool) {

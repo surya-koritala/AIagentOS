@@ -11,12 +11,12 @@ use dashmap::DashMap;
 use harness::render::{render_final, render_report};
 use harness::state::{OrchestratorCommand, Outcome, RunResult};
 use harness::{
-    HarnessConfig, InProcessKernel, KernelPort, Mode, Orchestrator, OrchestratorEvent,
-    SessionWorkspace,
+    ApprovalDecision, HarnessConfig, InProcessKernel, KernelPort, Mode, Orchestrator,
+    OrchestratorEvent, SessionWorkspace, ToolApprovalRequest, ToolApprover,
 };
 use kernel::agent::AgentKernel as _;
 use kernel::conversation::{
-    approval_policy_name, AgentInteraction, ConversationCaller, ConversationError,
+    approval_policy_name, AgentInteraction, ApprovalOrigin, ConversationCaller, ConversationError,
     ConversationHost, ConversationRequest, ConversationResponse, ServerRequestAnswer,
     ServerRequestBody, StopReason, ThreadFile, ThreadInfo, TimeoutPolicy, TurnFrame, TurnItem,
     TurnMode, TurnOpen, TurnUsage,
@@ -932,23 +932,15 @@ impl TurnDriver {
             };
             segment = if question.tool == TOOL_APPROVAL_PAUSE {
                 let policy = question.approval_policy.unwrap_or(ApprovalPolicy::User);
-                let body = ServerRequestBody::ToolApproval {
-                    call_id: question.id.clone(),
-                    tool: question.target_tool.clone(),
-                    arguments_summary: approval_summary(
-                        &self.kernel,
-                        self.thread,
-                        &question.target_tool,
-                        &question.arguments,
-                    ),
-                    arguments_digest: kernel::conversation::arguments_digest(&question.arguments),
-                    action: Some(
-                        kernel::syscall_gate::classify_tool(&question.target_tool)
-                            .action
-                            .to_string(),
-                    ),
-                    policy: approval_policy_name(policy).to_string(),
-                };
+                let body = tool_approval_body(
+                    &self.kernel,
+                    self.thread,
+                    &question.id,
+                    &question.target_tool,
+                    &question.arguments,
+                    policy,
+                    None,
+                );
                 match self
                     .turn
                     .ask(body, config.tool_approval_timeout, TimeoutPolicy::Deny)
@@ -1137,6 +1129,7 @@ impl TurnDriver {
             // orchestrator is internal to the run.
             OrchestratorEvent::Questions { .. }
             | OrchestratorEvent::ApprovalRequested { .. }
+            | OrchestratorEvent::ToolApprovalDecided { .. }
             | OrchestratorEvent::SubagentQuestion { .. } => return,
         };
         self.turn.push(item);
@@ -1168,6 +1161,16 @@ impl TurnDriver {
         else {
             return;
         };
+        // A sub-agent's call that needs approval is put to this turn's
+        // client when it can answer; otherwise the kernel refuses the call.
+        orchestrator.set_tool_approver(self.turn.client.tool_approvals.then(|| {
+            Arc::new(TurnApprover {
+                kernel: Arc::clone(&self.kernel),
+                turn: Arc::clone(&self.turn),
+                timeout: config.tool_approval_timeout,
+                serial: tokio::sync::Mutex::new(()),
+            }) as Arc<dyn ToolApprover>
+        }));
         // `orchestrate` always plans; `auto` lets triage answer directly.
         let forced = match self.turn.mode {
             TurnMode::Orchestrate => Some(match config.harness.force_mode {
@@ -1309,6 +1312,81 @@ impl TurnDriver {
                     }
                 }
             };
+        }
+    }
+}
+
+/// The `tool_approval` request for one paused call of `agent`: the thread's
+/// own agent in a direct turn (`origin` is `None`), or a sub-agent of an
+/// orchestrated run.
+fn tool_approval_body(
+    kernel: &AgentKernelImpl,
+    agent: AgentId,
+    call_id: &str,
+    tool: &str,
+    arguments: &str,
+    policy: ApprovalPolicy,
+    origin: Option<ApprovalOrigin>,
+) -> ServerRequestBody {
+    ServerRequestBody::ToolApproval {
+        call_id: call_id.to_string(),
+        tool: tool.to_string(),
+        arguments_summary: approval_summary(kernel, agent, tool, arguments),
+        arguments_digest: kernel::conversation::arguments_digest(arguments),
+        action: Some(kernel::syscall_gate::classify_tool(tool).action.to_string()),
+        policy: approval_policy_name(policy).to_string(),
+        origin,
+    }
+}
+
+/// Puts the tool approvals of an orchestrated run's agents to the client of
+/// one turn, as the same `tool_approval` server request a direct turn
+/// raises. The request is authorized, redelivered after a reconnect and
+/// timed out like any other; the answer goes back to the orchestrator,
+/// which hands it to the kernel for the agent that asked.
+struct TurnApprover {
+    kernel: Arc<AgentKernelImpl>,
+    turn: Arc<Turn>,
+    timeout: Duration,
+    /// A turn has one request open at a time; sub-agents that run side by
+    /// side ask in turn.
+    serial: tokio::sync::Mutex<()>,
+}
+
+#[async_trait::async_trait]
+impl ToolApprover for TurnApprover {
+    async fn decide(&self, request: &ToolApprovalRequest) -> ApprovalDecision {
+        let _serial = self.serial.lock().await;
+        let body = tool_approval_body(
+            &self.kernel,
+            request.agent,
+            &request.call_id,
+            &request.tool,
+            &request.arguments,
+            request.policy,
+            Some(ApprovalOrigin {
+                agent_id: request.agent.to_string(),
+                step_id: request.step_id.clone(),
+                role: request.role.clone(),
+            }),
+        );
+        match self.turn.ask(body, self.timeout, TimeoutPolicy::Deny).await {
+            Resolution::Answered(ServerRequestAnswer::Approve, level) => {
+                ApprovalDecision::Approved { level }
+            }
+            Resolution::Answered(ServerRequestAnswer::Deny { reason }, _) => {
+                ApprovalDecision::Denied {
+                    reason: reason
+                        .filter(|reason| !reason.trim().is_empty())
+                        .unwrap_or_else(|| "the user denied this call".into()),
+                }
+            }
+            Resolution::TimedOut => ApprovalDecision::Denied {
+                reason: "nobody answered the approval request in time".into(),
+            },
+            Resolution::Interrupted | Resolution::Answered(..) => ApprovalDecision::Denied {
+                reason: "the turn was interrupted before the call was decided".into(),
+            },
         }
     }
 }

@@ -636,16 +636,22 @@ impl Shared {
     }
 
     /// The tools to offer for one plan step: the ones the plan names for it
-    /// (plus the supervisor calls); for a read-only step that names none,
-    /// the read-only tools; for a changing step that names none, everything.
+    /// together with the read-only tools and the supervisor calls; for a
+    /// read-only step that names none, the read-only tools; for a changing
+    /// step that names none, everything.
+    ///
+    /// A plan names the tools a step acts with, and planners leave out what
+    /// they take for granted: a step that names only `edit_file` still has
+    /// to read the file it edits. Reading changes nothing, so every step may
+    /// look; what it may change stays what the plan named.
     pub(crate) fn step_tools(&self, step: &PlanStep) -> Option<Vec<String>> {
         if step.tools.is_empty() {
             return (step.kind == StepKind::ReadOnly).then(|| self.read_only_tools());
         }
         let mut tools = step.tools.clone();
-        for name in SUPERVISOR_TOOLS {
-            if !tools.iter().any(|tool| tool == name) {
-                tools.push(name.to_string());
+        for name in self.read_only_tools() {
+            if !tools.contains(&name) {
+                tools.push(name);
             }
         }
         Some(tools)

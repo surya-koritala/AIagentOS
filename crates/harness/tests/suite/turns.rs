@@ -60,13 +60,17 @@ async fn phases_that_only_think_are_sent_no_tool_definitions() {
             offered[0]
         );
     }
-    // A step is offered the tools the plan names for it and, where the
-    // kernel offers them to that agent, the two calls to its supervisor.
+    // A step is offered the tools the plan names for it, the read-only
+    // tools (a step that edits has to be able to read) and, where the kernel
+    // offers them to that agent, the two calls to its supervisor. Nothing
+    // else that changes state is offered.
     let only = |offered: &[String], named: &str| {
         offered.contains(&named.to_string())
-            && offered
-                .iter()
-                .all(|tool| [named, "ask_parent", "spawn_agent"].contains(&tool.as_str()))
+            && offered.contains(&"read_file".to_string())
+            && offered.iter().all(|tool| {
+                [named, "ask_parent", "spawn_agent"].contains(&tool.as_str())
+                    || rig.port_read_only(tool)
+            })
     };
     let looker = &rig.recorder.tools_for("step s1")[0];
     assert!(only(looker, "list_directory"), "{looker:?}");

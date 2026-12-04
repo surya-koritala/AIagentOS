@@ -365,11 +365,11 @@ impl SandboxManagerImpl {
     /// Keep this kernel's managed workspaces under `root` (the
     /// `[sandbox] workspace_root` setting; `<data_dir>/workspaces` by
     /// default). A relative path is made absolute against the current
-    /// directory. Call before agents are created or restored.
+    /// directory. Call before agents are created or restored. The directory
+    /// is created, private to the service user, with the first workspace.
     pub fn set_workspace_root(&self, root: &Path) -> Result<(), SandboxError> {
         let root = std::path::absolute(root)
             .map_err(|error| SandboxError::CreationFailed(error.to_string()))?;
-        Self::ensure_managed_root_at(&root)?;
         if let Ok(mut current) = self.workspace_root.write() {
             *current = Some(root);
         }
@@ -499,7 +499,14 @@ impl SandboxManagerImpl {
         // Only this kernel's own root is swept. The legacy root under the
         // system temporary directory may be shared with other processes once
         // a separate root is configured, so it is left alone then.
-        let root = Self::ensure_managed_root_at(&self.workspace_root())?;
+        let root = self.workspace_root();
+        if std::fs::symlink_metadata(&root)
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+        {
+            // No workspace was ever created here: nothing to sweep.
+            return Ok(0);
+        }
+        let root = Self::ensure_managed_root_at(&root)?;
         let mut active = active_workspaces
             .iter()
             .filter_map(|path| std::fs::canonicalize(path).ok())
@@ -512,6 +519,56 @@ impl SandboxManagerImpl {
             let entry =
                 entry.map_err(|error| SandboxError::DestructionFailed(error.to_string()))?;
             removed += usize::from(Self::reconcile_managed_entry(&root, &active, entry)?);
+        }
+        Ok(removed)
+    }
+
+    /// Remove the given managed workspaces of agents that are no longer live
+    /// (stopped or failed) when they are under the legacy root, which
+    /// [`Self::reconcile_managed_workspaces`] does not sweep once a separate
+    /// root is configured. Only UUID leaves directly under the legacy root
+    /// are touched; paths still registered live are kept. Returns how many
+    /// were removed.
+    pub fn reclaim_legacy_managed_workspaces(
+        &self,
+        retired: &HashSet<PathBuf>,
+    ) -> Result<usize, SandboxError> {
+        let legacy = Self::managed_root();
+        if self.workspace_root() == legacy {
+            // Swept by reconcile_managed_workspaces already.
+            return Ok(0);
+        }
+        let live = Self::live_managed_workspaces().lock().map_err(|_| {
+            SandboxError::DestructionFailed("managed workspace registry unavailable".into())
+        })?;
+        let Ok(root) = std::fs::canonicalize(&legacy) else {
+            return Ok(0);
+        };
+        let mut removed = 0;
+        for path in retired {
+            let valid_leaf = path
+                .file_name()
+                .and_then(|leaf| leaf.to_str())
+                .is_some_and(|leaf| uuid::Uuid::parse_str(leaf).is_ok());
+            if !valid_leaf || path.parent() != Some(legacy.as_path()) {
+                continue;
+            }
+            let reclaim = || -> std::io::Result<bool> {
+                if !std::fs::symlink_metadata(path)?.is_dir() {
+                    return Ok(false);
+                }
+                let canonical = std::fs::canonicalize(path)?;
+                if canonical.parent() != Some(root.as_path()) || live.contains(&canonical) {
+                    return Ok(false);
+                }
+                std::fs::remove_dir_all(&canonical)?;
+                Ok(true)
+            };
+            match reclaim() {
+                Ok(done) => removed += usize::from(done),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(SandboxError::DestructionFailed(error.to_string())),
+            }
         }
         Ok(removed)
     }

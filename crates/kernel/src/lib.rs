@@ -2937,6 +2937,18 @@ impl AgentKernelImpl {
         self.sandbox_manager
             .reconcile_managed_workspaces(&active_managed_workspaces)
             .map_err(KernelError::Sandbox)?;
+        // Workspaces recorded under the legacy shared root are not swept, so
+        // reclaim the ones whose agents are no longer live explicitly.
+        let retired_managed_workspaces = persisted
+            .iter()
+            .filter_map(|record| record.sandbox_config_json.as_deref())
+            .filter_map(|serialized| serde_json::from_str::<SandboxConfig>(serialized).ok())
+            .map(|config| config.workspace_dir)
+            .filter(|path| !active_managed_workspaces.contains(path))
+            .collect::<std::collections::HashSet<_>>();
+        self.sandbox_manager
+            .reclaim_legacy_managed_workspaces(&retired_managed_workspaces)
+            .map_err(KernelError::Sandbox)?;
         let mut restored = Vec::new();
         for p in persisted {
             // An explicit reconciliation pass may run after boot. Treat an

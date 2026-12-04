@@ -1223,6 +1223,37 @@ pub struct OrchestratorSettings {
     pub max_depth: Option<u32>,
     /// Sub-agents one agent may run at a time.
     pub max_fan_out: Option<u32>,
+    /// Repair rounds after a failed verification (default 2; 0 disables
+    /// repairs).
+    pub max_repair_rounds: Option<u32>,
+    /// Longest the orchestrator waits for a rate-limit window before it
+    /// gives up, in seconds (default 120; 0 never waits).
+    pub max_rate_limit_wait_secs: Option<u64>,
+    /// `[orchestrator.verifier]`: the independent verifier.
+    pub verifier: VerifierSettings,
+}
+
+/// `[orchestrator.verifier]`: the agent that checks the done-contract.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct VerifierSettings {
+    /// Provider the verifier runs on; the worker's when unset.
+    pub provider: Option<String>,
+    /// Model the verifier must be served by. A provider serves one
+    /// configured model, so this is checked against the provider, not
+    /// selected: a mismatch leaves the model-judged checks not verified.
+    pub model: Option<String>,
+    /// Let the verifier run the commands the done-contract declares
+    /// (`command_succeeds`, `tests_pass`). Off by default. Even when on, a
+    /// command runs only if the contract was part of the approved plan, on a
+    /// private copy of the workspace, without network.
+    pub allow_commands: bool,
+    /// Model rounds the verifier may take.
+    pub max_steps: Option<u32>,
+    /// Provider tokens the verifier may use.
+    pub max_tokens: Option<u32>,
+    /// Wall-clock seconds the verifier may take.
+    pub wall_time_secs: Option<u64>,
 }
 
 /// Resource budgets applied at agent creation and to the shared rate limiter.

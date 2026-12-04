@@ -104,6 +104,10 @@ const HIGH_RISK_OPS: &[&str] = &[
     "sudo",
 ];
 
+/// Permission profile of an independent verifier that may run done-contract
+/// commands: the read-only profile plus `launch`.
+pub(crate) const VERIFIER_PROFILE: &str = "verifier";
+
 /// Concrete permission system implementation.
 pub struct PermissionManager {
     /// Predefined and custom profiles.
@@ -382,6 +386,32 @@ impl PermissionManager {
                 rules: vec![], // Empty rules = allow everything
             },
         );
+
+        // Verifier: what read-only may do, plus launching a program. It is
+        // assigned only to an independent verifier whose parent may itself
+        // launch programs (see `spawn_verifier_agent`); the syscall gate's
+        // lockdown stage, an exact approval and the verification sandbox
+        // decide which program, if any, actually runs.
+        let mut rules = self
+            .profiles
+            .get("read-only")
+            .expect("predefined profile")
+            .rules
+            .clone();
+        rules.push(PermissionRule {
+            resource_type: ResourceType::Application,
+            operations: vec!["launch".to_string()],
+            targets: None,
+            decision: AccessDecision::Allowed,
+        });
+        self.profiles.insert(
+            VERIFIER_PROFILE.to_string(),
+            PermissionProfile {
+                id: VERIFIER_PROFILE.to_string(),
+                name: "Verifier".to_string(),
+                rules,
+            },
+        );
     }
 
     fn matches_glob(pattern: &str, target: &str) -> bool {
@@ -605,6 +635,36 @@ mod tests {
             mgr.check_access(id, &ResourceType::Filesystem, "write", None),
             AccessDecision::Allowed
         );
+    }
+
+    #[test]
+    fn the_verifier_profile_is_read_only_plus_launch() {
+        let mgr = PermissionManager::new();
+        let id = uuid::Uuid::new_v4();
+        mgr.assign_profile(id, &VERIFIER_PROFILE.to_string());
+        for (resource, operation, expected) in [
+            (ResourceType::Filesystem, "read", AccessDecision::Allowed),
+            (ResourceType::Filesystem, "list", AccessDecision::Allowed),
+            (ResourceType::Application, "launch", AccessDecision::Allowed),
+            (ResourceType::Filesystem, "write", AccessDecision::Denied),
+            (ResourceType::Filesystem, "edit", AccessDecision::Denied),
+            // High-risk operations ask for approval under every profile but
+            // full-access; the verifier is no exception and gets no grant.
+            (
+                ResourceType::Filesystem,
+                "delete",
+                AccessDecision::RequiresApproval,
+            ),
+            (ResourceType::Network, "post", AccessDecision::Denied),
+            (ResourceType::Ipc, "send", AccessDecision::Denied),
+            (ResourceType::Memory, "store", AccessDecision::Denied),
+        ] {
+            assert_eq!(
+                mgr.check_access(id, &resource, operation, None),
+                expected,
+                "{resource:?} {operation}"
+            );
+        }
     }
 
     #[test]

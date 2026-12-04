@@ -465,6 +465,11 @@ impl ReceiptSigner {
         }
     }
 
+    /// Sign an already domain-separated message with the installation key.
+    pub(crate) fn sign_message(&self, message: &[u8]) -> signature::Signature {
+        self.key_pair.sign(message)
+    }
+
     /// Sign a receipt under [`RECEIPT_SIGNING_DOMAIN`].
     pub fn sign(&self, receipt: &RunReceipt) -> Result<SignedReceipt, ReceiptError> {
         self.sign_in_domain(receipt, RECEIPT_SIGNING_DOMAIN)
@@ -1622,6 +1627,13 @@ impl crate::AgentKernelImpl {
         verify_receipt_chain(&borrowed, &[self.receipt_public_key()?], true)
     }
 }
+
+mod verification;
+pub use verification::{
+    verify_verification_record, SignedVerificationRecord, VerificationCheck, VerificationEvidence,
+    VerificationRecord, VerifiedVerificationRecord, VERIFICATION_RECORD_FORMAT,
+    VERIFICATION_RECORD_SCHEMA_VERSION, VERIFICATION_RECORD_SIGNING_DOMAIN,
+};
 
 #[cfg(test)]
 #[path = "receipt_tests.rs"]

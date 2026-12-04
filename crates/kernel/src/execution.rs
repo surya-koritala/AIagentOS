@@ -230,6 +230,21 @@ impl ToolOutcome {
     }
 }
 
+/// What one turn offers the model, when it differs from the default (every
+/// tool the gate could admit, free-form text).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TurnShape {
+    /// Names of the tools to offer. `None` offers the default set; an empty
+    /// list offers none. This only trims what is *sent*: every call is still
+    /// authorized by the syscall gate, and a tool that is not offered is not
+    /// thereby forbidden.
+    pub tools: Option<Vec<String>>,
+    /// Hold the reply to this JSON schema. Applies only when no tool is
+    /// offered, and only to sessions that implement
+    /// [`LlmSession::send_structured`](crate::connector::LlmSession::send_structured).
+    pub structured: Option<crate::connector::StructuredOutput>,
+}
+
 /// A budget that can end a turn before the model finishes on its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TurnBudget {
@@ -638,6 +653,11 @@ pub struct AgentExecutor {
     turn_messages_before: Option<usize>,
     /// Digest of the current turn's user message.
     turn_user_digest: Option<String>,
+    /// Standing limit on the tool definitions offered to the model. `None`
+    /// offers everything the gate could admit.
+    offered_tools: Option<Vec<String>>,
+    /// Shape of the turn being run, when the caller asked for one.
+    turn_shape: Option<TurnShape>,
     #[allow(dead_code)]
     system_prompt: String,
 }
@@ -717,8 +737,44 @@ impl AgentExecutor {
             turn_id: String::new(),
             turn_messages_before: None,
             turn_user_digest: None,
+            offered_tools: None,
+            turn_shape: None,
             system_prompt,
         }
+    }
+
+    /// Limit the tool definitions offered to the model in every later turn to
+    /// these names (`None` lifts the limit). Fewer definitions means fewer
+    /// prompt tokens charged per request. Authorization is unchanged: the
+    /// gate still decides every call.
+    pub fn set_offered_tools(&mut self, tools: Option<Vec<String>>) {
+        self.offered_tools = tools;
+    }
+
+    /// Shape the next turn (see [`TurnShape`]); `None` restores the default.
+    /// The caller clears it when the turn is over.
+    pub fn set_turn_shape(&mut self, shape: Option<TurnShape>) {
+        self.turn_shape = shape;
+    }
+
+    /// Whether the session's model accepts JSON-schema constrained output.
+    pub fn supports_structured_output(&self) -> bool {
+        self.session
+            .model_info()
+            .is_some_and(|info| info.capabilities.json_schema_output)
+    }
+
+    /// The schema the current round's reply must conform to, if any.
+    fn structured_output(
+        &self,
+        tools: &[crate::connector::ToolDefinition],
+    ) -> Option<&crate::connector::StructuredOutput> {
+        if !tools.is_empty() {
+            return None;
+        }
+        self.turn_shape
+            .as_ref()
+            .and_then(|shape| shape.structured.as_ref())
     }
 
     /// Test-only constructor that wires an explicitly *unconfined* gate, for
@@ -1531,10 +1587,18 @@ impl AgentExecutor {
     ) -> Result<TurnResult, KernelError> {
         // Offer only tools the gate could admit for this agent. Every call is
         // still authorized by the gate when it is made.
-        let tools = self
+        let mut tools = self
             .tool_registry
             .offered_definitions_for_agent(&self.syscall_gate, self.agent_id)
             .await;
+        let limit = self
+            .turn_shape
+            .as_ref()
+            .and_then(|shape| shape.tools.as_ref())
+            .or(self.offered_tools.as_ref());
+        if let Some(limit) = limit {
+            tools.retain(|tool| limit.contains(&tool.name));
+        }
         let mut turn = TurnState {
             user_message,
             tool_calls_made: seed_tool_calls,
@@ -2074,9 +2138,13 @@ impl AgentExecutor {
         }
         // Filter messages: remove tool results that don't have a preceding tool_calls message
         let clean_messages = self.clean_messages();
+        let structured = self.structured_output(tools).cloned();
         let estimated_input_tokens = self
             .estimate_prompt_tokens(&clean_messages)
-            .saturating_add(self.accounted_tool_tokens(tools));
+            .saturating_add(self.accounted_tool_tokens(tools))
+            .saturating_add(structured.as_ref().map_or(0, |output| {
+                Self::conservative_serialized_tokens(&output.schema)
+            }));
         let estimated_admission_tokens =
             estimated_input_tokens.saturating_add(self.max_output_tokens_per_request);
         let provider_attempt_budget = self.session.max_provider_attempts().max(1);
@@ -2264,18 +2332,34 @@ impl AgentExecutor {
             let started = std::time::Instant::now();
             let (provider_events_tx, mut provider_events_rx) =
                 mpsc::channel(crate::wire_io::STREAM_EVENT_BUFFER_CAPACITY);
-            let send = self.session.send_streaming_events_controlled(
-                clean_messages.clone(),
-                tools,
-                crate::connector::LlmRequestOptions {
-                    max_output_tokens: (self.max_output_tokens_per_request > 0)
-                        .then_some(self.max_output_tokens_per_request),
-                    timeout: self.provider_request_timeout,
-                },
-                &self.cancel_token,
-                crate::connector::ProviderEventSink::new(provider_events_tx),
-            );
-            tokio::pin!(send);
+            let options = crate::connector::LlmRequestOptions {
+                max_output_tokens: (self.max_output_tokens_per_request > 0)
+                    .then_some(self.max_output_tokens_per_request),
+                timeout: self.provider_request_timeout,
+            };
+            // Same admission, budget and accounting either way; only the
+            // request sent to the provider differs.
+            let mut send: futures_core::future::BoxFuture<
+                '_,
+                Result<crate::connector::LlmResponse, crate::ConnectorError>,
+            > = match &structured {
+                Some(output) => {
+                    drop(provider_events_tx);
+                    self.session.send_structured(
+                        clean_messages.clone(),
+                        output,
+                        options,
+                        &self.cancel_token,
+                    )
+                }
+                None => self.session.send_streaming_events_controlled(
+                    clean_messages.clone(),
+                    tools,
+                    options,
+                    &self.cancel_token,
+                    crate::connector::ProviderEventSink::new(provider_events_tx),
+                ),
+            };
             let mut provider_events_open = true;
             let result = loop {
                 tokio::select! {

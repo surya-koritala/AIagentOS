@@ -59,6 +59,36 @@ impl Default for ChildBudget {
     }
 }
 
+/// The independent verifier.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VerifierConfig {
+    /// Provider the verifier runs on; the worker's when `None`.
+    pub provider: Option<String>,
+    /// Model the verifier must be served by (checked, not selected).
+    pub model: Option<String>,
+    /// Let the verifier run the done-contract's commands. Even then a
+    /// command runs only when the contract was part of the approved plan.
+    pub allow_commands: bool,
+    /// The verifier's own budget.
+    pub budget: ChildBudget,
+}
+
+impl Default for VerifierConfig {
+    fn default() -> Self {
+        Self {
+            provider: None,
+            model: None,
+            allow_commands: false,
+            budget: ChildBudget {
+                max_steps: 12,
+                max_tool_calls: 40,
+                max_tokens: 100_000,
+                wall_time: Duration::from_secs(300),
+            },
+        }
+    }
+}
+
 /// Orchestrator policy knobs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HarnessConfig {
@@ -75,6 +105,13 @@ pub struct HarnessConfig {
     pub max_question_rounds: u32,
     /// Budget of each sub-agent.
     pub child_budget: ChildBudget,
+    /// The independent verifier.
+    pub verifier: VerifierConfig,
+    /// Repair rounds after a failed verification (0 disables repairs).
+    pub max_repair_rounds: u32,
+    /// Longest total wait for rate-limit windows on one model request; a
+    /// longer wait fails the request. Zero never waits.
+    pub max_rate_limit_wait: Duration,
 }
 
 impl Default for HarnessConfig {
@@ -86,6 +123,9 @@ impl Default for HarnessConfig {
             max_fan_out: 4,
             max_question_rounds: 3,
             child_budget: ChildBudget::default(),
+            verifier: VerifierConfig::default(),
+            max_repair_rounds: 2,
+            max_rate_limit_wait: Duration::from_secs(120),
         }
     }
 }
@@ -111,6 +151,32 @@ impl HarnessConfig {
                 return Err("max_fan_out must be greater than zero".into());
             }
             config.max_fan_out = max_fan_out as usize;
+        }
+        if let Some(rounds) = settings.max_repair_rounds {
+            config.max_repair_rounds = rounds;
+        }
+        if let Some(seconds) = settings.max_rate_limit_wait_secs {
+            config.max_rate_limit_wait = Duration::from_secs(seconds);
+        }
+        let verifier = &settings.verifier;
+        let named = |value: &Option<String>| value.clone().filter(|value| !value.trim().is_empty());
+        config.verifier.provider = named(&verifier.provider);
+        config.verifier.model = named(&verifier.model);
+        config.verifier.allow_commands = verifier.allow_commands;
+        if let Some(max_steps) = verifier.max_steps {
+            if max_steps == 0 {
+                return Err("verifier.max_steps must be greater than zero".into());
+            }
+            config.verifier.budget.max_steps = max_steps;
+        }
+        if let Some(max_tokens) = verifier.max_tokens {
+            config.verifier.budget.max_tokens = max_tokens;
+        }
+        if let Some(seconds) = verifier.wall_time_secs {
+            if seconds == 0 {
+                return Err("verifier.wall_time_secs must be greater than zero".into());
+            }
+            config.verifier.budget.wall_time = Duration::from_secs(seconds);
         }
         Ok(config)
     }

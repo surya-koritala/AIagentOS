@@ -12,7 +12,8 @@
 //! - [`docs`], [`workspace`] — the session workspace documents.
 //! - [`state`] — the state machine, commands and events.
 //! - [`orchestrator`] — the driver.
-//! - [`verify`] — the done-contract verifier hook.
+//! - [`verify`] — the independent verifier of the done-contract.
+//! - [`wait`] — waiting out rate limits.
 //! - [`render`] — plain-text rendering for terminals.
 //!
 //! See `docs/HARNESS.md`.
@@ -28,16 +29,19 @@ pub mod structured;
 mod subagent;
 pub mod triage;
 pub mod verify;
+pub mod wait;
 pub mod workspace;
 
 pub use config::{AutoApprove, ChildBudget, HarnessConfig};
 pub use orchestrator::{Orchestrator, OrchestratorError};
 pub use port::{AgentId, InProcessKernel, KernelPort};
 pub use state::{
-    ApprovalRequest, FinalReport, Mode, OrchestratorCommand, OrchestratorEvent, Outcome, Phase,
-    Report, RunResult, SubagentResult, SubagentStatus,
+    ApprovalRequest, CheckResult, EvidenceKind, EvidenceRef, FinalReport, Mode,
+    OrchestratorCommand, OrchestratorEvent, Outcome, Phase, Report, RunResult, SubagentResult,
+    SubagentStatus, Verdict, VerificationSummary,
 };
-pub use verify::{BuiltinVerifier, Verifier};
+pub use verify::{IndependentVerifier, VerificationRun, Verifier, VerifyRequest};
+pub use wait::{CancelHandle, RateLimitWaiter};
 pub use workspace::SessionWorkspace;
 
 /// `sha256:<hex>` of `bytes`.

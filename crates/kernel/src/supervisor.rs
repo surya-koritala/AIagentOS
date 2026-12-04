@@ -38,6 +38,21 @@ pub struct SubagentSpec {
     pub drop_capabilities: Vec<String>,
 }
 
+/// What to start an independent verifier with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifierSpec {
+    /// Agent name (shown in listings and audit records).
+    pub name: String,
+    /// One-line task description stored on the agent record.
+    pub task: String,
+    /// Provider to run the verifier on; `None` uses the parent's.
+    pub llm_provider: Option<String>,
+    /// Model the verifier must be served by; `None` accepts the provider's
+    /// configured model. A provider serves one configured model, so this is
+    /// checked, not selected: a mismatch refuses the spawn.
+    pub model: Option<String>,
+}
+
 /// Per-turn limits applied to one agent's executor. `None` keeps the kernel
 /// default for that limit.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -87,6 +102,83 @@ impl AgentKernelImpl {
         parent: AgentId,
         spec: SubagentSpec,
     ) -> Result<AgentId, KernelError> {
+        self.spawn_child(parent, spec, None).await
+    }
+
+    /// Start an independent verifier of `parent`'s work. Linux analogue: a
+    /// `clone` into a read-only mount namespace with an emptied bounding set.
+    ///
+    /// The verifier has a fresh conversation, the `read-only` profile, and is
+    /// **always** locked down (research mode), whether or not the parent is:
+    /// the gate refuses every state-changing tool. It has no supervisor, so
+    /// `spawn_agent` and `ask_parent` do nothing. Its sandbox is a
+    /// verification view: a command it is allowed to run (see
+    /// [`grant_verification_commands`](Self::grant_verification_commands))
+    /// runs on a private copy of the workspace, without network.
+    pub async fn spawn_verifier_agent(
+        &self,
+        parent: AgentId,
+        spec: VerifierSpec,
+    ) -> Result<AgentId, KernelError> {
+        let conversation = match self.syscall_gate.run_mode(parent) {
+            Some(mode) => mode.conversation,
+            None => self.agent_conversation_id(parent).await?,
+        };
+        let child = self
+            .spawn_child(
+                parent,
+                SubagentSpec {
+                    name: spec.name,
+                    task: spec.task,
+                    read_only: true,
+                    drop_capabilities: Vec::new(),
+                },
+                Some((spec.llm_provider, conversation)),
+            )
+            .await?;
+        let finish = async {
+            self.sandbox_manager
+                .set_verification_view(child)
+                .map_err(KernelError::Sandbox)?;
+            if let Some(model) = spec.model.as_deref() {
+                let executor = self.ensure_executor(child).await?;
+                let served = executor.lock().await.model_id().to_string();
+                if served != model {
+                    return Err(policy(format!(
+                        "the verifier provider serves model {served:?}, not the configured {model:?}"
+                    )));
+                }
+            }
+            Ok(())
+        };
+        if let Err(error) = finish.await {
+            let _ = self.kill_agent(child).await;
+            return Err(error);
+        }
+        Ok(child)
+    }
+
+    /// Let verifier `child` run the done-contract's commands of `parent`'s
+    /// approved plan. Refused unless `parent` currently holds a plan
+    /// approval; lapses when that approval does. The verifier stays locked
+    /// down for everything else, and each command still needs its own exact,
+    /// single-use approval ([`approve_tool_call`](Self::approve_tool_call)).
+    pub fn grant_verification_commands(
+        &self,
+        parent: AgentId,
+        child: AgentId,
+    ) -> Result<(), KernelError> {
+        self.syscall_gate
+            .delegate_verification(parent, child)
+            .map_err(approval_error)
+    }
+
+    async fn spawn_child(
+        &self,
+        parent: AgentId,
+        spec: SubagentSpec,
+        verifier: Option<(Option<String>, String)>,
+    ) -> Result<AgentId, KernelError> {
         if spec.name.is_empty() || spec.name.len() > 256 {
             return Err(policy("invalid sub-agent name"));
         }
@@ -116,11 +208,14 @@ impl AgentKernelImpl {
         let config = AgentConfig {
             name: spec.name,
             task: spec.task,
-            llm_provider: parent_config.llm_provider.clone(),
+            llm_provider: verifier
+                .as_ref()
+                .and_then(|(provider, _)| provider.clone())
+                .unwrap_or_else(|| parent_config.llm_provider.clone()),
             permission_profile: if spec.read_only {
                 "read-only".to_string()
             } else {
-                parent_profile
+                parent_profile.clone()
             },
             priority: parent_config.priority,
             sandbox_config: Some(sandbox_config),
@@ -152,9 +247,27 @@ impl AgentKernelImpl {
                     capabilities.grant(bit);
                 }
             }
-            self.syscall_gate.set_capabilities(child, capabilities);
-            if let Some(mode) = self.syscall_gate.run_mode(parent) {
-                self.enter_research_mode(child, &mode.conversation)?;
+            match &verifier {
+                Some((_, conversation)) => {
+                    // The only use a verifier has for CAP_EXEC is a
+                    // done-contract command, which the lockdown stage admits
+                    // solely under a verification grant.
+                    if parent_info
+                        .capabilities
+                        .iter()
+                        .any(|name| name == "CAP_EXEC")
+                    {
+                        capabilities.grant(CapabilitySet::CAP_EXEC);
+                    }
+                    self.syscall_gate.set_capabilities(child, capabilities);
+                    self.enter_research_mode(child, conversation)?;
+                }
+                None => {
+                    self.syscall_gate.set_capabilities(child, capabilities);
+                    if let Some(mode) = self.syscall_gate.run_mode(parent) {
+                        self.enter_research_mode(child, &mode.conversation)?;
+                    }
+                }
             }
             Ok(())
         };
@@ -162,7 +275,38 @@ impl AgentKernelImpl {
             let _ = self.kill_agent(child).await;
             return Err(error);
         }
-        self.set_supervised(child, true);
+        if verifier.is_some()
+            && parent_info
+                .capabilities
+                .iter()
+                .any(|name| name == "CAP_EXEC")
+        {
+            // A done-contract command is judged by the MAC policy under the
+            // label of the agent whose plan contained it: the operator's
+            // `exec` rules for that profile decide, as they did for the
+            // work itself. The read-only MAC label would deny every command.
+            // Capabilities and the lockdown stage, which run first, still
+            // confine the verifier to read-only tools plus granted commands.
+            if let Some(pid) = self.syscall_gate.pid_of(child) {
+                self.syscall_gate
+                    .label_mac_agent(pid, format!("profile:{parent_profile}"))
+                    .await;
+            }
+            // Likewise the resource broker's profile check: read-only plus
+            // `launch`, and only when the parent may launch programs itself.
+            use crate::permissions::PermissionSystem as _;
+            let parent_may_launch = self.permission_manager.check_access(
+                parent,
+                &crate::resources::ResourceType::Application,
+                "launch",
+                None,
+            ) != crate::permissions::AccessDecision::Denied;
+            if parent_may_launch {
+                self.permission_manager
+                    .assign_profile(child, &crate::permissions::VERIFIER_PROFILE.to_string());
+            }
+        }
+        self.set_supervised(child, verifier.is_none());
         Ok(child)
     }
 

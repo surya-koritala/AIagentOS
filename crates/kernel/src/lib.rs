@@ -5665,7 +5665,7 @@ impl AgentKernelImpl {
         agent_id: AgentId,
         message: &str,
     ) -> Result<AgentOutput, KernelError> {
-        self.send_message_inner(agent_id, message, None, None, None)
+        self.send_message_inner(agent_id, message, None, None, None, None)
             .await
     }
 
@@ -5702,8 +5702,77 @@ impl AgentKernelImpl {
             Some(request_id.to_string()),
             Some(events),
             request_fence,
+            None,
         )
         .await
+    }
+
+    /// [`send_message_stream`](Self::send_message_stream) with a
+    /// [`TurnShape`](crate::execution::TurnShape): the turn offers only the
+    /// named tools (none, for an empty list) and, when a schema is given and
+    /// no tool is offered, holds the reply to that schema. Everything else is
+    /// the ordinary turn path: lifecycle, turn admission, token and cost
+    /// budgets, rate limits, the receipt and the saved conversation.
+    ///
+    /// A schema is refused up front when the agent's model does not report
+    /// JSON-schema output or tools would be offered with it.
+    pub async fn send_message_shaped(
+        &self,
+        agent_id: AgentId,
+        message: &str,
+        request_id: &str,
+        shape: crate::execution::TurnShape,
+        events: tokio::sync::mpsc::Sender<crate::execution::StreamEvent>,
+    ) -> Result<AgentOutput, KernelError> {
+        if request_id.is_empty() || request_id.len() > 128 {
+            return Err(KernelError::Policy(
+                "request id must contain 1..=128 bytes".into(),
+            ));
+        }
+        if shape.structured.is_some() {
+            if shape.tools.as_ref().is_none_or(|tools| !tools.is_empty()) {
+                return Err(KernelError::Policy(
+                    "a structured turn must offer no tools".into(),
+                ));
+            }
+            if !self.agent_supports_structured_output(agent_id).await? {
+                return Err(KernelError::Policy(
+                    "the agent's model does not report JSON-schema output".into(),
+                ));
+            }
+        }
+        self.send_message_inner(
+            agent_id,
+            message,
+            Some(request_id.to_string()),
+            Some(events),
+            None,
+            Some(shape),
+        )
+        .await
+    }
+
+    /// Whether `agent_id`'s model reports JSON-schema constrained output.
+    pub async fn agent_supports_structured_output(
+        &self,
+        agent_id: AgentId,
+    ) -> Result<bool, KernelError> {
+        let executor = self.ensure_executor(agent_id).await?;
+        let executor = executor.lock().await;
+        Ok(executor.supports_structured_output())
+    }
+
+    /// Limit the tool definitions offered to `agent_id`'s model in every
+    /// later turn to `tools` (`None` lifts the limit). This trims the prompt;
+    /// it grants and forbids nothing — the gate still decides every call.
+    pub async fn set_agent_offered_tools(
+        &self,
+        agent_id: AgentId,
+        tools: Option<Vec<String>>,
+    ) -> Result<(), KernelError> {
+        let executor = self.ensure_executor(agent_id).await?;
+        executor.lock().await.set_offered_tools(tools);
+        Ok(())
     }
 
     /// Declare whether a user is attached who can answer `ask_user`
@@ -5921,6 +5990,7 @@ impl AgentKernelImpl {
         request_id: Option<String>,
         events: Option<tokio::sync::mpsc::Sender<crate::execution::StreamEvent>>,
         request_fence: Option<ActiveRequestFence>,
+        shape: Option<crate::execution::TurnShape>,
     ) -> Result<AgentOutput, KernelError> {
         // Serialize executor creation against pause/stop/kill and reject work
         // unless the agent is currently runnable.
@@ -6048,7 +6118,9 @@ impl AgentKernelImpl {
         executor.set_user_interactive(self.user_interactive());
         executor.set_supervised(self.is_supervised(agent_id));
         executor.set_dry_run(self.dry_run(agent_id));
+        executor.set_turn_shape(shape);
         let run_result = executor.run_resumable(message).await;
+        executor.set_turn_shape(None);
         executor.clear_event_channel();
         executor.set_turn_observer(None);
         drop(registration);

@@ -1852,7 +1852,7 @@ impl SyscallGate {
         //     namespace visibility (a hidden tool stays indistinguishable from
         //     a missing one) and before capability, MAC and per-tool approval,
         //     so the model is told the real reason: the plan is not approved.
-        if !read_only && !agent.plan_gate.admits_changes() {
+        if !agent.plan_gate.admits(tool_name, read_only) {
             self.denied_approval.fetch_add(1, Ordering::Relaxed);
             let denial = GateDenial::ChangeRequiresPlanApproval {
                 tool: tool_name.to_string(),

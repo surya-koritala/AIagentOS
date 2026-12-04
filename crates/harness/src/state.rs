@@ -6,7 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::docs::{CheckStatus, Finding, PlanStep, StepKind, StepStatus};
+use crate::docs::{CheckKind, CheckStatus, Finding, PlanStep, StepKind, StepStatus};
 use crate::port::AgentId;
 
 /// How much process a request gets.
@@ -91,7 +91,7 @@ impl Phase {
                 | (Report, AwaitApproval | Execute | Verify)
                 | (AwaitApproval, Execute | Plan | Final)
                 | (Execute, Verify | AskUser | AwaitApproval)
-                | (Verify, Final)
+                | (Verify, Final | Plan | AwaitApproval)
         )
     }
 }
@@ -211,6 +211,10 @@ pub struct SubagentResult {
     /// How the first attempt ended, when there was a retry.
     #[serde(default)]
     pub first_attempt: Option<String>,
+    /// Set by a repair step that cannot fix the failing checks within the
+    /// approved plan: the reason a new plan (and approval) is needed.
+    #[serde(default)]
+    pub needs_replan: Option<String>,
 }
 
 /// "This is what we found, this is what we are going to do."
@@ -249,6 +253,35 @@ pub struct ApprovalRequest {
     pub prompt: String,
 }
 
+/// What a piece of evidence refers to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EvidenceKind {
+    /// A tool call the verifier made in its own turn (validated against the
+    /// turn's receipt).
+    ToolCall,
+    /// A file a check read through a gated read-only tool.
+    File,
+    /// A command a check ran.
+    Command,
+}
+
+/// One validated piece of evidence behind a verdict.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EvidenceRef {
+    /// What it refers to.
+    pub kind: EvidenceKind,
+    /// The tool call id, the path, or the command line.
+    pub reference: String,
+    /// `sha256:<hex>` of what was observed, when there is one.
+    #[serde(default)]
+    pub digest: Option<String>,
+}
+
+fn default_check_kind() -> CheckKind {
+    CheckKind::StateAssertion
+}
+
 /// The outcome of one done-contract check.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CheckResult {
@@ -256,10 +289,84 @@ pub struct CheckResult {
     pub id: String,
     /// What must be true.
     pub description: String,
-    /// The verdict.
+    /// The verdict. A manual check is never `Passed`.
     pub status: CheckStatus,
     /// What was observed, or why it could not be verified.
     pub evidence: String,
+    /// The kind of check.
+    #[serde(default = "default_check_kind")]
+    pub kind: CheckKind,
+    /// Whether the check is left to a person.
+    #[serde(default)]
+    pub manual: bool,
+    /// Validated evidence references.
+    #[serde(default)]
+    pub refs: Vec<EvidenceRef>,
+}
+
+/// The overall verdict of a verification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Verdict {
+    /// Every check that is not manual passed, and at least one did.
+    Verified,
+    /// At least one check failed.
+    Failed,
+    /// Nothing failed, but at least one non-manual check could not be
+    /// verified.
+    PartiallyVerified,
+}
+
+impl Verdict {
+    /// The verdict that follows from `checks`.
+    pub fn of(checks: &[CheckResult]) -> Self {
+        if checks
+            .iter()
+            .any(|check| check.status == CheckStatus::Failed)
+        {
+            Verdict::Failed
+        } else if checks
+            .iter()
+            .all(|check| check.manual || check.status == CheckStatus::Passed)
+            && checks
+                .iter()
+                .any(|check| check.status == CheckStatus::Passed)
+        {
+            Verdict::Verified
+        } else {
+            Verdict::PartiallyVerified
+        }
+    }
+
+    /// `verified`, `failed` or `partially_verified`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Verdict::Verified => "verified",
+            Verdict::Failed => "failed",
+            Verdict::PartiallyVerified => "partially_verified",
+        }
+    }
+}
+
+/// Who verified, and where the signed record is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VerificationSummary {
+    /// The overall verdict.
+    pub verdict: Verdict,
+    /// Repair rounds that were run.
+    pub repair_rounds: u32,
+    /// The verifier agent of the last verification, when one was started.
+    pub verifier: Option<AgentId>,
+    /// The provider it ran on.
+    pub verifier_provider: Option<String>,
+    /// The model it ran on (from its turn receipt).
+    pub verifier_model: Option<String>,
+    /// Where the list of changed files came from (`receipts` or `findings`).
+    pub files_source: String,
+    /// Id of the signed verification record, when it could be signed.
+    pub record_id: Option<String>,
+    /// `sha256:<hex>` of the signed record.
+    pub record_hash: Option<String>,
 }
 
 /// One step in the final report.
@@ -287,6 +394,9 @@ pub enum RunResult {
     Completed,
     /// The plan was carried out with failed or skipped steps.
     CompletedWithFailures,
+    /// The plan was carried out but verification found a failing check that
+    /// the repair rounds did not fix.
+    Failed,
     /// The user rejected the plan; nothing was changed.
     Rejected,
 }
@@ -304,11 +414,20 @@ pub struct FinalReport {
     pub summary: String,
     /// The steps and how each ended.
     pub steps: Vec<StepSummary>,
-    /// Checks that were run and passed or failed.
+    /// Done: checks an independent verification passed, with evidence.
     pub verified: Vec<CheckResult>,
-    /// Checks that were not verified, each with the reason.
+    /// Checks that failed.
+    #[serde(default)]
+    pub failed: Vec<CheckResult>,
+    /// Checks that could not be verified, each with the reason.
     pub not_verified: Vec<CheckResult>,
-    /// Files changed.
+    /// Checks left to the user. Never passed automatically.
+    #[serde(default)]
+    pub manual_checks: Vec<CheckResult>,
+    /// The verification, when the done-contract was checked.
+    #[serde(default)]
+    pub verification: Option<VerificationSummary>,
+    /// What changed: files.
     pub files_touched: Vec<String>,
     /// Problems: failed sub-agents, refused tool calls, skipped steps.
     pub problems: Vec<String>,
@@ -423,6 +542,34 @@ pub enum OrchestratorEvent {
         /// The request.
         request: ApprovalRequest,
     },
+    /// A model request hit a rate limit; the run waits and retries.
+    Waiting {
+        /// Why (the kernel's message).
+        reason: String,
+        /// When the request is retried (RFC 3339).
+        until: String,
+    },
+    /// An independent verifier was started.
+    VerifierStarted {
+        /// The verifier agent.
+        agent: AgentId,
+        /// 0 for the first verification, then the repair round it follows.
+        round: u32,
+    },
+    /// A verification ended.
+    Verified {
+        /// The verdict.
+        verdict: Verdict,
+        /// One result per check.
+        checks: Vec<CheckResult>,
+    },
+    /// Failing checks were sent back for repair.
+    RepairStarted {
+        /// The repair round, starting at 1.
+        round: u32,
+        /// The failing checks.
+        failing: Vec<CheckResult>,
+    },
     /// A plan was approved (by the user or by configuration).
     PlanApproved {
         /// The plan version.
@@ -528,6 +675,29 @@ pub struct OrchestratorState {
     /// The final report, once the run is over.
     #[serde(default)]
     pub final_report: Option<FinalReport>,
+    /// Repair rounds used for this request.
+    #[serde(default)]
+    pub repair_rounds: u32,
+    /// Failing checks waiting to be repaired.
+    #[serde(default)]
+    pub pending_repair: Vec<CheckResult>,
+    /// Whether any plan of this request was approved.
+    #[serde(default)]
+    pub ever_approved: bool,
+    /// The latest verification.
+    #[serde(default)]
+    pub verification: Option<VerificationSummary>,
+    /// Problems the verifier ran into (refused tool calls, an unsigned
+    /// record).
+    #[serde(default)]
+    pub verifier_problems: Vec<String>,
+    /// Files changed so far in this request, as observed from admitted tool
+    /// calls and as reported by the agents.
+    #[serde(default)]
+    pub changed_files: Vec<String>,
+    /// Agents that carried out steps of this request.
+    #[serde(default)]
+    pub worker_agents: Vec<AgentId>,
     /// The transitions taken, oldest first.
     #[serde(default)]
     pub history: Vec<Transition>,
@@ -551,6 +721,13 @@ impl Default for OrchestratorState {
             results: Vec::new(),
             children: Vec::new(),
             final_report: None,
+            repair_rounds: 0,
+            pending_repair: Vec::new(),
+            ever_approved: false,
+            verification: None,
+            verifier_problems: Vec::new(),
+            changed_files: Vec::new(),
+            worker_agents: Vec::new(),
             history: Vec::new(),
         }
     }

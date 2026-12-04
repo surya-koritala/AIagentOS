@@ -226,8 +226,11 @@ pub enum CheckKind {
     CommandSucceeds,
     /// A file exists.
     FileExists,
-    /// A file contains a text.
+    /// A file contains a text (a literal, or a regular expression when the
+    /// check says so).
     FileContains,
+    /// A file does not exist.
+    FileAbsent,
     /// A test command passes.
     TestsPass,
     /// A statement about the resulting state, for a verifier to judge.
@@ -276,6 +279,9 @@ pub struct Check {
     /// Text the file must contain (`file_contains`).
     #[serde(default)]
     pub pattern: Option<String>,
+    /// Treat `pattern` as a regular expression instead of a literal.
+    #[serde(default)]
+    pub regex: bool,
     /// Current status.
     #[serde(default)]
     pub status: CheckStatus,
@@ -294,10 +300,29 @@ impl Check {
             |value: &Option<String>| value.as_deref().is_some_and(|v| !v.trim().is_empty());
         match self.kind {
             CheckKind::CommandSucceeds | CheckKind::TestsPass => present(&self.command),
-            CheckKind::FileExists => present(&self.path),
+            CheckKind::FileExists | CheckKind::FileAbsent => present(&self.path),
             CheckKind::FileContains => present(&self.path) && present(&self.pattern),
             CheckKind::StateAssertion => false,
         }
+    }
+
+    /// Whether the check is a statement for the verifier agent to judge on
+    /// evidence (a `state_assertion` that is not left to a person).
+    pub fn is_judged(&self) -> bool {
+        self.kind == CheckKind::StateAssertion && !self.manual
+    }
+
+    /// Whether the check runs a command (which is not a read-only act).
+    pub fn runs_command(&self) -> bool {
+        matches!(self.kind, CheckKind::CommandSucceeds | CheckKind::TestsPass)
+    }
+
+    /// The kind as it is written in documents (`file_exists`, …).
+    pub fn kind_name(&self) -> String {
+        serde_json::to_value(self.kind)
+            .ok()
+            .and_then(|value| value.as_str().map(str::to_string))
+            .unwrap_or_default()
     }
 }
 
@@ -307,6 +332,49 @@ pub struct DoneContract {
     /// The checks.
     #[serde(default)]
     pub checks: Vec<Check>,
+}
+
+impl DoneContract {
+    /// Digest of what the contract demands: every check's content, without
+    /// its status or evidence. A plan records this digest and the plan's
+    /// approval covers it, so the contract cannot be changed after approval
+    /// without a new plan version.
+    pub fn identity_digest(&self) -> String {
+        #[derive(Serialize)]
+        struct CheckIdentity<'a> {
+            id: &'a str,
+            description: &'a str,
+            kind: CheckKind,
+            verify: &'a str,
+            manual: bool,
+            command: &'a Option<String>,
+            args: &'a [String],
+            path: &'a Option<String>,
+            pattern: &'a Option<String>,
+            regex: bool,
+        }
+        let identity: Vec<CheckIdentity<'_>> = self
+            .checks
+            .iter()
+            .map(|check| CheckIdentity {
+                id: &check.id,
+                description: &check.description,
+                kind: check.kind,
+                verify: &check.verify,
+                manual: check.manual,
+                command: &check.command,
+                args: &check.args,
+                path: &check.path,
+                pattern: &check.pattern,
+                regex: check.regex,
+            })
+            .collect();
+        crate::digest(
+            serde_json::to_string(&identity)
+                .unwrap_or_default()
+                .as_bytes(),
+        )
+    }
 }
 
 impl SessionDoc for DoneContract {
@@ -323,14 +391,11 @@ impl SessionDoc for DoneContract {
                 CheckStatus::Failed => "[!]",
                 CheckStatus::Pending | CheckStatus::NotVerified => "[ ]",
             };
-            let kind = serde_json::to_value(check.kind)
-                .ok()
-                .and_then(|value| value.as_str().map(str::to_string))
-                .unwrap_or_default();
+            let kind = check.kind_name();
             text.push_str(&format!(
                 "- {mark} **{}** ({kind}{}): {}\n  - Verify: {}\n",
                 check.id,
-                if check.is_runnable() { "" } else { ", manual" },
+                if check.manual { ", manual" } else { "" },
                 one_line(&check.description),
                 one_line(&check.verify),
             ));
@@ -426,6 +491,10 @@ pub struct Plan {
     /// Known risks.
     #[serde(default)]
     pub risks: Vec<String>,
+    /// [`DoneContract::identity_digest`] of the contract this plan is meant
+    /// to satisfy. Part of the approval digest.
+    #[serde(default)]
+    pub done_digest: Option<String>,
 }
 
 impl Plan {
@@ -450,6 +519,7 @@ impl Plan {
             steps: Vec<StepIdentity<'a>>,
             will_change: &'a [String],
             will_not_do: &'a [String],
+            done_digest: &'a Option<String>,
         }
         let identity = PlanIdentity {
             plan_version: self.plan_version,
@@ -469,6 +539,7 @@ impl Plan {
                 .collect(),
             will_change: &self.will_change,
             will_not_do: &self.will_not_do,
+            done_digest: &self.done_digest,
         };
         crate::digest(
             serde_json::to_string(&identity)
@@ -627,6 +698,10 @@ pub enum DecisionKind {
     Rejection,
     /// The orchestrator answered a sub-agent's question.
     ParentAnswer,
+    /// An independent verification of the done-contract ended.
+    Verification,
+    /// Failing checks were sent back to be repaired.
+    Repair,
 }
 
 /// One decision.

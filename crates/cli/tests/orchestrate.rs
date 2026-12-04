@@ -228,7 +228,13 @@ async fn headless_run_with_auto_approve_finishes_with_status_zero() {
     let text = String::from_utf8(out).unwrap();
     assert_eq!(code, 0, "{text}");
     assert!(text.contains("== Final report =="));
-    assert!(text.contains("[passed] c1"));
+    assert!(text.contains("Verification: verified"), "{text}");
+    let done = text
+        .split("Done (verified against the real state):")
+        .nth(1)
+        .and_then(|rest| rest.split("Failed:").next())
+        .unwrap_or_default();
+    assert!(done.contains("c1 — the note exists"), "{text}");
     assert_eq!(
         std::fs::read_to_string(workspace.join("notes.txt")).unwrap(),
         "hello"

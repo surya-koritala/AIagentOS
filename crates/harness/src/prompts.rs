@@ -17,6 +17,10 @@ pub const STEP: &str = include_str!("../prompts/step.md");
 pub const ANSWER_CHILD: &str = include_str!("../prompts/answer_child.md");
 /// Report findings and the proposal.
 pub const REPORT: &str = include_str!("../prompts/report.md");
+/// The independent verifier's page.
+pub const VERIFY: &str = include_str!("../prompts/verify.md");
+/// A repair step after a failed verification.
+pub const REPAIR_STEP: &str = include_str!("../prompts/repair_step.md");
 /// Ask for an unreadable reply again.
 pub const REPAIR: &str = include_str!("../prompts/repair.md");
 
@@ -74,6 +78,8 @@ mod tests {
             STEP,
             ANSWER_CHILD,
             REPORT,
+            VERIFY,
+            REPAIR_STEP,
         ] {
             assert!(prompt.starts_with("[orchestrator phase: "), "{prompt}");
             assert!(prompt.contains("```json"), "{prompt}");

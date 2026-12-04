@@ -4714,6 +4714,7 @@ dependencies = [
  "serde",
  "serde_json",
  "starlings-adapters",
+ "starlings-harness",
  "starlings-kernel",
  "starlings-sdk",
  "tempfile",
@@ -6655,6 +6656,7 @@ dependencies = [
  "chrono",
  "futures",
  "proptest",
+ "regex",
  "ring",
  "serde",
  "serde_json",
@@ -6662,6 +6664,8 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
+ "tokio-util",
+ "toml 1.1.6+spec-1.1.0",
  "uuid",
 ]
 

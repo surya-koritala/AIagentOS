@@ -1683,6 +1683,218 @@ async fn step_delegation_follows_the_parents_approval() {
     assert!(denied(gate.clone()).await);
 }
 
+/// A verification delegation admits exactly one state-changing tool,
+/// `run_command`, and only while the parent's plan approval is in force. It
+/// never lifts the lockdown for anything else, and it cannot be passed on.
+#[tokio::test]
+async fn verification_delegation_admits_only_commands_of_an_approved_plan() {
+    use kernel::syscall_gate::PlanApprovalError;
+
+    let (gate, _cg) = fresh_gate();
+    let parent = uuid::Uuid::new_v4();
+    let verifier = uuid::Uuid::new_v4();
+    let other = uuid::Uuid::new_v4();
+    for agent in [parent, verifier, other] {
+        gate.register_agent(agent, CapabilitySet::all(), None);
+        gate.enter_research_mode(agent, "conv-1").unwrap();
+    }
+    gate.record_plan(parent, "conv-1", 1, "sha256:aa").unwrap();
+    let locked = |gate: Arc<SyscallGate>, agent, tool: &'static str| async move {
+        matches!(
+            gate.check_tool_call(agent, tool, "/tmp/x", 5).await,
+            Err(GateDenial::ChangeRequiresPlanApproval { .. })
+        )
+    };
+
+    // No approved plan: no commands for the verifier.
+    assert_eq!(
+        gate.delegate_verification(parent, verifier),
+        Err(PlanApprovalError::NotApproved)
+    );
+    assert!(locked(gate.clone(), verifier, "run_command").await);
+
+    gate.approve_plan(parent, "conv-1", 1, "sha256:aa").unwrap();
+    assert!(locked(gate.clone(), verifier, "run_command").await);
+    gate.delegate_verification(parent, verifier).unwrap();
+    // The lockdown stage now lets the command through to the next stages:
+    // it still needs its own exact approval.
+    assert!(matches!(
+        gate.check_tool_call(verifier, "run_command", "/tmp/x", 5)
+            .await,
+        Err(GateDenial::ApprovalRequired { .. })
+    ));
+    // Everything else that changes state stays refused, for the plan.
+    for tool in [
+        "write_file",
+        "edit_file",
+        "create_file",
+        "delete_file",
+        "apply_patch",
+        "git_commit",
+        "memory_store",
+        "kv_put",
+        "send_agent_message",
+    ] {
+        assert!(locked(gate.clone(), verifier, tool).await, "{tool}");
+    }
+    gate.check_tool_call(verifier, "read_file", "/tmp/x", 5)
+        .await
+        .expect("a verifier reads");
+    // The verifier is not "approved", cannot approve, and cannot pass its
+    // grant (or a step) on to anyone.
+    assert!(!gate.run_mode(verifier).unwrap().approved);
+    assert!(gate
+        .approve_plan(verifier, "conv-1", 1, "sha256:aa")
+        .is_err());
+    assert_eq!(
+        gate.delegate_plan_step(verifier, other, "s1"),
+        Err(PlanApprovalError::NotApproved)
+    );
+    assert_eq!(
+        gate.delegate_verification(verifier, other),
+        Err(PlanApprovalError::NotApproved)
+    );
+    assert!(locked(gate.clone(), other, "run_command").await);
+
+    // The grant follows the parent's approval: a plan change ends it, and a
+    // new approval does not revive it.
+    gate.record_plan(parent, "conv-1", 2, "sha256:bb").unwrap();
+    assert!(locked(gate.clone(), verifier, "run_command").await);
+    gate.approve_plan(parent, "conv-1", 2, "sha256:bb").unwrap();
+    assert!(locked(gate.clone(), verifier, "run_command").await);
+    gate.delegate_verification(parent, verifier).unwrap();
+    assert!(!locked(gate.clone(), verifier, "run_command").await);
+    assert!(gate.revoke_plan_approval(parent));
+    assert!(locked(gate.clone(), verifier, "run_command").await);
+}
+
+/// Live path: an independent verifier is read-only whatever its parent is
+/// allowed, and reads the same workspace.
+#[tokio::test]
+async fn live_path_a_verifier_is_read_only_even_under_an_approved_plan() {
+    use kernel::supervisor::VerifierSpec;
+    use kernel::AgentKernelImpl;
+
+    let kernel = AgentKernelImpl::new().unwrap();
+    let parent = kernel
+        .create_agent_full(agent_cfg("worker", "elevated"))
+        .await
+        .unwrap()
+        .id;
+    kernel.enter_research_mode(parent, "conv-1").unwrap();
+    kernel
+        .record_plan(parent, "conv-1", 1, "sha256:aa")
+        .unwrap();
+    kernel
+        .approve_plan(parent, "conv-1", 1, "sha256:aa")
+        .unwrap();
+    execute_kernel_tool(
+        &kernel,
+        parent,
+        "write_file",
+        serde_json::json!({"path": "note.txt", "content": "hello"}),
+    )
+    .await
+    .expect("the approved parent writes");
+
+    let verifier = kernel
+        .spawn_verifier_agent(
+            parent,
+            VerifierSpec {
+                name: "verifier".into(),
+                task: "verify".into(),
+                llm_provider: None,
+                model: None,
+            },
+        )
+        .await
+        .unwrap();
+    // Locked down although the parent's plan is approved.
+    let status = kernel.run_mode(verifier).unwrap();
+    assert!(!status.approved);
+    assert_eq!(status.delegated_from, None);
+    let info = kernel.syscall_gate.agent_info(verifier).unwrap();
+    for capability in ["CAP_FILE_WRITE", "CAP_FILE_DELETE"] {
+        assert!(
+            !info.capabilities.iter().any(|name| name == capability),
+            "{:?}",
+            info.capabilities
+        );
+    }
+    for (tool, arguments) in [
+        (
+            "write_file",
+            serde_json::json!({"path": "note.txt", "content": "changed"}),
+        ),
+        ("delete_file", serde_json::json!({"path": "note.txt"})),
+        (
+            "edit_file",
+            serde_json::json!({"path": "note.txt", "old_string": "hello", "new_string": "bye"}),
+        ),
+        (
+            "run_command",
+            serde_json::json!({"command": "rm", "args": ["note.txt"]}),
+        ),
+    ] {
+        let error = execute_kernel_tool(&kernel, verifier, tool, arguments)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("plan has not been approved"),
+            "{tool}: {error}"
+        );
+    }
+    let read = execute_kernel_tool(
+        &kernel,
+        verifier,
+        "read_file",
+        serde_json::json!({"path": "note.txt"}),
+    )
+    .await
+    .expect("the verifier reads the parent's workspace");
+    assert!(format!("{read:?}").contains("hello"), "{read:?}");
+
+    // Granted the plan's commands, it still cannot run one without the
+    // exact approval of that call, and still cannot write.
+    kernel
+        .grant_verification_commands(parent, verifier)
+        .unwrap();
+    let error = execute_kernel_tool(
+        &kernel,
+        verifier,
+        "run_command",
+        serde_json::json!({"command": "rm", "args": ["note.txt"]}),
+    )
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(!error.contains("plan has not been approved"), "{error}");
+    let error = execute_kernel_tool(
+        &kernel,
+        verifier,
+        "write_file",
+        serde_json::json!({"path": "note.txt", "content": "changed"}),
+    )
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("plan has not been approved"), "{error}");
+    // A model the provider does not serve is refused, not replaced.
+    assert!(kernel
+        .spawn_verifier_agent(
+            parent,
+            VerifierSpec {
+                name: "verifier-2".into(),
+                task: "verify".into(),
+                llm_provider: Some("no-such-provider".into()),
+                model: Some("no-such-model".into()),
+            },
+        )
+        .await
+        .is_err());
+}
+
 /// Arguments that satisfy a tool's schema well enough to reach the gate.
 fn placeholder_arguments(schema: &serde_json::Value) -> serde_json::Value {
     let mut arguments = serde_json::Map::new();

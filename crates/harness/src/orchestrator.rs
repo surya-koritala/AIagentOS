@@ -29,13 +29,15 @@ use crate::docs::{
 use crate::port::{AgentId, KernelPort, PortError};
 use crate::prompts;
 use crate::state::{
-    ApprovalRequest, CheckResult, FinalReport, InvalidTransition, Mode, OrchestratorCommand,
-    OrchestratorEvent, OrchestratorState, Outcome, Phase, QuestionOrigin, Report, RunResult,
-    StepSummary, SubagentStatus, UserQuestionItem,
+    ApprovalRequest, CheckResult, EvidenceKind, FinalReport, InvalidTransition, Mode,
+    OrchestratorCommand, OrchestratorEvent, OrchestratorState, Outcome, Phase, QuestionOrigin,
+    Report, RunResult, StepSummary, SubagentStatus, UserQuestionItem, Verdict, VerificationSummary,
 };
-use crate::subagent::{ChildRun, Shared, TurnContext};
+use crate::structured::PhaseReply;
+use crate::subagent::{ChildRun, ChildTask, Shared, TurnContext};
 use crate::triage;
-use crate::verify::{BuiltinVerifier, Verifier, VerifyContext};
+use crate::verify::{IndependentVerifier, VerificationRun, Verifier, VerifyRequest};
+use crate::wait::CancelHandle;
 use crate::workspace::{SessionWorkspace, WorkspaceError};
 
 /// An orchestrator failure.
@@ -64,6 +66,8 @@ pub enum OrchestratorError {
 }
 
 const STATE_KEY: &str = "state.json";
+/// Session entry (and mirrored file) holding the signed verification record.
+pub const VERIFICATION_RECORD_FILE: &str = "verification-record.json";
 const UNANSWERED: &str = "(the user gave no answer; proceed on your best assumption and state it)";
 
 #[derive(Debug, Deserialize)]
@@ -138,6 +142,8 @@ struct RawCheck {
     path: Option<String>,
     #[serde(default)]
     pattern: Option<String>,
+    #[serde(default)]
+    regex: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -188,6 +194,126 @@ struct ReportReply {
     open_risks: Vec<String>,
 }
 
+fn strings() -> serde_json::Value {
+    serde_json::json!({"type": "array", "items": {"type": "string"}})
+}
+
+impl PhaseReply for TriageReply {
+    const NAME: &'static str = "triage";
+    fn schema() -> serde_json::Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "mode": {"type": "string", "enum": ["direct", "light", "full"]},
+                "reason": {"type": "string"}
+            },
+            "required": ["mode", "reason"]
+        })
+    }
+}
+
+impl PhaseReply for UnderstandReply {
+    const NAME: &'static str = "understand";
+    fn schema() -> serde_json::Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "what": {"type": "string"},
+                "how": {"type": "string"},
+                "where": {"type": "string"},
+                "which": {"type": "string"},
+                "assumptions": strings(),
+                "open_questions": {"type": "array", "items": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "string"},
+                        "question": {"type": "string"},
+                        "changes_plan": {"type": "boolean"},
+                        "choices": strings()
+                    },
+                    "required": ["id", "question"]
+                }}
+            },
+            "required": ["what"]
+        })
+    }
+}
+
+impl PhaseReply for DoneReply {
+    const NAME: &'static str = "define_done";
+    fn schema() -> serde_json::Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "checks": {"type": "array", "items": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "string"},
+                        "description": {"type": "string"},
+                        "kind": {"type": "string", "enum": [
+                            "command_succeeds", "tests_pass", "file_exists", "file_contains",
+                            "file_absent", "state_assertion"
+                        ]},
+                        "verify": {"type": "string"},
+                        "manual": {"type": "boolean"},
+                        "command": {"type": ["string", "null"]},
+                        "args": strings(),
+                        "path": {"type": ["string", "null"]},
+                        "pattern": {"type": ["string", "null"]},
+                        "regex": {"type": "boolean"}
+                    },
+                    "required": ["id", "description", "kind"]
+                }}
+            },
+            "required": ["checks"]
+        })
+    }
+}
+
+impl PhaseReply for PlanReply {
+    const NAME: &'static str = "plan";
+    fn schema() -> serde_json::Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "summary": {"type": "string"},
+                "steps": {"type": "array", "items": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "string"},
+                        "title": {"type": "string"},
+                        "detail": {"type": "string"},
+                        "role": {"type": "string"},
+                        "tools": strings(),
+                        "depends_on": strings(),
+                        "changing": {"type": "boolean"}
+                    },
+                    "required": ["id", "title"]
+                }},
+                "will_change": strings(),
+                "will_not_do": strings(),
+                "risks": strings()
+            },
+            "required": ["summary", "steps"]
+        })
+    }
+}
+
+impl PhaseReply for ReportReply {
+    const NAME: &'static str = "report";
+    fn schema() -> serde_json::Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "found": {"type": "string"},
+                "proposal": {"type": "string"},
+                "open_risks": strings()
+            },
+            "required": ["found", "proposal"]
+        })
+    }
+}
+
 fn clean(items: Vec<String>) -> Vec<String> {
     items
         .into_iter()
@@ -224,7 +350,7 @@ impl Orchestrator {
         };
         let mut orchestrator = Self {
             shared: Arc::new(Shared::new(port, agent, config, workspace, events)),
-            verifier: Arc::new(BuiltinVerifier),
+            verifier: Arc::new(IndependentVerifier),
             state,
         };
         orchestrator.restore()?;
@@ -235,6 +361,13 @@ impl Orchestrator {
     pub fn with_verifier(mut self, verifier: Arc<dyn Verifier>) -> Self {
         self.verifier = verifier;
         self
+    }
+
+    /// A handle that cancels a rate-limit wait in progress. The request that
+    /// was waiting fails, the run stops where it is, and `Resume` continues
+    /// it. Each new command clears a pending cancellation.
+    pub fn cancel_handle(&self) -> CancelHandle {
+        self.shared.waiter.cancel_handle()
     }
 
     /// The session workspace.
@@ -338,6 +471,7 @@ impl Orchestrator {
                 "{expected} does not apply while the run is in {phase:?}"
             ))
         };
+        self.shared.waiter.cancel_handle().reset();
         match command {
             OrchestratorCommand::Request { text, mode } => {
                 if !matches!(self.state.phase, Phase::Idle | Phase::Final) {
@@ -511,7 +645,7 @@ impl Orchestrator {
             None => {
                 let (fallback, fallback_reason) = triage::heuristic_mode(&request);
                 let prompt = prompts::fill(prompts::TRIAGE, &[("request", &request)]);
-                let reply = self.shared.ask_main::<TriageReply>(&prompt).await?;
+                let reply = self.shared.ask_main_plain::<TriageReply>(&prompt).await?;
                 match reply
                     .ok()
                     .and_then(|reply| Some((reply.mode.parse::<Mode>().ok()?, reply.reason)))
@@ -548,7 +682,10 @@ impl Orchestrator {
                 summary: outcome.content,
                 steps: Vec::new(),
                 verified: Vec::new(),
+                failed: Vec::new(),
                 not_verified: Vec::new(),
+                manual_checks: Vec::new(),
+                verification: None,
                 files_touched: Vec::new(),
                 problems: Vec::new(),
             };
@@ -588,7 +725,7 @@ impl Orchestrator {
         );
         let reply = self
             .shared
-            .ask_main::<UnderstandReply>(&prompt)
+            .ask_main_plain::<UnderstandReply>(&prompt)
             .await?
             .map_err(|error| OrchestratorError::Model {
                 phase: "understand",
@@ -807,7 +944,7 @@ impl Orchestrator {
         let prompt = prompts::fill(prompts::DEFINE_DONE, &[("brief", &brief)]);
         let reply = self
             .shared
-            .ask_main::<DoneReply>(&prompt)
+            .ask_main_plain::<DoneReply>(&prompt)
             .await?
             .map_err(|error| OrchestratorError::Model {
                 phase: "define-done",
@@ -827,16 +964,19 @@ impl Orchestrator {
                 description: raw.description.trim().to_string(),
                 kind: raw.kind,
                 verify: raw.verify.trim().to_string(),
-                manual: raw.manual || raw.kind == CheckKind::StateAssertion,
+                manual: raw.manual,
                 command: raw.command,
                 args: raw.args,
                 path: raw.path,
                 pattern: raw.pattern,
+                regex: raw.regex,
                 status: CheckStatus::Pending,
                 evidence: None,
             };
-            // A check that does not say what to run is manual, explicitly.
-            if !check.is_runnable() {
+            // A statement is judged by the verifier agent unless it is left
+            // to a person. Any other check that does not say what to run is
+            // manual, explicitly.
+            if !check.is_runnable() && check.kind != CheckKind::StateAssertion {
                 check.manual = true;
             }
             checks.push(check);
@@ -860,7 +1000,7 @@ impl Orchestrator {
         let previous = workspace.read::<Plan>()?;
         let feedback = match (&self.state.feedback, &previous) {
             (Some(feedback), Some(previous)) => format!(
-                "\nThe user asked for these changes to plan version {}:\n{feedback}\n\nThat plan was:\n{}\n",
+                "\nThese changes are needed to plan version {}:\n{feedback}\n\nThat plan was:\n{}\n",
                 previous.plan_version,
                 previous.body()
             ),
@@ -890,7 +1030,7 @@ impl Orchestrator {
         );
         let reply = self
             .shared
-            .ask_main::<PlanReply>(&prompt)
+            .ask_main_plain::<PlanReply>(&prompt)
             .await?
             .map_err(|error| OrchestratorError::Model {
                 phase: "plan",
@@ -947,6 +1087,11 @@ impl Orchestrator {
             will_change: clean(reply.will_change),
             will_not_do: clean(reply.will_not_do),
             risks: clean(reply.risks),
+            // The plan carries the contract's digest, so approving the plan
+            // approves exactly this contract.
+            done_digest: workspace
+                .read::<DoneContract>()?
+                .map(|done| done.identity_digest()),
         };
         self.retire_children().await;
         self.state.results.clear();
@@ -1164,6 +1309,16 @@ impl Orchestrator {
                 self.shared.emit(OrchestratorEvent::SubagentFinished {
                     result: result.clone(),
                 });
+                for path in &result.files_touched {
+                    if !self.state.changed_files.contains(path) {
+                        self.state.changed_files.push(path.clone());
+                    }
+                }
+                if let Some(agent) = result.agent {
+                    if !self.state.worker_agents.contains(&agent) {
+                        self.state.worker_agents.push(agent);
+                    }
+                }
                 self.state.results.push(result);
                 Ok(())
             }
@@ -1196,9 +1351,9 @@ impl Orchestrator {
             Ok(crate::subagent::Driven::Waiting(_)) => Err(OrchestratorError::InvalidCommand(
                 "the sub-agent is waiting on a question".into(),
             )),
-            Err(crate::subagent::ChildFail::Timeout) => Err(OrchestratorError::Kernel(PortError(
-                "the sub-agent timed out".into(),
-            ))),
+            Err(crate::subagent::ChildFail::Timeout) => Err(OrchestratorError::Kernel(
+                PortError::new("the sub-agent timed out"),
+            )),
             Err(crate::subagent::ChildFail::Port(error)) => Err(error.into()),
         }
     }
@@ -1253,7 +1408,7 @@ impl Orchestrator {
         );
         let reply = self
             .shared
-            .ask_main::<ReportReply>(&prompt)
+            .ask_main_plain::<ReportReply>(&prompt)
             .await?
             .unwrap_or_default();
         let found = if reply.found.trim().is_empty() {
@@ -1367,6 +1522,7 @@ impl Orchestrator {
             &request.digest,
         )?;
         self.state.approved = Some((request.plan_version, request.digest.clone()));
+        self.state.ever_approved = true;
         self.state.approval_request = None;
         self.shared
             .workspace
@@ -1389,26 +1545,354 @@ impl Orchestrator {
 
     // ─── Verify and finish ───────────────────────────────────────────────────
 
+    /// Check the done-contract with a fresh, independent verifier; send
+    /// failing checks back for repair (a bounded number of times); finish
+    /// with what was verified and what was not.
     async fn verify(&mut self) -> Result<(), OrchestratorError> {
-        let workspace = &self.shared.workspace;
-        let mut done = workspace.read::<DoneContract>()?.unwrap_or_default();
-        let brief = workspace.read::<Brief>()?;
-        let plan = workspace.read::<Plan>()?;
-        let findings = workspace.read::<Findings>()?.unwrap_or_default();
-        let results = {
-            let context = VerifyContext {
-                port: self.shared.port.as_ref(),
-                agent: self.shared.agent,
+        loop {
+            if !self.state.pending_repair.is_empty() {
+                // A repair is due (or was interrupted): it runs before the
+                // next verification.
+                if !self.repair().await? {
+                    return Ok(());
+                }
+                self.save()?;
+            }
+            let (checked, run_result) = self.check_contract().await?;
+            let verdict = Verdict::of(&checked);
+            let failing: Vec<CheckResult> = checked
+                .iter()
+                .filter(|check| check.status == CheckStatus::Failed)
+                .cloned()
+                .collect();
+            if failing.is_empty() {
+                return self.finish(run_result, checked).await;
+            }
+            debug_assert_eq!(verdict, Verdict::Failed);
+            let incomplete = self.shared.workspace.read::<Plan>()?.is_some_and(|plan| {
+                plan.steps
+                    .iter()
+                    .any(|step| matches!(step.status, StepStatus::Failed | StepStatus::Skipped))
+            });
+            if incomplete {
+                // Repair is for work that was carried out and does not hold
+                // up. A plan with failed or skipped steps was not carried
+                // out; that is reported as it is.
+                self.state.verifier_problems.push(
+                    "verification failed and was not sent for repair: the plan was not carried out in full"
+                        .into(),
+                );
+                return self.finish(RunResult::Failed, checked).await;
+            }
+            if self.state.repair_rounds >= self.shared.config.max_repair_rounds {
+                let note = if self.shared.config.max_repair_rounds == 0 {
+                    "verification failed and repair is turned off".to_string()
+                } else {
+                    format!(
+                        "verification still fails after {} repair round(s); the bound was reached",
+                        self.state.repair_rounds
+                    )
+                };
+                self.state.verifier_problems.push(note);
+                return self.finish(RunResult::Failed, checked).await;
+            }
+            self.state.repair_rounds += 1;
+            self.state.pending_repair = failing.clone();
+            let round = self.state.repair_rounds;
+            self.shared
+                .workspace
+                .decide(
+                    DecisionKind::Repair,
+                    &format!("repair round {round}"),
+                    &failing
+                        .iter()
+                        .map(|check| format!("{}: {}", check.id, check.evidence))
+                        .collect::<Vec<_>>()
+                        .join("; "),
+                )
+                .await?;
+            self.shared.emit(OrchestratorEvent::RepairStarted {
+                round,
+                failing: failing.clone(),
+            });
+            self.save()?;
+        }
+    }
+
+    fn failing_text(failing: &[CheckResult]) -> String {
+        failing
+            .iter()
+            .map(|check| {
+                format!(
+                    "- `{}` ({}): {} — observed: {}",
+                    check.id,
+                    serde_json::to_value(check.kind)
+                        .ok()
+                        .and_then(|kind| kind.as_str().map(str::to_string))
+                        .unwrap_or_default(),
+                    check.description,
+                    check.evidence
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// Write a new plan that addresses the failing checks. It goes through
+    /// research, report and approval like any plan.
+    async fn replan(&mut self, why: &str) -> Result<(), OrchestratorError> {
+        let failing = std::mem::take(&mut self.state.pending_repair);
+        self.state.feedback = Some(format!(
+            "An independent verification found that the work does not meet the done-contract. {why}\nFailing checks:\n{}",
+            Self::failing_text(&failing)
+        ));
+        self.shared.port.revoke_approval(self.shared.agent);
+        self.state.approved = None;
+        self.state.approval_request = None;
+        self.go(Phase::Plan).await
+    }
+
+    /// Run one repair of the pending failing checks. Returns `true` when the
+    /// work should be verified again, `false` when the run left the Verify
+    /// phase (to plan again, or to ask for approval again).
+    async fn repair(&mut self) -> Result<bool, OrchestratorError> {
+        let Some(plan) = self.shared.workspace.read::<Plan>()? else {
+            self.state.pending_repair.clear();
+            return Ok(true);
+        };
+        if !self.state.ever_approved || !plan.has_changing_steps() {
+            // Nothing was approved to change, so there is nothing a repair
+            // could act under: the fix needs a plan the user can see.
+            self.replan("No change was approved in this run, so the fix needs a plan.")
+                .await?;
+            return Ok(false);
+        }
+        if !self.approval_in_force(&plan) {
+            // The approval lapsed (a restart or a revocation). Repair changes
+            // state, so it re-enters the approval rules.
+            self.state.approved = None;
+            self.shared.port.revoke_approval(self.shared.agent);
+            self.request_approval(&plan).await?;
+            self.go(Phase::AwaitApproval).await?;
+            return Ok(false);
+        }
+        let round = self.state.repair_rounds;
+        let failing = self.state.pending_repair.clone();
+        let step_id = format!("repair-{round}");
+        let inline = self.state.mode == Some(Mode::Light);
+        let role = if inline {
+            "orchestrator"
+        } else {
+            "implementer"
+        };
+        let brief = self
+            .shared
+            .workspace
+            .read::<Brief>()?
+            .map(|brief| brief.body())
+            .unwrap_or_default();
+        let prompt = prompts::fill(
+            prompts::REPAIR_STEP,
+            &[
+                ("step_id", &step_id),
+                ("role", role),
+                ("access", crate::subagent::access_text(false)),
+                ("brief", &brief),
+                ("plan", &plan.body()),
+                ("round", &round.to_string()),
+                ("failing", &Self::failing_text(&failing)),
+            ],
+        );
+        let task = ChildTask {
+            step_id: step_id.clone(),
+            role: role.to_string(),
+            read_only: false,
+            prompt,
+            delegate: !inline,
+            // A repair acts on the verifier's findings alone; it does not
+            // open a conversation with the user.
+            may_escalate: false,
+            tools: None,
+        };
+        let result = if inline {
+            match self.shared.main_turn(&task.prompt, &step_id).await {
+                Ok((outcome, context)) => {
+                    self.shared
+                        .read_result(&task, None, &outcome, &context.tool_events)
+                        .await
+                }
+                Err(error) => crate::state::SubagentResult {
+                    step_id: step_id.clone(),
+                    role: role.to_string(),
+                    agent: None,
+                    status: SubagentStatus::Failed,
+                    summary: format!("the repair turn failed: {error}"),
+                    findings: Vec::new(),
+                    files_touched: Vec::new(),
+                    open_questions: Vec::new(),
+                    denied_tools: Vec::new(),
+                    tool_calls: 0,
+                    tokens: 0,
+                    question_rounds: 0,
+                    attempts: 1,
+                    first_attempt: None,
+                    needs_replan: None,
+                },
+            }
+        } else {
+            match self
+                .shared
+                .run_child(self.shared.agent, 1, &task, 1, None)
+                .await
+            {
+                ChildRun::Finished(result) => result,
+                ChildRun::Waiting { record, .. } => {
+                    self.shared.port.retire(record.agent).await;
+                    crate::state::SubagentResult {
+                        step_id: step_id.clone(),
+                        role: role.to_string(),
+                        agent: None,
+                        status: SubagentStatus::Blocked,
+                        summary: "the repair asked a question instead of repairing".into(),
+                        findings: Vec::new(),
+                        files_touched: Vec::new(),
+                        open_questions: Vec::new(),
+                        denied_tools: Vec::new(),
+                        tool_calls: 0,
+                        tokens: 0,
+                        question_rounds: 0,
+                        attempts: 1,
+                        first_attempt: None,
+                        needs_replan: None,
+                    }
+                }
+            }
+        };
+        let needs_replan = result.needs_replan.clone();
+        // The repair agent is not kept: the next verification is done by a
+        // new verifier and nothing else talks to it again.
+        if let Some(agent) = result.agent {
+            if !self.state.worker_agents.contains(&agent) {
+                self.state.worker_agents.push(agent);
+            }
+            self.shared.port.retire(agent).await;
+        }
+        for path in &result.files_touched {
+            if !self.state.changed_files.contains(path) {
+                self.state.changed_files.push(path.clone());
+            }
+        }
+        self.shared
+            .workspace
+            .add_findings(vec![Finding {
+                step_id: step_id.clone(),
+                source: result.role.clone(),
+                summary: format!("repair round {round}: {}", result.summary),
+                evidence: result.files_touched.clone(),
+                at: crate::now(),
+            }])
+            .await?;
+        self.shared
+            .workspace
+            .log(
+                "repair",
+                &format!("round {round} ended as {:?}", result.status),
+            )
+            .await?;
+        self.shared.emit(OrchestratorEvent::SubagentFinished {
+            result: result.clone(),
+        });
+        self.state.results.push(result);
+        if let Some(reason) = needs_replan {
+            self.replan(&format!(
+                "A repair within the approved plan was not possible: {reason}"
+            ))
+            .await?;
+            return Ok(false);
+        }
+        self.state.pending_repair.clear();
+        Ok(true)
+    }
+
+    /// The files changed in this request: from the kernel's receipts when
+    /// they record any, otherwise what the tool calls and agents reported.
+    fn files_changed(&self) -> (Vec<String>, &'static str) {
+        let mut from_receipts: Vec<String> = Vec::new();
+        for agent in
+            std::iter::once(self.shared.agent).chain(self.state.worker_agents.iter().copied())
+        {
+            for path in self
+                .shared
+                .port
+                .receipt_files_changed(agent)
+                .unwrap_or_default()
+            {
+                if !from_receipts.contains(&path) {
+                    from_receipts.push(path);
+                }
+            }
+        }
+        if from_receipts.is_empty() {
+            (self.state.changed_files.clone(), "findings")
+        } else {
+            (from_receipts, "receipts")
+        }
+    }
+
+    /// Run one independent verification, record it (done.md, findings.md,
+    /// decisions.md, the signed record) and return the normalised results
+    /// with the run result that follows from them.
+    async fn check_contract(&mut self) -> Result<(Vec<CheckResult>, RunResult), OrchestratorError> {
+        let mut done = self
+            .shared
+            .workspace
+            .read::<DoneContract>()?
+            .unwrap_or_default();
+        let brief = self.shared.workspace.read::<Brief>()?;
+        let plan = self.shared.workspace.read::<Plan>()?;
+        let done_digest = done.identity_digest();
+        // The contract that is checked must be the one the plan (and so the
+        // approval) was written against.
+        let contract_bound = plan.as_ref().is_none_or(|plan| {
+            plan.done_digest
+                .as_deref()
+                .is_none_or(|bound| bound == done_digest)
+        });
+        let commands_approved = contract_bound
+            && plan.as_ref().is_some_and(|plan| {
+                plan.done_digest.as_deref() == Some(done_digest.as_str())
+                    && self.approval_in_force(plan)
+            });
+        let (files_changed, files_source) = self.files_changed();
+        let round = self.state.repair_rounds;
+        let run: VerificationRun = if !contract_bound {
+            VerificationRun::default()
+        } else {
+            let shared = self.shared.clone();
+            let on_started = move |agent| {
+                shared.emit(OrchestratorEvent::VerifierStarted { agent, round });
+            };
+            let request = VerifyRequest {
+                port: &self.shared.port,
+                parent: self.shared.agent,
+                config: &self.shared.config,
+                waiter: &self.shared.waiter,
+                request: &self.state.request,
                 brief: brief.as_ref(),
                 plan: plan.as_ref(),
-                findings: &findings,
+                done: &done,
+                files_changed: &files_changed,
+                files_source,
+                commands_approved,
+                on_started: &on_started,
             };
-            self.verifier.verify(&context, &done).await
+            self.verifier.verify(&request).await
         };
         let mut checked = Vec::new();
         for check in &mut done.checks {
             // A check the verifier did not report on is not verified.
-            let result = results
+            let mut result = run
+                .results
                 .iter()
                 .find(|result| result.id == check.id)
                 .cloned()
@@ -1416,30 +1900,221 @@ impl Orchestrator {
                     id: check.id.clone(),
                     description: check.description.clone(),
                     status: CheckStatus::NotVerified,
-                    evidence: "the verifier returned no result for this check".into(),
+                    evidence: if contract_bound {
+                        "the verifier returned no result for this check".into()
+                    } else {
+                        "the done-contract is not the one the plan was written against, so it was not checked"
+                            .into()
+                    },
+                    kind: check.kind,
+                    manual: check.manual,
+                    refs: Vec::new(),
                 });
-            check.status = match result.status {
-                CheckStatus::Pending => CheckStatus::NotVerified,
-                status => status,
-            };
+            // What the check is comes from the contract, not the verifier.
+            result.description = check.description.clone();
+            result.kind = check.kind;
+            result.manual = check.manual;
+            if result.status == CheckStatus::Pending {
+                result.status = CheckStatus::NotVerified;
+            }
+            if check.manual && result.status != CheckStatus::NotVerified {
+                // A manual check is for a person. Nothing passes or fails it.
+                result.status = CheckStatus::NotVerified;
+                result.evidence = "manual check: left to the user".into();
+                result.refs.clear();
+            }
+            if !check.manual && result.status == CheckStatus::Passed && result.refs.is_empty() {
+                // No verdict stands without evidence.
+                result.status = CheckStatus::NotVerified;
+                result.evidence = format!(
+                    "passed without evidence, so not counted: {}",
+                    result.evidence
+                );
+            }
+            check.status = result.status;
             check.evidence = Some(result.evidence.clone());
-            checked.push(CheckResult {
-                status: check.status,
-                ..result
-            });
+            checked.push(result);
         }
         self.write(&done).await?;
+        let verdict = Verdict::of(&checked);
+        if !contract_bound {
+            self.state.verifier_problems.push(
+                "the done-contract changed after the plan was written; nothing was verified against it"
+                    .into(),
+            );
+        }
+        for denied in &run.denied_tools {
+            let problem = format!("verifier: refused by the kernel: {denied}");
+            if !self.state.verifier_problems.contains(&problem) {
+                self.state.verifier_problems.push(problem);
+            }
+        }
+        let count = |status: CheckStatus| {
+            checked
+                .iter()
+                .filter(|check| !check.manual && check.status == status)
+                .count()
+        };
+        let manual = checked.iter().filter(|check| check.manual).count();
+        let tally = format!(
+            "{} passed, {} failed, {} not verified, {} manual",
+            count(CheckStatus::Passed),
+            count(CheckStatus::Failed),
+            count(CheckStatus::NotVerified),
+            manual
+        );
+        self.shared
+            .workspace
+            .add_findings(vec![Finding {
+                step_id: "verify".into(),
+                source: "verifier".into(),
+                summary: format!(
+                    "verification {} (after {round} repair round(s)): {} — {tally}",
+                    round + 1,
+                    verdict.as_str()
+                ),
+                evidence: checked
+                    .iter()
+                    .map(|check| format!("{}: {:?} — {}", check.id, check.status, check.evidence))
+                    .collect(),
+                at: crate::now(),
+            }])
+            .await?;
+        self.shared
+            .workspace
+            .decide(
+                DecisionKind::Verification,
+                &format!("done-contract {done_digest}"),
+                &format!("{}: {tally}", verdict.as_str()),
+            )
+            .await?;
+
+        // The signed record of this verification.
+        let record = kernel::receipt::VerificationRecord {
+            schema_version: 0,
+            record_id: String::new(),
+            agent_id: String::new(),
+            conversation: self.shared.workspace.conversation().to_string(),
+            plan_version: plan.as_ref().map_or(0, |plan| plan.plan_version),
+            plan_digest: plan
+                .as_ref()
+                .map(|plan| plan.approval_digest())
+                .unwrap_or_default(),
+            done_digest: done_digest.clone(),
+            verdict: verdict.as_str().to_string(),
+            repair_rounds: round,
+            checks: checked
+                .iter()
+                .map(|check| kernel::receipt::VerificationCheck {
+                    id: check.id.clone(),
+                    kind: serde_json::to_value(check.kind)
+                        .ok()
+                        .and_then(|kind| kind.as_str().map(str::to_string))
+                        .unwrap_or_default(),
+                    status: match check.status {
+                        CheckStatus::Passed => "passed",
+                        CheckStatus::Failed => "failed",
+                        _ => "not_verified",
+                    }
+                    .to_string(),
+                    manual: check.manual,
+                    reason: check.evidence.clone(),
+                    evidence: check
+                        .refs
+                        .iter()
+                        .map(|reference| kernel::receipt::VerificationEvidence {
+                            kind: match reference.kind {
+                                EvidenceKind::ToolCall => "tool_call",
+                                EvidenceKind::File => "file",
+                                EvidenceKind::Command => "command",
+                            }
+                            .to_string(),
+                            reference: reference.reference.clone(),
+                            digest: reference.digest.clone(),
+                        })
+                        .collect(),
+                })
+                .collect(),
+            verifier_agent_id: run.verifier.as_ref().map(|info| info.agent.to_string()),
+            verifier_provider_id: run.verifier.as_ref().and_then(|info| info.provider.clone()),
+            verifier_model_id: run.verifier.as_ref().and_then(|info| info.model.clone()),
+            verifier_receipt_ids: run
+                .verifier
+                .as_ref()
+                .map(|info| info.receipt_ids.clone())
+                .unwrap_or_default(),
+            files_changed: files_changed.clone(),
+            run_receipt_id: None,
+            run_receipt_hash: None,
+            created_at: String::new(),
+        };
+        let (record_id, record_hash) = match self
+            .shared
+            .port
+            .sign_verification(self.shared.agent, record)
+        {
+            Ok(signed) => {
+                let text = String::from_utf8_lossy(&signed.bytes).into_owned();
+                self.shared.port.kv_put(
+                    self.shared.agent,
+                    &self.shared.workspace.key(VERIFICATION_RECORD_FILE),
+                    &text,
+                )?;
+                let _ = self.shared.port.mirror_file(
+                    self.shared.agent,
+                    VERIFICATION_RECORD_FILE,
+                    &text,
+                );
+                (Some(signed.record_id), Some(signed.record_hash))
+            }
+            Err(error) => {
+                let problem = format!("the verification record could not be signed: {error}");
+                if !self.state.verifier_problems.contains(&problem) {
+                    self.state.verifier_problems.push(problem);
+                }
+                (None, None)
+            }
+        };
+        self.state.verification = Some(VerificationSummary {
+            verdict,
+            repair_rounds: round,
+            verifier: run.verifier.as_ref().map(|info| info.agent),
+            verifier_provider: run.verifier.as_ref().and_then(|info| info.provider.clone()),
+            verifier_model: run.verifier.as_ref().and_then(|info| info.model.clone()),
+            files_source: files_source.to_string(),
+            record_id,
+            record_hash,
+        });
+        self.shared.emit(OrchestratorEvent::Verified {
+            verdict,
+            checks: checked.clone(),
+        });
         let failed_steps = plan.as_ref().is_some_and(|plan| {
             plan.steps
                 .iter()
                 .any(|step| matches!(step.status, StepStatus::Failed | StepStatus::Skipped))
         });
-        let result = if failed_steps {
+        let result = if verdict == Verdict::Failed {
+            RunResult::Failed
+        } else if failed_steps {
             RunResult::CompletedWithFailures
         } else {
             RunResult::Completed
         };
-        self.finish(result, checked).await
+        Ok((checked, result))
+    }
+
+    /// The signed record of the latest verification, as stored in the
+    /// session (`verification-record.json`).
+    pub fn verification_record(&self) -> Result<Option<Vec<u8>>, OrchestratorError> {
+        Ok(self
+            .shared
+            .port
+            .kv_get(
+                self.shared.agent,
+                &self.shared.workspace.key(VERIFICATION_RECORD_FILE),
+            )?
+            .map(String::into_bytes))
     }
 
     async fn finish(
@@ -1451,6 +2126,7 @@ impl Orchestrator {
         self.shared.port.revoke_approval(self.shared.agent);
         self.state.approved = None;
         self.state.approval_request = None;
+        self.state.pending_repair.clear();
         let plan = self.shared.workspace.read::<Plan>()?;
         let steps: Vec<StepSummary> = plan
             .iter()
@@ -1474,18 +2150,42 @@ impl Orchestrator {
             .iter()
             .filter(|step| step.status == StepStatus::Done)
             .count();
+        let verification = if result == RunResult::Rejected && !self.state.ever_approved {
+            None
+        } else {
+            self.state.verification.clone()
+        };
         let summary = match result {
+            RunResult::Rejected if self.state.ever_approved => format!(
+                "Plan version {} was rejected after an earlier plan had been approved and carried out. What was changed before stays changed; nothing further was done.",
+                self.state.plan_version
+            ),
             RunResult::Rejected => format!(
                 "Plan version {} was rejected. Nothing was changed.",
                 self.state.plan_version
             ),
-            _ => format!(
-                "Plan version {}: {done_steps} of {} steps done.",
-                self.state.plan_version,
-                steps.len()
-            ),
+            _ => {
+                let steps_text = format!(
+                    "Plan version {}: {done_steps} of {} steps done.",
+                    self.state.plan_version,
+                    steps.len()
+                );
+                let verdict_text = match verification.as_ref().map(|summary| summary.verdict) {
+                    Some(Verdict::Verified) => {
+                        " Verification: verified — every check that can be checked passed."
+                    }
+                    Some(Verdict::Failed) => {
+                        " Verification: failed — the work does not meet the done-contract."
+                    }
+                    Some(Verdict::PartiallyVerified) => {
+                        " Verification: partially verified — nothing failed, but not everything could be checked."
+                    }
+                    None => " Verification: not run.",
+                };
+                format!("{steps_text}{verdict_text}")
+            }
         };
-        let mut files_touched: Vec<String> = Vec::new();
+        let mut files_touched = self.state.changed_files.clone();
         for path in self
             .state
             .results
@@ -1496,9 +2196,21 @@ impl Orchestrator {
                 files_touched.push(path.clone());
             }
         }
-        let (verified, not_verified): (Vec<CheckResult>, Vec<CheckResult>) = checks
-            .into_iter()
-            .partition(|check| matches!(check.status, CheckStatus::Passed | CheckStatus::Failed));
+        let mut verified = Vec::new();
+        let mut failed = Vec::new();
+        let mut not_verified = Vec::new();
+        let mut manual_checks = Vec::new();
+        for check in checks {
+            if check.manual {
+                manual_checks.push(check);
+            } else {
+                match check.status {
+                    CheckStatus::Passed => verified.push(check),
+                    CheckStatus::Failed => failed.push(check),
+                    _ => not_verified.push(check),
+                }
+            }
+        }
         let mut problems = self.problems();
         for step in &steps {
             if step.status == StepStatus::Skipped && result != RunResult::Rejected {
@@ -1508,6 +2220,9 @@ impl Orchestrator {
                 ));
             }
         }
+        if result != RunResult::Rejected {
+            problems.extend(self.state.verifier_problems.iter().cloned());
+        }
         let report = FinalReport {
             mode: self.state.mode.unwrap_or(Mode::Full),
             mode_reason: self.state.mode_reason.clone(),
@@ -1515,7 +2230,10 @@ impl Orchestrator {
             summary,
             steps,
             verified,
+            failed,
             not_verified,
+            manual_checks,
+            verification,
             files_touched,
             problems,
         };

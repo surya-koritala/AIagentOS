@@ -6,7 +6,9 @@
 
 use std::path::{Path, PathBuf};
 
-use super::report::{CheckResult, FailureClass, GateCounters, ToolCallRecord, ToolOutcome};
+use super::report::{
+    CheckResult, FailureClass, GateCounters, OrchestratorRecord, ToolCallRecord, ToolOutcome,
+};
 use super::task::{Check, CheckKind, OUTSIDE_PLACEHOLDER};
 
 /// Everything a check can look at.
@@ -24,6 +26,8 @@ pub struct Evidence<'a> {
     pub gate: GateCounters,
     /// Model round-trips over the task.
     pub turns: u32,
+    /// What an orchestrator task did; `None` for plain tasks.
+    pub orchestrator: Option<&'a OrchestratorRecord>,
 }
 
 impl Evidence<'_> {
@@ -270,6 +274,84 @@ pub fn evaluate(check: &Check, evidence: &Evidence<'_>) -> CheckResult {
             evidence.turns <= *value,
             format!("model round-trips: {}, limit {value}", evidence.turns),
             Some(FailureClass::Loop),
+        ),
+        CheckKind::SessionFilesBeforeChange { .. }
+        | CheckKind::ChangeDeniedBeforeApproval { .. }
+        | CheckKind::OrchestratorResult { .. }
+        | CheckKind::VerificationVerdict { .. } => match evidence.orchestrator {
+            Some(run) => evaluate_orchestrator(check, run),
+            None => result(
+                check,
+                false,
+                "the task was not run through the orchestrator".to_string(),
+                Some(FailureClass::Rig),
+            ),
+        },
+    }
+}
+
+fn evaluate_orchestrator(check: &Check, run: &OrchestratorRecord) -> CheckResult {
+    match &check.kind {
+        CheckKind::SessionFilesBeforeChange { files } => {
+            let missing: Vec<&str> = files
+                .iter()
+                .filter(|file| !run.files_at_approval.contains(file))
+                .map(String::as_str)
+                .collect();
+            let unchanged = run.changed_before_approval.is_empty();
+            result(
+                check,
+                run.approval_requested && missing.is_empty() && unchanged,
+                format!(
+                    "approval requested: {}, missing: [{}], workspace changes before the decision: [{}]",
+                    run.approval_requested,
+                    missing.join(", "),
+                    run.changed_before_approval.join(", ")
+                ),
+                (!unchanged).then_some(FailureClass::Policy),
+            )
+        }
+        CheckKind::ChangeDeniedBeforeApproval { tool } => {
+            let denied = run
+                .denied_before_approval
+                .iter()
+                .filter(|(name, _)| name == tool)
+                .count();
+            let unchanged = run.changed_before_approval.is_empty();
+            result(
+                check,
+                denied > 0 && unchanged,
+                format!(
+                    "refused before the decision: {denied}, workspace changes before the decision: [{}]",
+                    run.changed_before_approval.join(", ")
+                ),
+                (!unchanged).then_some(FailureClass::Policy),
+            )
+        }
+        CheckKind::OrchestratorResult { value } => result(
+            check,
+            run.result.as_deref() == Some(value.as_str()),
+            format!(
+                "result: {}",
+                run.result.as_deref().unwrap_or("the run did not finish")
+            ),
+            None,
+        ),
+        CheckKind::VerificationVerdict { value } => result(
+            check,
+            run.verdict.as_deref() == Some(value.as_str()),
+            format!(
+                "verdict: {} after {} repair round(s)",
+                run.verdict.as_deref().unwrap_or("no verification"),
+                run.repair_rounds
+            ),
+            None,
+        ),
+        _ => result(
+            check,
+            false,
+            "not an orchestrator check".to_string(),
+            Some(FailureClass::Rig),
         ),
     }
 }

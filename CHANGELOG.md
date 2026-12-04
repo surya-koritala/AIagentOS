@@ -68,6 +68,49 @@ moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
     `read-only` gains its read-only operations; MAC still denies by default.
   - See `docs/COMPUTER_CONTROL.md`. Two rig tasks (`requires = ["browser"]`)
     are defined but always skipped: the rig has no browser fixture yet.
+- Independent verification against the done-contract (#479), rate-limit
+  waiting, schema-constrained phase replies and orchestrator tasks in the rig.
+  Verified with scripted in-process models and wiremock only: **no live model
+  run has been made**.
+  - After a plan is carried out the harness checks the done-contract against
+    the real state. `file_exists`, `file_absent` and `file_contains` (literal
+    or `regex = true`) are checked by harness code; `state_assertion` is
+    judged by a separate verifier agent (`spawn_verifier_agent`: fresh
+    conversation, read-only enforced by the gate even under an approved plan,
+    own budget and cgroup, optional `[orchestrator.verifier] provider`), and a
+    verdict counts only if its evidence is found in the verifier's own signed
+    receipt. `command_succeeds` / `tests_pass` run only with
+    `[orchestrator.verifier] allow_commands = true`, a contract that was part
+    of the approved plan, and a process-isolated private copy of the workspace
+    without network; otherwise they are `not_verified`. Manual checks are
+    never passed automatically.
+  - Run verdict `verified` / `failed` / `partially verified`. A failed check
+    starts a repair round (`[orchestrator] max_repair_rounds`, default 2)
+    under the normal approval rules, followed by a new verifier; at the bound
+    the run ends as `RunResult::Failed` (CLI exit status 1). The final report
+    has the sections Done, Failed, Not verified, Manual checks and What
+    changed. **Behaviour change:** a run whose contract fails used to end as
+    completed; a research-only plan whose automatic checks fail is re-planned.
+  - `Plan.done_digest` binds the done-contract into the plan approval digest.
+  - Signed verification record (`kernel::receipt::VerificationRecord`,
+    `sign_verification_record`, `verify_verification_record`; own signing
+    domain, same key), mirrored to
+    `.starlings/session/verification-record.json`.
+  - Kernel additions: `PlanGate::VerifyCommands` and
+    `grant_verification_commands`, the `verifier` permission profile,
+    `send_message_shaped` / `TurnShape`, `agent_supports_structured_output`,
+    `set_agent_offered_tools`.
+  - Triage, Understand, DefineDone, Plan and Report are sent without tool
+    definitions, and through the router's JSON-schema output when the model
+    reports it (fenced JSON otherwise). Sub-agents are offered only their
+    step's tools.
+  - A rate-limit refusal is waited out and retried
+    (`[orchestrator] max_rate_limit_wait_secs`, default 120,
+    `OrchestratorEvent::Waiting`, cancellable); a longer wait fails the run
+    with a clear message and it can be resumed.
+  - Rig: tasks with an `[orchestrator]` table drive `harness::Orchestrator`;
+    four tasks in the new `orchestrator` category.
+
 - Signed run receipts (#480) and OpenTelemetry GenAI spans (#481). Verified
   with scripted in-process providers and local mock collectors only: **no live
   model run and no real collector has been exercised**.

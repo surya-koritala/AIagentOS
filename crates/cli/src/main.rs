@@ -326,6 +326,10 @@ async fn main() {
     #[cfg(feature = "browser")]
     kernel.install_browser_driver(Arc::new(resources::cdp::ChromiumDriver::new()));
     register_providers(&kernel, &config);
+    // Desktop control likewise: the kernel only ever talks to the helper
+    // process this launcher starts, and kills it to stop.
+    #[cfg(feature = "desktop")]
+    starlings_cli::providers::install_desktop_control(&kernel, &config);
 
     if acp {
         let hub_config = HubConfig::from_config(&config)

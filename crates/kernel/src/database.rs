@@ -44,7 +44,7 @@ pub fn query_sqlite(path: &str, sql: &str, read_only: bool) -> Result<QueryResul
         let mut stmt = conn
             .prepare(sql)
             .map_err(|e| format!("Prepare failed: {}", e))?;
-        let columns: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
+        let columns: Vec<String> = stmt.column_names().map(str::to_string).collect();
         let col_count = columns.len();
 
         let rows: Vec<Vec<serde_json::Value>> = stmt

@@ -381,22 +381,14 @@ pub fn encrypt_existing_database(
         .query_row("SELECT sqlcipher_export('encrypted')", [], |_| Ok(()))
         .map_err(|error| storage_error(format!("SQLCipher export failed: {error}")))?;
     connection
-        .pragma_update(
-            Some(rusqlite::DatabaseName::Attached("encrypted")),
-            "application_id",
-            metadata.application_id,
-        )
+        .pragma_update(Some("encrypted"), "application_id", metadata.application_id)
         .map_err(|error| {
             storage_error(format!(
                 "failed to preserve application id during encryption: {error}"
             ))
         })?;
     connection
-        .pragma_update(
-            Some(rusqlite::DatabaseName::Attached("encrypted")),
-            "user_version",
-            metadata.schema_version,
-        )
+        .pragma_update(Some("encrypted"), "user_version", metadata.schema_version)
         .map_err(|error| {
             storage_error(format!(
                 "failed to preserve schema version during encryption: {error}"

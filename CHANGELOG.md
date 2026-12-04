@@ -10,6 +10,37 @@ moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
 
+- Cleared the Rust advisory gate (#490). `cargo deny --all-features check`
+  passes again; CI runs it with all features, which is how it found 61
+  findings where a default-feature local run showed 21.
+  - Upgraded: rustls 0.23.45 → 0.23.47, rustls-webpki 0.103.15 → 0.103.17,
+    webpki-root-certs 1.0.9 → 1.0.12, tokio 1.52.2 → 1.54.1, openssl 0.10.79 →
+    0.10.82, cap-std and cap-primitives 4.0.2 → 4.0.3, url 2.5.8 → 2.5.9,
+    cookie 0.18.1 → 0.18.3, wasmtime 49.0.2 → 49.0.7, zstd 0.13.3 → 0.13.6,
+    candle-core 0.11.0 → 0.11.1 (which moves its zip 8.6.0 to 9.9.0), and the
+    yanked async-executor and pin-project-lite.
+  - rusqlite 0.32 → 0.43 (libsqlite3-sys 0.30.1 → 0.40.0). The bundled engine
+    moves from SQLCipher 4.5.7 on SQLite 3.45.3 to SQLCipher 4.20.0 on SQLite
+    3.54.1. A plain and an encrypted database written by the previous build
+    were opened, verified, exported and re-keyed by this one. The `u64`/`usize`
+    column conversions keep their checked behaviour through rusqlite's
+    `fallible_uint` feature. The SQLCipher source now comes from the
+    `sqlcipher-src` crate, which needed a licence exception limited to that
+    crate (SQLite blessing, and WTFPL for libtomcrypt sources that are shipped
+    but not compiled).
+  - rustls stays on the ring provider and is held at 0.23.47 in `Cargo.lock`:
+    0.23.48 adds no security fix but deprecates the ring provider constructor
+    in favour of aws-lc-rs. That change of TLS backend is not made here.
+  - Ignored with a written reason and a review date of 2027-03-04, because no
+    fixed release fits: chrono (unmaintained), zvariant / zbus_names /
+    zvariant_derive (folded into zbus 6, which atspi and the keyring store do
+    not use yet), and six zip 4.6.1 advisories reached only through the pinned
+    desktop updater on Windows, after the download has passed the release
+    signature check. Twelve ignores for withdrawn or no longer present
+    advisories were removed.
+  - `deny.toml` now states `unmaintained = "all"`, and `scripts/ci-local.sh`
+    runs the gate with `--all-features`, so a local run matches CI.
+
 - Conversation protocol on the server, an ACP agent, and one runtime for every
   surface (#488, #487). Verified with a scripted in-process model only: **no
   live model has been run, the ACP agent has not been validated against a real

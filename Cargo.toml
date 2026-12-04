@@ -31,9 +31,9 @@ toml = "1.1"
 regex = "1"
 thiserror = "2"
 anyhow = "1"
-rusqlite = { version = "0.32", features = ["backup", "bundled-sqlcipher-vendored-openssl", "functions"] }
+rusqlite = { version = "0.43", features = ["backup", "bundled-sqlcipher-vendored-openssl", "fallible_uint", "functions"] }
 reqwest = { version = "0.12", features = ["json", "stream", "multipart", "blocking"] }
-wasmtime = "49.0.2"
+wasmtime = "49.0.7"
 dashmap = "6"
 tokio-util = "0.7"
 uuid = { version = "1", features = ["v4", "serde"] }
@@ -52,7 +52,12 @@ atspi = { version = "0.30", default-features = false, features = ["proxies", "co
 x11rb = { version = "0.14", default-features = false }
 png = { version = "0.18", default-features = false }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "logging", "tls12"] }
-rustls = { version = "0.23.45", default-features = false, features = ["ring", "logging", "std", "tls12"] }
+# 0.23.46 is the floor: it fixes RUSTSEC-2026-0346..0349. Cargo.lock holds
+# 0.23.47 on purpose. 0.23.48 carries no further security fix but deprecates
+# `rustls::crypto::ring::default_provider`, whose only documented replacement is
+# the aws-lc-rs provider (a new C build dependency and a change of TLS key
+# exchange). Take 0.23.48 or later together with that provider decision.
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "logging", "std", "tls12"] }
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
 # SHA-256 for hashing auth secrets (API keys / session tokens) at rest. Already
 # in the dependency tree via rustls/rcgen (the "ring" feature above), so this
@@ -61,8 +66,8 @@ ring = "0.17"
 tempfile = "3"
 base64 = "0.23"
 zeroize = "1"
-cap-std = "4.0.2"
-cap-primitives = "4.0.2"
+cap-std = "4.0.3"
+cap-primitives = "4.0.3"
 semver = { version = "1", features = ["serde"] }
 openraft = { version = "=0.9.24", features = ["serde", "storage-v2"] }
 # OpenTelemetry span export (kernel `otel` feature). The API and SDK build the

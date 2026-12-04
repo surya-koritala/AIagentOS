@@ -333,71 +333,105 @@ fn partial_suffix_len(text: &str, marker: &str) -> usize {
 /// Name given to the constrained-output schema sent to the provider.
 pub const STRUCTURED_REPLY_SCHEMA_NAME: &str = "agent_reply";
 
+/// How the constrained-output envelope carries a tool call's arguments.
+///
+/// Some schema-constrained endpoints accept only "closed" objects (every
+/// object lists its properties and forbids others). An open `arguments`
+/// object is either refused there or silently closed, so the model can only
+/// send `{}`. Those endpoints get the arguments as a JSON-encoded string
+/// instead. The router starts with [`EnvelopeDialect::Open`] and switches a
+/// provider and model to [`EnvelopeDialect::Strict`] when it sees the
+/// symptom (see `connector`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EnvelopeDialect {
+    /// `arguments` is a JSON object or null.
+    #[default]
+    Open,
+    /// `arguments` is a string holding one JSON object, or null.
+    Strict,
+}
+
+/// A JSON-schema value that is `inner` or null. Written as `anyOf` rather
+/// than a type list because some validators refuse an `enum` next to a
+/// type list.
+fn nullable(inner: serde_json::Value) -> serde_json::Value {
+    serde_json::json!({"anyOf": [inner, {"type": "null"}]})
+}
+
 /// JSON schema for a reply that is either a final answer or exactly one tool
 /// call from `tools`.
 ///
 /// Used by the constrained-output tier for models that cannot emit native
-/// tool calls but can be held to a schema. The reply is one of:
+/// tool calls but can be held to a schema. The reply is one flat object with
+/// four required fields, `additionalProperties: false` and no top-level
+/// `anyOf`, which strict schema validators accept:
 ///
-/// - `{"final": "<answer text>"}`
-/// - `{"tool": "<name>", "arguments": { ... }}`, with `arguments` held to that
-///   tool's own parameter schema.
+/// - `{"action": "tool", "tool": "<name>", "arguments": {...}, "final": null}`
+/// - `{"action": "final", "tool": null, "arguments": null, "final": "<answer>"}`
 ///
-/// `unlisted` names tools whose schemas were not offered (see
-/// [`limit_offered_tools`]); they may still be called, with unconstrained
-/// object arguments.
-pub fn structured_reply_schema(tools: &[ToolDefinition], unlisted: &[String]) -> serde_json::Value {
-    let mut branches = vec![serde_json::json!({
+/// `arguments` is an object, or in [`EnvelopeDialect::Strict`] a string
+/// holding one. It is not held to the tool's own parameter schema here;
+/// [`parse_structured_reply_checked`] checks it after decoding. `unlisted`
+/// names tools whose schemas were not offered (see [`limit_offered_tools`]);
+/// they may still be called.
+pub fn structured_reply_schema(
+    tools: &[ToolDefinition],
+    unlisted: &[String],
+    dialect: EnvelopeDialect,
+) -> serde_json::Value {
+    let names: Vec<&str> = tools
+        .iter()
+        .map(|tool| tool.name.as_str())
+        .chain(unlisted.iter().map(String::as_str))
+        .collect();
+    let tool = if names.is_empty() {
+        serde_json::json!({"type": "null"})
+    } else {
+        nullable(serde_json::json!({"type": "string", "enum": names}))
+    };
+    let arguments = match dialect {
+        EnvelopeDialect::Open => nullable(serde_json::json!({"type": "object"})),
+        EnvelopeDialect::Strict => nullable(serde_json::json!({
+            "type": "string",
+            "description": "the tool's arguments: one JSON object, encoded as a string"
+        })),
+    };
+    serde_json::json!({
         "type": "object",
-        "properties": {"final": {"type": "string"}},
-        "required": ["final"],
+        "properties": {
+            "action": {
+                "type": "string",
+                "enum": ["tool", "final"],
+                "description": "tool: call one tool; final: give the final answer"
+            },
+            "tool": tool,
+            "arguments": arguments,
+            "final": nullable(serde_json::json!({"type": "string"}))
+        },
+        "required": ["action", "tool", "arguments", "final"],
         "additionalProperties": false
-    })];
-    for tool in tools {
-        let parameters = if tool.parameters.is_object() {
-            tool.parameters.clone()
-        } else {
-            serde_json::json!({"type": "object"})
-        };
-        branches.push(serde_json::json!({
-            "type": "object",
-            "properties": {
-                "tool": {"type": "string", "enum": [tool.name]},
-                "arguments": parameters
-            },
-            "required": ["tool", "arguments"],
-            "additionalProperties": false
-        }));
-    }
-    if !unlisted.is_empty() {
-        branches.push(serde_json::json!({
-            "type": "object",
-            "properties": {
-                "tool": {"type": "string", "enum": unlisted},
-                "arguments": {"type": "object"}
-            },
-            "required": ["tool", "arguments"],
-            "additionalProperties": false
-        }));
-    }
-    serde_json::json!({"anyOf": branches})
+    })
 }
 
 /// Render the instruction block for the constrained-output tier.
 ///
 /// Lists every tool like [`render_tools_prompt`], but tells the model to
 /// answer with a single JSON object rather than a fenced block, matching
-/// [`structured_reply_schema`]. Returns an empty string when there are no
-/// tools.
-pub fn render_structured_prompt(tools: &[ToolDefinition]) -> String {
+/// [`structured_reply_schema`] in `dialect`. Returns an empty string when
+/// there are no tools.
+pub fn render_structured_prompt(tools: &[ToolDefinition], dialect: EnvelopeDialect) -> String {
     if tools.is_empty() {
         return String::new();
     }
-    let mut out = String::from(
-        "You can call tools. Every reply must be a single JSON object and nothing else.\n\
-         To call a tool, reply with: {\"tool\": \"<tool_name>\", \"arguments\": { ... }}\n\
-         To give your final answer, reply with: {\"final\": \"<your answer>\"}\n\
-         Call at most one tool per reply. Tool results arrive in the next message.\n\n\
+    let arguments = match dialect {
+        EnvelopeDialect::Open => "{ ... }",
+        EnvelopeDialect::Strict => "\"{ ... }\" (the arguments object encoded as a JSON string)",
+    };
+    let mut out = format!(
+        "You can call tools. Every reply must be a single JSON object with the fields action, tool, arguments and final, and nothing else.\n\
+         To call a tool, reply with: {{\"action\": \"tool\", \"tool\": \"<tool_name>\", \"arguments\": {arguments}, \"final\": null}}\n\
+         To give your final answer, reply with: {{\"action\": \"final\", \"tool\": null, \"arguments\": null, \"final\": \"<your answer>\"}}\n\
+         The arguments must match the tool's parameters below. Call at most one tool per reply. Tool results arrive in the next message.\n\n\
          Available tools:\n",
     );
     push_tool_list(&mut out, tools);
@@ -426,45 +460,204 @@ fn push_tool_list(out: &mut String, tools: &[ToolDefinition]) {
 pub enum StructuredReply {
     /// The model answered; the text is the user-visible content.
     Final(String),
-    /// The model asked for one tool.
+    /// The model asked for one tool. A call whose arguments do not fit the
+    /// tool is a malformed [`ToolCall`], so the executor's malformed-call
+    /// recovery tells the model what was wrong.
     ToolCall(ToolCall),
     /// The text did not follow the schema and is left for the caller to treat
     /// as ordinary content.
     Unstructured,
 }
 
+/// Decode a constrained-output reply into a final answer or a tool call,
+/// without checking the arguments against the tool's schema.
+///
+/// See [`parse_structured_reply_checked`].
+pub fn parse_structured_reply(text: &str, call_id: &str) -> StructuredReply {
+    parse_structured_reply_checked(text, call_id, &[])
+}
+
 /// Decode a constrained-output reply into a final answer or a tool call.
 ///
+/// Accepts the flat envelope of [`structured_reply_schema`] in either
+/// dialect, and the older `{"tool", "arguments"}` / `{"final"}` shapes.
 /// `call_id` is the identifier given to a recovered call; the reply carries
-/// none of its own. Text that is not the expected object is reported as
-/// [`StructuredReply::Unstructured`] rather than as an error, because a server
-/// may ignore the schema it was sent.
-pub fn parse_structured_reply(text: &str, call_id: &str) -> StructuredReply {
+/// none of its own. When `tools` holds the called tool, its arguments are
+/// checked against the tool's parameter schema
+/// ([`check_arguments`]); a mismatch makes the call malformed. Text that is
+/// not the expected object is [`StructuredReply::Unstructured`] rather than
+/// an error, because a server may ignore the schema it was sent.
+pub fn parse_structured_reply_checked(
+    text: &str,
+    call_id: &str,
+    tools: &[ToolDefinition],
+) -> StructuredReply {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(text.trim()) else {
         return StructuredReply::Unstructured;
     };
     let Some(object) = value.as_object() else {
         return StructuredReply::Unstructured;
     };
-    if let Some(name) = object.get("tool").and_then(|name| name.as_str()) {
-        if name.is_empty() {
-            return StructuredReply::Unstructured;
+    let action = object.get("action").and_then(|action| action.as_str());
+    let tool = object
+        .get("tool")
+        .and_then(|name| name.as_str())
+        .filter(|name| !name.is_empty());
+    let answer = object.get("final").and_then(|answer| answer.as_str());
+    match (action, tool, answer) {
+        (Some("final"), _, Some(answer)) => return StructuredReply::Final(answer.to_string()),
+        (Some("final"), _, None) => return StructuredReply::Unstructured,
+        (Some("tool") | None, Some(name), _) => {
+            return StructuredReply::ToolCall(decode_call(
+                call_id,
+                name,
+                object.get("arguments"),
+                tools,
+            ))
         }
-        let id = call_id;
-        return StructuredReply::ToolCall(match object.get("arguments") {
-            None | Some(serde_json::Value::Null) => ToolCall::new(id, name, serde_json::json!({})),
-            Some(arguments) if arguments.is_object() => ToolCall::new(id, name, arguments.clone()),
-            Some(other) => ToolCall::malformed(
+        _ => {}
+    }
+    match answer {
+        Some(answer) if action.is_none() => StructuredReply::Final(answer.to_string()),
+        _ => StructuredReply::Unstructured,
+    }
+}
+
+/// The tool call named in an envelope, with its arguments decoded and checked.
+fn decode_call(
+    id: &str,
+    name: &str,
+    arguments: Option<&serde_json::Value>,
+    tools: &[ToolDefinition],
+) -> ToolCall {
+    let arguments = match arguments {
+        None | Some(serde_json::Value::Null) => serde_json::json!({}),
+        Some(serde_json::Value::String(encoded)) => {
+            match serde_json::from_str::<serde_json::Value>(encoded) {
+                Ok(decoded) if decoded.is_object() => decoded,
+                Ok(_) => {
+                    return ToolCall::malformed(
+                        id,
+                        name,
+                        encoded,
+                        "arguments must be a JSON object",
+                    )
+                }
+                Err(error) => {
+                    return ToolCall::malformed(
+                        id,
+                        name,
+                        encoded,
+                        &format!("arguments are not valid JSON: {error}"),
+                    )
+                }
+            }
+        }
+        Some(object) if object.is_object() => object.clone(),
+        Some(other) => {
+            return ToolCall::malformed(
                 id,
                 name,
                 &other.to_string(),
                 "arguments must be a JSON object",
-            ),
-        });
+            )
+        }
+    };
+    if let Some(tool) = tools.iter().find(|tool| tool.name == name) {
+        if let Err(error) = check_arguments(&tool.parameters, &arguments) {
+            return ToolCall::malformed(id, name, &arguments.to_string(), &error);
+        }
     }
-    match object.get("final").and_then(|answer| answer.as_str()) {
-        Some(answer) => StructuredReply::Final(answer.to_string()),
-        None => StructuredReply::Unstructured,
+    ToolCall::new(id, name, arguments)
+}
+
+/// Check `arguments` against a tool's parameter schema.
+///
+/// A deliberately small subset of JSON Schema, enough to catch a reply that
+/// does not fit the tool: the value is an object, every `required` property
+/// is present, no unknown property when `additionalProperties` is false, and
+/// each listed property has a declared `type` (or one of a type list) and,
+/// when given, one of its `enum` values. Nested schemas are checked for type
+/// only. Everything else is left to the tool, which validates its own input.
+pub fn check_arguments(
+    schema: &serde_json::Value,
+    arguments: &serde_json::Value,
+) -> Result<(), String> {
+    let Some(object) = arguments.as_object() else {
+        return Err("arguments must be a JSON object".into());
+    };
+    let Some(schema) = schema.as_object() else {
+        return Ok(());
+    };
+    let properties = schema.get("properties").and_then(|value| value.as_object());
+    if let Some(required) = schema.get("required").and_then(|value| value.as_array()) {
+        let missing: Vec<&str> = required
+            .iter()
+            .filter_map(|name| name.as_str())
+            .filter(|name| !object.contains_key(*name))
+            .collect();
+        if !missing.is_empty() {
+            return Err(format!(
+                "missing required argument(s): {}",
+                missing.join(", ")
+            ));
+        }
+    }
+    if schema.get("additionalProperties") == Some(&serde_json::Value::Bool(false)) {
+        if let Some(unknown) = object
+            .keys()
+            .find(|key| !properties.is_some_and(|properties| properties.contains_key(*key)))
+        {
+            return Err(format!("unknown argument: {unknown}"));
+        }
+    }
+    let Some(properties) = properties else {
+        return Ok(());
+    };
+    for (name, value) in object {
+        let Some(property) = properties.get(name) else {
+            continue;
+        };
+        if !type_matches(property.get("type"), value) {
+            return Err(format!(
+                "argument {name} must be of type {}",
+                property
+                    .get("type")
+                    .map(ToString::to_string)
+                    .unwrap_or_default()
+            ));
+        }
+        if let Some(allowed) = property.get("enum").and_then(|value| value.as_array()) {
+            if !allowed.contains(value) {
+                return Err(format!(
+                    "argument {name} must be one of {}",
+                    serde_json::Value::Array(allowed.clone())
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether `value` has the JSON-schema `type` (a name or a list of names).
+/// An absent or unknown type matches anything.
+fn type_matches(declared: Option<&serde_json::Value>, value: &serde_json::Value) -> bool {
+    let one = |name: &str| match name {
+        "string" => value.is_string(),
+        "integer" => value.is_i64() || value.is_u64(),
+        "number" => value.is_number(),
+        "boolean" => value.is_boolean(),
+        "array" => value.is_array(),
+        "object" => value.is_object(),
+        "null" => value.is_null(),
+        _ => true,
+    };
+    match declared {
+        Some(serde_json::Value::String(name)) => one(name),
+        Some(serde_json::Value::Array(names)) => {
+            names.iter().any(|name| name.as_str().is_none_or(one))
+        }
+        _ => true,
     }
 }
 
@@ -740,42 +933,193 @@ mod tier_tests {
         assert_eq!(filter.finish(), "");
     }
 
-    #[test]
-    fn structured_schema_offers_a_final_answer_or_one_listed_tool() {
-        let schema = structured_reply_schema(&[tool("read_file"), tool("write_file")], &[]);
-        let branches = schema["anyOf"].as_array().unwrap();
-        assert_eq!(branches.len(), 3);
-        assert_eq!(branches[0]["required"], json!(["final"]));
-        assert_eq!(
-            branches[1]["properties"]["tool"]["enum"],
-            json!(["read_file"])
-        );
-        assert_eq!(
-            branches[1]["properties"]["arguments"]["required"],
-            json!(["path"])
-        );
-        assert_eq!(
-            branches[2]["properties"]["tool"]["enum"],
-            json!(["write_file"])
-        );
-        for branch in branches {
-            assert_eq!(branch["additionalProperties"], false);
+    /// Every object in `schema` lists its properties and forbids others,
+    /// every property is required, and no node has a type list next to an
+    /// enum: what strict schema validators demand.
+    fn assert_strict_compatible(schema: &serde_json::Value) {
+        match schema {
+            serde_json::Value::Object(node) => {
+                if node.get("type") == Some(&json!("object")) && node.contains_key("properties") {
+                    assert_eq!(node["additionalProperties"], false, "{schema}");
+                    let properties = node["properties"].as_object().unwrap();
+                    let required = node["required"].as_array().unwrap();
+                    assert_eq!(properties.len(), required.len(), "{schema}");
+                }
+                assert!(
+                    !(node.contains_key("enum") && node.get("type").is_some_and(|t| t.is_array())),
+                    "{schema}"
+                );
+                assert!(
+                    node.contains_key("type") || node.contains_key("anyOf"),
+                    "{schema}"
+                );
+                for (key, child) in node {
+                    if key == "properties" {
+                        for property in child.as_object().unwrap().values() {
+                            assert_strict_compatible(property);
+                        }
+                    } else if key == "anyOf" {
+                        for branch in child.as_array().unwrap() {
+                            assert_strict_compatible(branch);
+                        }
+                    }
+                }
+            }
+            other => panic!("not a schema: {other}"),
         }
-        // Tools without an offered schema are callable with free-form arguments.
-        let with_hidden = structured_reply_schema(&[tool("read_file")], &["git_log".to_string()]);
-        let hidden = with_hidden["anyOf"].as_array().unwrap().last().unwrap();
-        assert_eq!(hidden["properties"]["tool"]["enum"], json!(["git_log"]));
-        assert_eq!(hidden["properties"]["arguments"], json!({"type":"object"}));
+    }
+
+    #[test]
+    fn the_envelope_is_one_flat_strict_object_in_both_dialects() {
+        let tools = [tool("read_file"), tool("write_file")];
+        for dialect in [EnvelopeDialect::Open, EnvelopeDialect::Strict] {
+            let schema = structured_reply_schema(&tools, &["git_log".to_string()], dialect);
+            assert!(schema.get("anyOf").is_none(), "no top-level branches");
+            assert_eq!(schema["type"], "object");
+            assert_eq!(
+                schema["required"],
+                json!(["action", "tool", "arguments", "final"])
+            );
+            assert_eq!(
+                schema["properties"]["action"]["enum"],
+                json!(["tool", "final"])
+            );
+            assert_eq!(
+                schema["properties"]["tool"]["anyOf"][0]["enum"],
+                json!(["read_file", "write_file", "git_log"])
+            );
+            assert_strict_compatible(&schema);
+        }
+        let open = structured_reply_schema(&tools, &[], EnvelopeDialect::Open);
+        assert_eq!(
+            open["properties"]["arguments"]["anyOf"][0]["type"],
+            "object"
+        );
+        let strict = structured_reply_schema(&tools, &[], EnvelopeDialect::Strict);
+        assert_eq!(
+            strict["properties"]["arguments"]["anyOf"][0]["type"],
+            "string"
+        );
+        // However many tools, nothing is optional.
+        let many: Vec<ToolDefinition> = (0..40).map(|i| tool(&format!("t{i}"))).collect();
+        let schema = structured_reply_schema(&many, &[], EnvelopeDialect::Open);
+        assert_eq!(schema["properties"].as_object().unwrap().len(), 4);
+        assert_eq!(
+            structured_reply_schema(&[], &[], EnvelopeDialect::Open)["properties"]["tool"],
+            json!({"type": "null"})
+        );
     }
 
     #[test]
     fn structured_prompt_names_the_reply_forms_and_every_tool() {
-        assert_eq!(render_structured_prompt(&[]), "");
-        let prompt = render_structured_prompt(&[tool("read_file"), tool("write_file")]);
-        assert!(prompt.contains("{\"final\":"));
-        assert!(prompt.contains("{\"tool\":"));
+        assert_eq!(render_structured_prompt(&[], EnvelopeDialect::Open), "");
+        let prompt = render_structured_prompt(
+            &[tool("read_file"), tool("write_file")],
+            EnvelopeDialect::Open,
+        );
+        assert!(prompt.contains("{\"action\": \"final\""));
+        assert!(prompt.contains("{\"action\": \"tool\""));
         assert!(prompt.contains("- read_file: read_file description"));
         assert!(prompt.contains("- write_file"));
+        let strict = render_structured_prompt(&[tool("read_file")], EnvelopeDialect::Strict);
+        assert!(strict.contains("encoded as a JSON string"), "{strict}");
+    }
+
+    #[test]
+    fn the_flat_envelope_decodes_in_both_dialects_and_checks_the_arguments() {
+        let tools = [tool("read_file")];
+        let parse = |text: &str| parse_structured_reply_checked(text, "id", &tools);
+        assert_eq!(
+            parse(r#"{"action":"final","tool":null,"arguments":null,"final":"Done."}"#),
+            StructuredReply::Final("Done.".into())
+        );
+        let call = ToolCall::new("id", "read_file", json!({"path": "a"}));
+        assert_eq!(
+            parse(r#"{"action":"tool","tool":"read_file","arguments":{"path":"a"},"final":null}"#),
+            StructuredReply::ToolCall(call.clone())
+        );
+        assert_eq!(
+            parse(
+                r#"{"action":"tool","tool":"read_file","arguments":"{\"path\":\"a\"}","final":null}"#
+            ),
+            StructuredReply::ToolCall(call)
+        );
+        // A small model fills `final` too; the action decides.
+        assert!(matches!(
+            parse(r#"{"action":"tool","tool":"read_file","arguments":{"path":"a"},"final":"x"}"#),
+            StructuredReply::ToolCall(ToolCall {
+                malformed: None,
+                ..
+            })
+        ));
+        // Arguments that do not fit the tool become a malformed call that
+        // names the problem.
+        for (text, problem) in [
+            (
+                r#"{"action":"tool","tool":"read_file","arguments":{},"final":null}"#,
+                "missing required argument(s): path",
+            ),
+            (
+                r#"{"action":"tool","tool":"read_file","arguments":null,"final":null}"#,
+                "missing required",
+            ),
+            (
+                r#"{"action":"tool","tool":"read_file","arguments":{"path":3},"final":null}"#,
+                "argument path must be of type",
+            ),
+            (
+                r#"{"action":"tool","tool":"read_file","arguments":"{\"path\":","final":null}"#,
+                "not valid JSON",
+            ),
+            (
+                r#"{"action":"tool","tool":"read_file","arguments":"[1]","final":null}"#,
+                "must be a JSON object",
+            ),
+        ] {
+            match parse(text) {
+                StructuredReply::ToolCall(ToolCall {
+                    malformed: Some(malformed),
+                    ..
+                }) => {
+                    assert!(
+                        malformed.error.contains(problem),
+                        "{text}: {}",
+                        malformed.error
+                    )
+                }
+                other => panic!("{text}: {other:?}"),
+            }
+        }
+        for text in [
+            r#"{"action":"final","tool":null,"arguments":null,"final":null}"#,
+            r#"{"action":"tool","tool":null,"arguments":null,"final":null}"#,
+        ] {
+            assert_eq!(parse(text), StructuredReply::Unstructured, "{text}");
+        }
+    }
+
+    #[test]
+    fn arguments_are_checked_against_the_tool_schema() {
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "path": {"type": "string"},
+                "mode": {"type": "string", "enum": ["a", "b"]},
+                "limit": {"type": ["integer", "null"]}
+            },
+            "required": ["path"],
+            "additionalProperties": false
+        });
+        assert!(check_arguments(&schema, &json!({"path": "x"})).is_ok());
+        assert!(check_arguments(&schema, &json!({"path": "x", "mode": "a", "limit": 3})).is_ok());
+        assert!(check_arguments(&schema, &json!({"path": "x", "limit": null})).is_ok());
+        assert!(check_arguments(&schema, &json!({"path": "x", "mode": "c"})).is_err());
+        assert!(check_arguments(&schema, &json!({"path": "x", "limit": 1.5})).is_err());
+        assert!(check_arguments(&schema, &json!({"path": "x", "other": 1})).is_err());
+        assert!(check_arguments(&schema, &json!({})).is_err());
+        assert!(check_arguments(&schema, &json!([])).is_err());
+        // A schema that says nothing admits any object.
+        assert!(check_arguments(&json!({}), &json!({"any": 1})).is_ok());
     }
 
     #[test]

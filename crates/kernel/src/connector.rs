@@ -1646,6 +1646,10 @@ pub struct AgentConnectorImpl {
     /// Where image attachments are resolved from before a request.
     attachment_store: std::sync::OnceLock<Arc<crate::vision::AttachmentStore>>,
     degradation_audit: RwLock<Option<Arc<dyn crate::observability::ObservabilityEngine>>>,
+    /// `provider/model` pairs whose constrained-output endpoint closed the
+    /// open `arguments` object of the JSON-schema envelope: they are sent the
+    /// strict dialect (see [`crate::function_calling::EnvelopeDialect`]).
+    strict_envelopes: DashMap<String, ()>,
 }
 
 impl Default for AgentConnectorImpl {
@@ -1668,6 +1672,7 @@ impl AgentConnectorImpl {
             capability_overrides: DashMap::new(),
             attachment_store: std::sync::OnceLock::new(),
             degradation_audit: RwLock::new(None),
+            strict_envelopes: DashMap::new(),
         }
     }
 
@@ -2271,6 +2276,12 @@ impl AgentConnectorImpl {
                 &request.tool_settings.core_tools,
             );
             let more_tools_note = crate::function_calling::render_more_tools_note(&hidden);
+            let envelope_key = format!("{}/{model_id}", adapter.id());
+            let mut dialect = if self.strict_envelopes.contains_key(&envelope_key) {
+                crate::function_calling::EnvelopeDialect::Strict
+            } else {
+                crate::function_calling::EnvelopeDialect::Open
+            };
             if let Some(tier @ (ToolCallTier::JsonSchema | ToolCallTier::Prompt)) = request.tier {
                 self.report_tool_degradation(
                     request.degradation_session,
@@ -2287,7 +2298,7 @@ impl AgentConnectorImpl {
                     crate::function_calling::render_tools_prompt(&offered)
                 }
                 Some(ToolCallTier::JsonSchema) => {
-                    crate::function_calling::render_structured_prompt(&offered)
+                    crate::function_calling::render_structured_prompt(&offered, dialect)
                 }
                 Some(ToolCallTier::Native) | None => String::new(),
             };
@@ -2339,14 +2350,48 @@ impl AgentConnectorImpl {
                     .send_structured(messages, output, request.options, request.cancellation)
                     .await
             } else if request.tier == Some(ToolCallTier::JsonSchema) {
-                let output = StructuredOutput::new(
-                    crate::function_calling::STRUCTURED_REPLY_SCHEMA_NAME,
-                    crate::function_calling::structured_reply_schema(&offered, &hidden),
-                );
-                let result = session
-                    .send_structured(messages, &output, request.options, request.cancellation)
-                    .await
-                    .map(structured_reply_response);
+                let mut messages = messages;
+                let result = loop {
+                    let output = StructuredOutput::new(
+                        crate::function_calling::STRUCTURED_REPLY_SCHEMA_NAME,
+                        crate::function_calling::structured_reply_schema(
+                            &offered, &hidden, dialect,
+                        ),
+                    );
+                    let result = session
+                        .send_structured(
+                            messages.clone(),
+                            &output,
+                            request.options,
+                            request.cancellation,
+                        )
+                        .await;
+                    let closed = result.as_ref().is_ok_and(|response| {
+                        arguments_were_closed(&response.content, request.tools)
+                    });
+                    if dialect == crate::function_calling::EnvelopeDialect::Open && closed {
+                        // The endpoint closed the open arguments object, so
+                        // the model could only send `{}`. Ask again with the
+                        // arguments as a string, and keep doing so.
+                        tracing::warn!(
+                            provider = %adapter.id(), model = %model_id,
+                            "the constrained-output endpoint closed the open arguments object; using the strict envelope"
+                        );
+                        self.strict_envelopes.insert(envelope_key.clone(), ());
+                        dialect = crate::function_calling::EnvelopeDialect::Strict;
+                        if let Some(first) = messages.first_mut() {
+                            let mut note =
+                                crate::function_calling::render_structured_prompt(&offered, dialect);
+                            if !more_tools_note.is_empty() {
+                                note.push('\n');
+                                note.push_str(&more_tools_note);
+                            }
+                            first.content = note;
+                        }
+                        continue;
+                    }
+                    break result.map(|response| structured_reply_response(response, request.tools));
+                };
                 if let (Ok(response), SendMode::Streaming, Some(events)) =
                     (&result, request.mode, request.events.as_ref())
                 {
@@ -2487,15 +2532,41 @@ fn strip_response_thinking(mut response: LlmResponse) -> LlmResponse {
     response
 }
 
+/// Whether a constrained-output reply calls a tool that needs arguments with
+/// empty or null `arguments`: the symptom of an endpoint that silently
+/// closes open objects in a reply schema.
+fn arguments_were_closed(content: &str, tools: &[ToolDefinition]) -> bool {
+    let visible = crate::function_calling::strip_thinking(content);
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(visible.trim()) else {
+        return false;
+    };
+    let empty = match value.get("arguments") {
+        None | Some(serde_json::Value::Null) => true,
+        Some(serde_json::Value::Object(arguments)) => arguments.is_empty(),
+        Some(_) => false,
+    };
+    let needs_arguments = value
+        .get("tool")
+        .and_then(|name| name.as_str())
+        .and_then(|name| tools.iter().find(|tool| tool.name == name))
+        .and_then(|tool| tool.parameters.get("required"))
+        .and_then(|required| required.as_array())
+        .is_some_and(|required| !required.is_empty());
+    value.get("action").and_then(|action| action.as_str()) == Some("tool")
+        && empty
+        && needs_arguments
+}
+
 /// Turn a constrained-output reply into an ordinary response: a final answer
-/// becomes the content, a tool request becomes one tool call.
-fn structured_reply_response(mut response: LlmResponse) -> LlmResponse {
+/// becomes the content, a tool request becomes one tool call, with its
+/// arguments checked against that tool's schema in `tools`.
+fn structured_reply_response(mut response: LlmResponse, tools: &[ToolDefinition]) -> LlmResponse {
     if !response.tool_calls.is_empty() {
         return response;
     }
     let visible = crate::function_calling::strip_thinking(&response.content);
     let call_id = format!("schema_call_{}", uuid::Uuid::new_v4().simple());
-    match crate::function_calling::parse_structured_reply(&visible, &call_id) {
+    match crate::function_calling::parse_structured_reply_checked(&visible, &call_id, tools) {
         crate::function_calling::StructuredReply::Final(answer) => {
             response.content = answer;
         }
@@ -2858,9 +2929,12 @@ impl LlmSession for ResilientSession {
             Some(ToolCallTier::Prompt) => crate::function_calling::render_tools_prompt(&offered),
             // The schema repeats every parameter schema once more.
             Some(ToolCallTier::JsonSchema) => {
-                let mut prompt = crate::function_calling::render_structured_prompt(&offered);
+                // The strict dialect's prompt is the longer one.
+                let dialect = crate::function_calling::EnvelopeDialect::Strict;
+                let mut prompt =
+                    crate::function_calling::render_structured_prompt(&offered, dialect);
                 prompt.push_str(
-                    &crate::function_calling::structured_reply_schema(&offered, &hidden)
+                    &crate::function_calling::structured_reply_schema(&offered, &hidden, dialect)
                         .to_string(),
                 );
                 prompt
@@ -3012,6 +3086,42 @@ impl AgentConnector for AgentConnectorImpl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closed_arguments_are_recognised_only_for_a_tool_that_needs_some() {
+        let tools = [
+            ToolDefinition {
+                name: "read_file".into(),
+                description: String::new(),
+                parameters: serde_json::json!({"type": "object", "required": ["path"]}),
+            },
+            ToolDefinition {
+                name: "git_status".into(),
+                description: String::new(),
+                parameters: serde_json::json!({"type": "object"}),
+            },
+        ];
+        let reply = |tool: &str, arguments: &str| {
+            format!(r#"{{"action":"tool","tool":"{tool}","arguments":{arguments},"final":null}}"#)
+        };
+        assert!(arguments_were_closed(&reply("read_file", "{}"), &tools));
+        assert!(arguments_were_closed(&reply("read_file", "null"), &tools));
+        assert!(!arguments_were_closed(
+            &reply("read_file", r#"{"path":"a"}"#),
+            &tools
+        ));
+        assert!(!arguments_were_closed(
+            &reply("read_file", r#""{}""#),
+            &tools
+        ));
+        assert!(!arguments_were_closed(&reply("git_status", "{}"), &tools));
+        assert!(!arguments_were_closed(&reply("unknown", "{}"), &tools));
+        assert!(!arguments_were_closed(
+            r#"{"action":"final","tool":null,"arguments":null,"final":"x"}"#,
+            &tools
+        ));
+        assert!(!arguments_were_closed("not json", &tools));
+    }
 
     struct MockAdapter {
         id: ProviderId,

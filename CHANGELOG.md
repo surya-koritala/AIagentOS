@@ -10,6 +10,24 @@ moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
 
+- The `json-schema` tool tier works on strict schema endpoints (live
+  acceptance fault 2). The reply schema is now one flat envelope
+  `{"action", "tool", "arguments", "final"}` with every field required,
+  nullable fields written as `anyOf` with null, and `additionalProperties:
+  false`, instead of a top-level `anyOf` with one branch per tool (refused by
+  the Anthropic-family endpoints, and always answered with the `final`
+  branch by the qwen upstreams). Arguments are checked against the chosen
+  tool's schema after decoding; a mismatch goes through the malformed-call
+  recovery. An endpoint that silently closes the open `arguments` object is
+  switched by the router to a strict dialect that carries the arguments as a
+  JSON string.
+- Default token budgets raised to 300,000 tokens a minute per agent and
+  900,000 provider-wide (were 50,000 and 100,000), sized from the live
+  acceptance transcripts; a rate-limit wait now reads `waiting N s for the
+  token budget`.
+- A tool call the gate admitted but the sandbox or resource policy refused
+  is no longer shown with a tick: the receipt and the `tool_call_completed`
+  item carry its `error`, and the CLI, TUI and ACP show it as failed.
 - Sub-agent tool approvals reach the user (live acceptance fault 1). In an
   orchestrated run a worker's or step verifier's call that needs approval
   (for example `run_command`) used to be refused even in an interactive

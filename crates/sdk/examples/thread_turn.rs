@@ -23,7 +23,8 @@ use starlings_sdk::{
 #[tokio::main]
 async fn main() -> Result<(), SdkError> {
     let mut arguments = std::env::args().skip(1);
-    let usage = "usage: thread_turn ADDR PROMPT [--deny] [--reconnect] [--orchestrate] [--answer TEXT]";
+    let usage =
+        "usage: thread_turn ADDR PROMPT [--deny] [--reconnect] [--orchestrate] [--answer TEXT]";
     let (Some(address), Some(prompt)) = (arguments.next(), arguments.next()) else {
         return Err(SdkError::Configuration(usage.into()));
     };

@@ -44,6 +44,53 @@ moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
     from a bounded queue on its own thread, so collector failures never
     affect a turn. Content is recorded on spans only with `[otel]
     capture_content = true`. See `docs/OBSERVABILITY.md`.
+- Orchestrator harness (#472, #473, #474, #475): the main agent can act as an
+  orchestrator that understands the request, defines done, plans, researches,
+  reports and waits for approval before anything is changed. Off by default.
+  Verified with a scripted in-process model only: **nothing has been run
+  against a live model**, and the prompts are first drafts. See
+  `docs/HARNESS.md`.
+  - New crate `starlings-harness` (library `harness`), outside the kernel and
+    reaching it through the `KernelPort` trait. `Orchestrator::attach` /
+    `handle(OrchestratorCommand)` return `Outcome::{NeedsAnswers,
+    NeedsApproval, Finished}` and emit `OrchestratorEvent`s. Each request is
+    triaged (`direct`, `light`, `full`) and the mode and reason are reported.
+    State is saved after every phase and a run resumes after a restart.
+  - Session workspace files: `brief.md`, `done.md`, `plan.md`, `findings.md`,
+    `decisions.md` and `log.md` per conversation, as markdown with a
+    machine-readable block, versioned with a digest, stored in the agent's KV
+    data under `session:<conversation>:` and mirrored to
+    `<workspace>/.starlings/session/`. Agents cannot write `session:` keys
+    with `kv_put`. Forking a conversation copies the files.
+  - **Kernel:** a run-mode stage in the syscall gate, between the namespace
+    and capability checks. An agent in research mode may call only read-only
+    tools until its plan is approved; a changing call is refused with the new
+    `GateDenial::ChangeRequiresPlanApproval`. An approval is bound to
+    `(conversation, plan_version, digest)`, is revoked when the plan changes,
+    and is not restored after a restart (the lockdown is). Agents that never
+    enter a run mode behave as before. `ToolCallContract` carries `read_only`.
+  - **Kernel:** `AgentKernelImpl::spawn_supervised_agent` creates a sub-agent
+    with attenuated capabilities, its own cgroup and its parent's run mode;
+    `set_agent_turn_limits` bounds its turns. Two new tools, `ask_parent` and
+    `spawn_agent` (both in the default security catalog): for a supervised
+    agent the turn pauses and the orchestrator supplies the result; for any
+    other agent they report that nobody is supervising. `UserQuestion` gains
+    `tool` and `arguments`.
+  - Sub-agents get a step packet (brief, done-contract, their step) instead
+    of the conversation, a step/tool/token/wall-time budget, bounded question
+    rounds, and depth and fan-out limits. A sub-agent that fails, times out
+    or exhausts its budget is retried once with a narrowed brief, then
+    reported.
+  - CLI: `starlings --orchestrate`, or `[orchestrator] enabled = true`. The
+    interactive session prompts approve / changes / reject; with `-c` or
+    piped input a plan that needs approval ends the run with exit status 3
+    and nothing changed. New `[orchestrator]` config section (`enabled`,
+    `mode`, `auto_approve`, `max_depth`, `max_fan_out`).
+  - Not included: JSON-schema structured output through the router (replies
+    are parsed from fenced JSON with one repair retry), waiting out rate
+    limits (an orchestrated run needs larger `[budgets]` than the defaults),
+    resuming a run across CLI invocations, orchestrator tasks in the
+    live-model rig, and any surface other than the CLI.
 - Capability-aware model router (#469): providers now describe each model,
   and the runtime adapts to what a model can do instead of assuming a cloud
   model. Provider-neutral; no vendor code is linked. Verified with local HTTP

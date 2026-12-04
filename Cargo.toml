@@ -8,6 +8,7 @@ members = [
     "crates/sdk",
     "crates/tui",
     "crates/coding-agent",
+    "crates/harness",
     "tests",
     "examples",
     "benchmarks",

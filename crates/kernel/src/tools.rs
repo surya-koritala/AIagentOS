@@ -127,7 +127,9 @@ impl SecurityAction {
                 | "delegation_status"
                 | "complete_delegation"
                 | "discover"
-                | "ask_user",
+                | "ask_user"
+                | "ask_parent"
+                | "spawn_agent",
             ) => Some(Self::Ipc),
             (ResourceType::Peripheral, "capture_image" | "record_audio") => Some(Self::Read),
             (ResourceType::Peripheral, "play_audio" | "print") => Some(Self::Write),
@@ -362,8 +364,10 @@ impl ToolBinding {
     ///
     /// Read-only: filesystem reads and searches, memory/KV/todo reads, network
     /// GETs (`get`, `browse`, `fetch`, `search`), and the IPC lookups `stat`,
-    /// `discover`, `delegation_status` and `ask_user`. `receive` is not
-    /// read-only because it drains the inbox.
+    /// `discover`, `delegation_status`, `ask_user`, `ask_parent` and
+    /// `spawn_agent`. `receive` is not read-only because it drains the inbox.
+    /// `spawn_agent` changes nothing itself: the agent it starts passes the
+    /// same gate, in the same run mode, for every call it makes.
     pub fn is_read_only(&self) -> bool {
         match (&self.resource_type, self.operation.as_str()) {
             (ResourceType::Network, operation) => {
@@ -372,7 +376,12 @@ impl ToolBinding {
             (ResourceType::Ipc, operation) => {
                 matches!(
                     operation,
-                    "stat" | "discover" | "delegation_status" | "ask_user"
+                    "stat"
+                        | "discover"
+                        | "delegation_status"
+                        | "ask_user"
+                        | "ask_parent"
+                        | "spawn_agent"
                 )
             }
             _ => self.security.is_read_only(),
@@ -405,6 +414,9 @@ pub struct PreparedToolExecution {
     /// SHA-256 identity of the immutable agent request. Raw parameters may
     /// contain secrets and are never retained in the approval-map key.
     pub approval_contract_digest: String,
+    /// Side-effect classification of the bound operation, taken from the same
+    /// registry snapshot as the request. The gate's run-mode stage uses it.
+    pub read_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1106,10 +1118,16 @@ impl ToolRegistry {
             write!(&mut approval_contract_digest, "{byte:02x}")
                 .expect("writing a digest into a String cannot fail");
         }
+        // Unknown classification counts as changing.
+        let read_only = self
+            .tools
+            .get(name)
+            .is_some_and(|binding| binding.is_read_only());
         Ok(PreparedToolExecution {
             authorization,
             request,
             approval_contract_digest,
+            read_only,
         })
     }
 
@@ -1206,6 +1224,7 @@ impl ToolRegistry {
                     request_identity: &request_identity,
                     track_peripheral_activity: prepared.request.resource_type
                         == ResourceType::Peripheral,
+                    read_only: prepared.read_only,
                 },
             )
             .await
@@ -1298,6 +1317,7 @@ impl ToolRegistry {
         registry.register_workspace_tools();
         registry.register_web_tools();
         registry.register_session_tools();
+        registry.register_supervision_tools();
         registry
     }
 
@@ -1322,6 +1342,25 @@ impl ToolRegistry {
             .expect("tool registry publication lock poisoned");
         self.tools.get(name).is_some_and(|binding| {
             binding.resource_type == ResourceType::Ipc && binding.operation == "ask_user"
+        })
+    }
+
+    /// The IPC operation `name` is bound to when calling it can pause the
+    /// turn for an answer from outside the agent: `ask_user` (answered by the
+    /// user), `ask_parent` and `spawn_agent` (answered by a supervising
+    /// orchestrator). `None` for every other tool.
+    pub fn pausing_operation(&self, name: &str) -> Option<String> {
+        let _publication = self
+            .publication
+            .read()
+            .expect("tool registry publication lock poisoned");
+        self.tools.get(name).and_then(|binding| {
+            (binding.resource_type == ResourceType::Ipc
+                && matches!(
+                    binding.operation.as_str(),
+                    "ask_user" | "ask_parent" | "spawn_agent"
+                ))
+            .then(|| binding.operation.clone())
         })
     }
 
@@ -2901,6 +2940,48 @@ impl ToolRegistry {
             security: ToolSecurity::constant(SecurityAction::Ipc, "ipc:user"),
         })
         .expect("built-in ask_user security declaration must be valid");
+    }
+
+    /// Register the supervision tools: `ask_parent` (a sub-agent asks the
+    /// orchestrator that started it) and `spawn_agent` (an orchestrating agent
+    /// delegates a task to a sub-agent). Both pause the turn when a supervisor
+    /// is attached to the agent and are answered by it; without one they
+    /// return a result saying so. Neither is in the default offered set.
+    pub fn register_supervision_tools(&self) {
+        self.register(ToolBinding {
+            name: "ask_parent".into(),
+            description: "Ask the agent that gave you this task one question when you cannot proceed without it. If the result says nobody is available, continue on your best assumption and state it.".into(),
+            parameters_schema: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "question": {"type": "string"},
+                    "context": {"type": "string", "description": "What you already know and why the answer matters"}
+                },
+                "required": ["question"]
+            }),
+            resource_type: ResourceType::Ipc,
+            operation: "ask_parent".into(),
+            security: ToolSecurity::constant(SecurityAction::Ipc, "ipc:parent"),
+        })
+        .expect("built-in ask_parent security declaration must be valid");
+
+        self.register(ToolBinding {
+            name: "spawn_agent".into(),
+            description: "Delegate one self-contained task to a sub-agent and get its result. The sub-agent has no more access than you and, until the plan is approved, can only read.".into(),
+            parameters_schema: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "task": {"type": "string"},
+                    "role": {"type": "string", "description": "Short role name, for example researcher or implementer"},
+                    "read_only": {"type": "boolean", "description": "True when the task only needs to read"}
+                },
+                "required": ["task"]
+            }),
+            resource_type: ResourceType::Ipc,
+            operation: "spawn_agent".into(),
+            security: ToolSecurity::constant(SecurityAction::Ipc, "ipc:subagent"),
+        })
+        .expect("built-in spawn_agent security declaration must be valid");
     }
 }
 

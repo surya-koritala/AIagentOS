@@ -1,0 +1,434 @@
+//! A scripted, in-process model and a real in-memory kernel. Nothing here
+//! touches the network.
+//!
+//! The script is a function of the conversation, keyed on the
+//! `[orchestrator phase: …]` marker of the last user message, so replies stay
+//! deterministic when sub-agents run in parallel.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use harness::port::InProcessKernel;
+use harness::{HarnessConfig, Orchestrator, OrchestratorEvent};
+use kernel::connector::{
+    LlmProviderAdapter, LlmResponse, LlmSession, LlmUsage, ProviderCapabilities, ProviderType,
+    StandardMessage, ToolCall, ToolDefinition,
+};
+use kernel::{AgentConfig, AgentKernelImpl, ConnectorError, Priority, ProviderId};
+use serde_json::{json, Value};
+use tokio::sync::mpsc::UnboundedReceiver;
+
+pub const PROVIDER: &str = "scripted";
+
+/// One model request, as the script sees it.
+pub struct Call {
+    /// The marker of the last user message (`triage`, `step s1`, …); empty
+    /// when the message has none.
+    pub phase: String,
+    /// The last user message.
+    pub prompt: String,
+    /// Tool results since that message, oldest first.
+    pub tool_results: Vec<String>,
+}
+
+impl Call {
+    /// Model rounds already taken for this user message.
+    pub fn round(&self) -> usize {
+        self.tool_results.len()
+    }
+}
+
+/// What the scripted model does.
+pub enum Reply {
+    /// Final text.
+    Text(String),
+    /// One tool call.
+    Tool(&'static str, Value),
+    /// A reply after a delay.
+    After(Duration, Box<Reply>),
+    /// A reply that reports this many tokens.
+    Costing(u32, Box<Reply>),
+}
+
+/// Text holding a fenced JSON object, the way the prompts ask for it.
+pub fn json_reply(value: Value) -> Reply {
+    Reply::Text(format!("```json\n{value}\n```"))
+}
+
+type Script = dyn Fn(&Call) -> Reply + Send + Sync;
+
+#[derive(Default)]
+pub struct Recorder {
+    /// The phase marker of every request, in order.
+    pub phases: Mutex<Vec<String>>,
+    /// Every prompt, in order.
+    pub prompts: Mutex<Vec<String>>,
+    in_flight: AtomicUsize,
+    /// The largest number of requests in flight at once.
+    pub peak: AtomicUsize,
+}
+
+impl Recorder {
+    pub fn count(&self, phase: &str) -> usize {
+        self.phases
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|seen| seen.as_str() == phase)
+            .count()
+    }
+
+    pub fn prompt_for(&self, phase: &str) -> Option<String> {
+        let phases = self.phases.lock().unwrap();
+        let prompts = self.prompts.lock().unwrap();
+        phases
+            .iter()
+            .position(|seen| seen == phase)
+            .map(|index| prompts[index].clone())
+    }
+}
+
+struct ScriptedAdapter {
+    id: ProviderId,
+    script: Arc<Script>,
+    recorder: Arc<Recorder>,
+}
+
+struct ScriptedSession {
+    id: ProviderId,
+    script: Arc<Script>,
+    recorder: Arc<Recorder>,
+}
+
+fn phase_of(prompt: &str) -> String {
+    prompt
+        .lines()
+        .find_map(|line| {
+            line.trim()
+                .strip_prefix("[orchestrator phase: ")
+                .and_then(|rest| rest.strip_suffix(']'))
+        })
+        .unwrap_or_default()
+        .to_string()
+}
+
+impl ScriptedSession {
+    async fn respond(
+        &self,
+        messages: Vec<StandardMessage>,
+        _tools: &[ToolDefinition],
+    ) -> Result<LlmResponse, ConnectorError> {
+        let last_user = messages
+            .iter()
+            .rposition(|message| message.role == "user")
+            .unwrap_or(0);
+        let prompt = messages
+            .get(last_user)
+            .map(|message| message.content.clone())
+            .unwrap_or_default();
+        let call = Call {
+            phase: phase_of(&prompt),
+            tool_results: messages[last_user..]
+                .iter()
+                .filter(|message| message.role == "tool")
+                .map(|message| message.content.clone())
+                .collect(),
+            prompt,
+        };
+        self.recorder
+            .phases
+            .lock()
+            .unwrap()
+            .push(call.phase.clone());
+        self.recorder
+            .prompts
+            .lock()
+            .unwrap()
+            .push(call.prompt.clone());
+        let now = self.recorder.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+        self.recorder.peak.fetch_max(now, Ordering::SeqCst);
+        let mut reply = (self.script)(&call);
+        let mut tokens = 10;
+        let response = loop {
+            match reply {
+                Reply::After(delay, inner) => {
+                    tokio::time::sleep(delay).await;
+                    reply = *inner;
+                }
+                Reply::Costing(cost, inner) => {
+                    tokens = cost;
+                    reply = *inner;
+                }
+                Reply::Text(content) => {
+                    break LlmResponse {
+                        content,
+                        finish_reason: Some("stop".into()),
+                        tokens_used: tokens,
+                        usage: LlmUsage::reported(tokens / 2, tokens - tokens / 2, 0),
+                        tool_calls: Vec::new(),
+                        provider_metadata: None,
+                    }
+                }
+                Reply::Tool(name, arguments) => {
+                    break LlmResponse {
+                        content: String::new(),
+                        finish_reason: Some("tool_calls".into()),
+                        tokens_used: tokens,
+                        usage: LlmUsage::reported(tokens / 2, tokens - tokens / 2, 0),
+                        tool_calls: vec![ToolCall {
+                            id: format!("call_{}", uuid::Uuid::new_v4().simple()),
+                            name: name.to_string(),
+                            arguments,
+                            malformed: None,
+                        }],
+                        provider_metadata: None,
+                    }
+                }
+            }
+        };
+        self.recorder.in_flight.fetch_sub(1, Ordering::SeqCst);
+        Ok(response)
+    }
+}
+
+#[async_trait]
+impl LlmSession for ScriptedSession {
+    async fn send(&self, messages: Vec<StandardMessage>) -> Result<LlmResponse, ConnectorError> {
+        self.respond(messages, &[]).await
+    }
+
+    async fn send_with_tools(
+        &self,
+        messages: Vec<StandardMessage>,
+        tools: &[ToolDefinition],
+    ) -> Result<LlmResponse, ConnectorError> {
+        self.respond(messages, tools).await
+    }
+
+    fn enforces_max_output_tokens(&self) -> bool {
+        true
+    }
+
+    fn provider_id(&self) -> &ProviderId {
+        &self.id
+    }
+
+    fn model_id(&self) -> &str {
+        "scripted-model"
+    }
+}
+
+#[async_trait]
+impl LlmProviderAdapter for ScriptedAdapter {
+    fn id(&self) -> &ProviderId {
+        &self.id
+    }
+
+    fn name(&self) -> &str {
+        "scripted"
+    }
+
+    fn provider_type(&self) -> ProviderType {
+        ProviderType::Local
+    }
+
+    async fn is_available(&self) -> bool {
+        true
+    }
+
+    async fn create_session(&self) -> Result<Box<dyn LlmSession>, ConnectorError> {
+        Ok(Box::new(ScriptedSession {
+            id: self.id.clone(),
+            script: Arc::clone(&self.script),
+            recorder: Arc::clone(&self.recorder),
+        }))
+    }
+
+    fn capabilities(&self) -> ProviderCapabilities {
+        ProviderCapabilities {
+            tool_calls: true,
+            prompt_cancellation: true,
+            ..ProviderCapabilities::default()
+        }
+    }
+
+    fn translate_to_provider(&self, message: &StandardMessage) -> Value {
+        json!({"role": message.role, "content": message.content})
+    }
+
+    fn translate_from_provider(&self, value: &Value) -> Option<StandardMessage> {
+        Some(StandardMessage::assistant(value.get("content")?.as_str()?))
+    }
+}
+
+/// A kernel, a main agent with a workspace directory, and the recorder.
+pub struct Rig {
+    pub kernel: Arc<AgentKernelImpl>,
+    pub port: Arc<InProcessKernel>,
+    pub agent: kernel::AgentId,
+    pub recorder: Arc<Recorder>,
+    pub workspace: PathBuf,
+    _dir: Option<tempfile::TempDir>,
+}
+
+fn sandbox(workspace: PathBuf) -> kernel::SandboxConfig {
+    kernel::SandboxConfig {
+        workspace_dir: workspace,
+        allowed_network_hosts: Some(Vec::new()),
+        max_disk_usage_bytes: Some(100 * 1024 * 1024),
+        max_memory_bytes: Some(256 * 1024 * 1024),
+        isolation_level: kernel::IsolationLevel::Filesystem,
+        container_image: None,
+    }
+}
+
+pub fn main_config(workspace: PathBuf) -> AgentConfig {
+    AgentConfig {
+        name: "main".into(),
+        task: "orchestrate".into(),
+        llm_provider: PROVIDER.into(),
+        permission_profile: "standard".into(),
+        priority: Priority::new(3).unwrap(),
+        sandbox_config: Some(sandbox(workspace)),
+    }
+}
+
+pub fn register(
+    kernel: &AgentKernelImpl,
+    script: impl Fn(&Call) -> Reply + Send + Sync + 'static,
+) -> Arc<Recorder> {
+    let recorder = Arc::new(Recorder::default());
+    kernel
+        .register_provider(Arc::new(ScriptedAdapter {
+            id: PROVIDER.into(),
+            script: Arc::new(script),
+            recorder: Arc::clone(&recorder),
+        }))
+        .unwrap();
+    recorder
+}
+
+/// A kernel on `data_dir` with the token budgets lifted: every request is
+/// charged at least the size of the offered tool definitions (about 20k
+/// tokens), so the defaults (50k a minute per agent, 100k provider-wide)
+/// admit only a few requests a minute, and these tests are not about the
+/// rate limiter.
+pub fn kernel_at(data_dir: &std::path::Path) -> Arc<AgentKernelImpl> {
+    let mut config = kernel::config::Config {
+        data_dir: data_dir.to_path_buf(),
+        ..kernel::config::Config::default()
+    };
+    config.budgets.agent_tokens_per_min = 0;
+    config.budgets.tpm = 1_000_000_000;
+    config.budgets.rpm = 1_000_000;
+    config.budgets.max_concurrent = 8;
+    Arc::new(AgentKernelImpl::from_config(&config).unwrap())
+}
+
+impl Rig {
+    pub async fn new(script: impl Fn(&Call) -> Reply + Send + Sync + 'static) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let kernel = kernel_at(&dir.path().join("data"));
+        let recorder = register(&kernel, script);
+        let agent = kernel
+            .create_agent_full(main_config(workspace.clone()))
+            .await
+            .unwrap()
+            .id;
+        Self {
+            port: Arc::new(InProcessKernel::new(Arc::clone(&kernel))),
+            kernel,
+            agent,
+            recorder,
+            workspace,
+            _dir: Some(dir),
+        }
+    }
+
+    pub async fn orchestrator(
+        &self,
+        config: HarnessConfig,
+    ) -> (Orchestrator, UnboundedReceiver<OrchestratorEvent>) {
+        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+        let orchestrator =
+            Orchestrator::attach(self.port.clone(), self.agent, config, Some(sender))
+                .await
+                .unwrap();
+        (orchestrator, receiver)
+    }
+}
+
+pub fn drain(receiver: &mut UnboundedReceiver<OrchestratorEvent>) -> Vec<OrchestratorEvent> {
+    let mut events = Vec::new();
+    while let Ok(event) = receiver.try_recv() {
+        events.push(event);
+    }
+    events
+}
+
+// ─── Stock replies ───────────────────────────────────────────────────────────
+
+pub fn triage(mode: &str) -> Reply {
+    json_reply(json!({"mode": mode, "reason": format!("scripted: {mode}")}))
+}
+
+pub fn understand(questions: Value) -> Reply {
+    json_reply(json!({
+        "what": "the task", "how": "carefully", "where": "the workspace", "which": "the notes",
+        "assumptions": ["the workspace is the project"],
+        "open_questions": questions,
+    }))
+}
+
+pub fn resolve_none() -> Reply {
+    json_reply(json!({"resolutions": []}))
+}
+
+pub fn done(checks: Value) -> Reply {
+    json_reply(json!({"checks": checks}))
+}
+
+pub fn plan(summary: &str, steps: Value) -> Reply {
+    json_reply(json!({
+        "summary": summary, "steps": steps,
+        "will_change": ["notes.txt"], "will_not_do": ["anything outside the workspace"],
+        "risks": ["the note may already exist"],
+    }))
+}
+
+pub fn report() -> Reply {
+    json_reply(
+        json!({"found": "what research found", "proposal": "what we will do", "open_risks": []}),
+    )
+}
+
+pub fn step_done(summary: &str) -> Reply {
+    json_reply(json!({
+        "status": "done", "summary": summary,
+        "findings": [{"summary": summary, "evidence": ["observed"]}],
+        "files_touched": [], "open_questions": [],
+    }))
+}
+
+/// The usual replies of the main agent for everything except steps.
+pub fn main_phase(call: &Call, mode: &str, steps: Value) -> Option<Reply> {
+    Some(match call.phase.as_str() {
+        "triage" => triage(mode),
+        "understand" => understand(json!([])),
+        "resolve" => resolve_none(),
+        "define-done" => done(json!([
+            {"id": "c1", "description": "the note exists", "kind": "file_exists",
+             "verify": "stat notes.txt", "path": "notes.txt"},
+            {"id": "c2", "description": "the user is happy with the wording",
+             "kind": "state_assertion", "verify": "ask the user", "manual": true},
+        ])),
+        "plan" => plan("write the note", steps),
+        "report" => report(),
+        _ => return None,
+    })
+}

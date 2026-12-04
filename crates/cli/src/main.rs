@@ -10,12 +10,15 @@
 use std::io::{self, BufRead, Read, Write};
 use std::sync::Arc;
 
+use harness::state::OrchestratorCommand;
+use harness::{HarnessConfig, InProcessKernel, Orchestrator};
 use kernel::config::Config;
 use kernel::connector::AgentConnector;
 use kernel::execution::{AgentExecutor, AgentOutput, StreamEvent, TurnResult, UserQuestion};
 use kernel::resources::ResourceBroker;
 use kernel::KernelError;
 use kernel::{AgentConfig, AgentKernelImpl, Priority};
+use starlings_cli::orchestrate;
 use starlings_cli::providers::register_providers;
 use starlings_cli::questions::{render_question, resolve_answer};
 use tokio::sync::mpsc;
@@ -49,12 +52,16 @@ USAGE:
   starlings \"prompt\"                 One-shot prompt (also reads piped stdin)
   starlings -c \"do something\"        One-shot command
   starlings --conversation ID        Resume a stored conversation
+  starlings --orchestrate            Plan first: research runs, changes wait for approval
   starlings policy <ARGS...>         Validate or dry-run a policy document (offline)
   starlings models [--json]          List the provider's models and capabilities
 
 OPTIONS:
   -c <COMMAND>                   Run one command and exit
   --conversation <ID>            Resume conversation <ID>
+  --orchestrate                  Understand, plan and report before changing anything;
+                                 with -c or piped input a plan that needs approval ends
+                                 the run with exit status 3 (see docs/HARNESS.md)
   -h, --help                     Print this help and exit
   -V, --version                  Print the exact build version and exit
 
@@ -65,7 +72,15 @@ canonical operator client for an already-running kernel.";
 /// Options `starlings` understands. Anything else beginning with `-` is a usage
 /// error: without this the argument fell through and was treated as a prompt,
 /// so a typo booted the kernel and persisted an agent row.
-const KNOWN_FLAGS: [&str; 6] = ["-c", "--conversation", "-h", "--help", "-V", "--version"];
+const KNOWN_FLAGS: [&str; 7] = [
+    "-c",
+    "--conversation",
+    "--orchestrate",
+    "-h",
+    "--help",
+    "-V",
+    "--version",
+];
 
 /// First unrecognized option in `argv`, if any. `-c` and `--conversation`
 /// consume the following value, which may itself begin with `-`.
@@ -237,6 +252,25 @@ async fn main() {
         .await
         .unwrap_or_else(|e| fail(format!("failed to create agent: {e}")));
 
+    // Orchestrated mode: the request goes through understand → plan → report
+    // → approval instead of straight to the agent loop. Off unless asked for.
+    if args.iter().any(|a| a == "--orchestrate") || config.orchestrator.enabled {
+        let prompt = one_shot.clone().or_else(|| {
+            piped_input.as_ref().map(|_| {
+                args.iter()
+                    .skip(1)
+                    .find(|a| !a.starts_with('-'))
+                    .cloned()
+                    .unwrap_or_else(|| "Process this input".into())
+            })
+        });
+        let request = prompt.map(|prompt| match &piped_input {
+            Some(piped) => format!("{prompt}\n\nInput:\n{piped}"),
+            None => prompt,
+        });
+        run_orchestrated(&kernel, &config, handle.id, request).await;
+    }
+
     // Create executor with project context
     let project_ctx = project_context();
     let system_prompt = format!("You are a helpful AI assistant running in a terminal. Be concise and use tools when needed.\n\n{}", project_ctx);
@@ -380,6 +414,84 @@ async fn main() {
         }
     }
     eprintln!("\n\x1b[90mSaved: {}\x1b[0m", executor.conversation_id);
+}
+
+/// Run the session through the orchestrator and exit.
+///
+/// With a `request` (one-shot or piped) the run is headless: a plan that needs
+/// approval is reported and the process exits with
+/// [`orchestrate::EXIT_APPROVAL_NEEDED`]. Without one it is an interactive
+/// loop that asks the batched questions and prompts for approve / changes /
+/// reject.
+async fn run_orchestrated(
+    kernel: &Arc<AgentKernelImpl>,
+    config: &Config,
+    agent: kernel::AgentId,
+    request: Option<String>,
+) -> ! {
+    let settings = HarnessConfig::from_settings(&config.orchestrator)
+        .unwrap_or_else(|error| fail(format!("invalid [orchestrator] configuration: {error}")));
+    let (events, mut progress) = mpsc::unbounded_channel();
+    let port = Arc::new(InProcessKernel::new(Arc::clone(kernel)));
+    let mut orchestrator = Orchestrator::attach(port, agent, settings, Some(events))
+        .await
+        .unwrap_or_else(|error| fail(format!("failed to start the orchestrator: {error}")));
+    tokio::spawn(async move {
+        while let Some(event) = progress.recv().await {
+            if let Some(line) = orchestrate::render_event(&event) {
+                eprintln!("\x1b[90m{line}\x1b[0m");
+            }
+        }
+    });
+    let mut stdout = io::stdout();
+
+    if let Some(request) = request {
+        let code = orchestrate::run_headless(&mut orchestrator, &request, &mut stdout)
+            .await
+            .unwrap_or_else(|error| fail(format!("run failed: {error}")));
+        stdout.flush().ok();
+        std::process::exit(code);
+    }
+
+    eprintln!(
+        "\x1b[36m⚡ Starlings\x1b[0m \x1b[90m({}, orchestrated)\x1b[0m",
+        config.llm_provider
+    );
+    eprintln!("\x1b[90mResearch runs; changes wait for your approval. /resume continues an interrupted run, /quit exits.\x1b[0m\n");
+    let mut read_line = |prompt: &str| {
+        eprint!("\x1b[36m{prompt}\x1b[0m");
+        io::stderr().flush().ok();
+        let mut line = String::new();
+        (io::stdin().lock().read_line(&mut line).unwrap_or(0) != 0).then_some(line)
+    };
+    while let Some(input) = read_line("❯ ") {
+        let command = match input.trim() {
+            "" => continue,
+            "/quit" | "/exit" => break,
+            "/resume" => OrchestratorCommand::Resume,
+            "/help" => {
+                println!("\x1b[90mType a request. /resume continues an interrupted run, /quit exits.\x1b[0m");
+                continue;
+            }
+            other if other.starts_with('/') => {
+                println!("\x1b[90mUnknown command. Type /help\x1b[0m");
+                continue;
+            }
+            text => OrchestratorCommand::Request {
+                text: text.to_string(),
+                mode: None,
+            },
+        };
+        if let Err(error) =
+            orchestrate::run_interactive(&mut orchestrator, command, &mut read_line, &mut stdout)
+                .await
+        {
+            eprintln!("\x1b[31m  Error: {error}\x1b[0m");
+            eprintln!("\x1b[90m  The run is saved; /resume continues it.\x1b[0m\n");
+        }
+        stdout.flush().ok();
+    }
+    std::process::exit(0);
 }
 
 /// Print the tool activity of the turn so far.

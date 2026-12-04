@@ -50,6 +50,21 @@ platforms = ["linux", "macos", "windows"]
 limitations = ["Public fixture regressions cover actual execution, durable spills, isolation, cleanup and restart; independent security review and target soak evidence remain pending under #127. Retained performance measurements are macOS arm64 fixtures, including first-promotion cost, and do not qualify production performance. Clones require idle Running or Paused parents with no retained generation checkpoint, moved cgroup or transient namespace membership. Workspaces, VFS handles, approvals, credentials, private facts/KV and live effects are not inherited; provider execution still materializes resolved history."]
 
 [[capability]]
+id = "orchestrator-harness"
+title = "User-space orchestrator with a kernel-enforced approval boundary"
+owner = "userland"
+maturity = "integrated"
+release = "v1.0"
+tracking_issue = 472
+kernel_modules = ["supervisor"]
+source_paths = ["crates/harness/src/lib.rs", "crates/harness/src/orchestrator.rs", "crates/harness/src/subagent.rs", "crates/harness/src/workspace.rs", "crates/kernel/src/supervisor.rs", "crates/kernel/src/syscall_gate/run_mode.rs", "crates/cli/src/orchestrate.rs", "docs/HARNESS.md"]
+public_entry_points = ["crates/cli/src/main.rs::run_orchestrated"]
+runtime_call_paths = ["crates/harness/src/orchestrator.rs::Orchestrator::handle", "crates/kernel/src/supervisor.rs::AgentKernelImpl::spawn_supervised_agent", "crates/kernel/src/syscall_gate/run_mode.rs::SyscallGate::approve_plan"]
+test_evidence = ["crates/harness/tests/suite/flow.rs", "crates/harness/tests/suite/subagents.rs", "crates/harness/tests/suite/session_files.rs", "crates/cli/tests/orchestrate.rs", "tests/src/os_enforcement.rs", "tests/src/gate_adversarial_props.rs"]
+platforms = ["linux", "macos", "windows"]
+limitations = ["Tested only with a scripted in-process model: no live model has been run, so prompt quality, triage accuracy, structured-output reliability, cost and latency are unknown. Replies are parsed from fenced JSON with one repair retry; router JSON-schema output is not used. The run-mode lockdown and plan approval are enforced in the syscall gate and covered by gate tests, but have had no independent security review. The harness does not wait out rate limits, the CLI is the only surface, and a run cannot be resumed across CLI invocations. Tests have been run on Linux only."]
+
+[[capability]]
 id = "rust-coding-userland"
 title = "Bounded repository maintenance with speculative execution branches"
 owner = "userland"

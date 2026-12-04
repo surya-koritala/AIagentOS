@@ -6635,6 +6635,7 @@ dependencies = [
  "serde",
  "serde_json",
  "starlings-adapters",
+ "starlings-harness",
  "starlings-kernel",
  "starlings-sdk",
  "tempfile",
@@ -6643,6 +6644,24 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "wiremock",
+]
+
+[[package]]
+name = "starlings-harness"
+version = "0.4.0-rc.1"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "futures",
+ "proptest",
+ "ring",
+ "serde",
+ "serde_json",
+ "starlings-kernel",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]

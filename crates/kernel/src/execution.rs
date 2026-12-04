@@ -83,15 +83,24 @@ pub enum StreamEvent {
     Error(String),
 }
 
-/// A question the model put to the user with the `ask_user` tool.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+/// A question the model put to the user with the `ask_user` tool, or a
+/// request a supervised agent put to its orchestrator with `ask_parent` or
+/// `spawn_agent`. In every case the turn is paused until it is answered.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct UserQuestion {
     /// Identifier to pass back with the answer (the tool call id).
     pub id: String,
-    /// The question text.
+    /// The question text (for `spawn_agent`: the task).
     pub question: String,
     /// Suggested answers, possibly empty. The user may answer freely.
     pub choices: Vec<String>,
+    /// The tool that paused the turn: `ask_user`, `ask_parent` or
+    /// `spawn_agent`.
+    #[serde(default)]
+    pub tool: String,
+    /// The tool call's full arguments as JSON text.
+    #[serde(default)]
+    pub arguments: String,
 }
 
 /// Longest answer accepted for a user question, in bytes.
@@ -515,6 +524,10 @@ pub struct AgentExecutor {
     /// Whether a user is attached who can answer `ask_user` questions. When
     /// false (the default) the tool answers that nobody is available.
     user_interactive: bool,
+    /// Whether an orchestrator is attached that answers this agent's
+    /// `ask_parent` and `spawn_agent` calls. When false those tools answer
+    /// headlessly.
+    supervised: bool,
     /// Answers supplied for paused `ask_user` calls, keyed by tool call id.
     user_answers: std::collections::HashMap<String, String>,
     /// The question the current pause is waiting on, until the kernel takes it.
@@ -586,6 +599,7 @@ impl AgentExecutor {
             summarize_on_budget_stop: true,
             steering: SteeringHandle::default(),
             user_interactive: false,
+            supervised: false,
             user_answers: std::collections::HashMap::new(),
             pending_user_question: None,
             messages: vec![StandardMessage::system(&system_prompt)],
@@ -1043,6 +1057,13 @@ impl AgentExecutor {
         self.user_interactive = interactive;
     }
 
+    /// Declare whether an orchestrator is attached that answers this agent's
+    /// `ask_parent` and `spawn_agent` calls. Supervised turns pause on those
+    /// calls; otherwise the tools report that nobody is attached.
+    pub fn set_supervised(&mut self, supervised: bool) {
+        self.supervised = supervised;
+    }
+
     /// Record the user's answer to a paused `ask_user` call. The answer
     /// becomes that call's tool result when the turn is resumed.
     pub fn supply_user_answer(&mut self, question_id: &str, answer: &str) {
@@ -1064,15 +1085,23 @@ impl AgentExecutor {
         &self,
         tool_call: &crate::connector::ToolCall,
     ) -> Option<UserQuestion> {
-        if !self.user_interactive
-            || self.user_answers.contains_key(&tool_call.id)
-            || !self.tool_registry.is_user_question_tool(&tool_call.name)
-        {
+        let operation = self.tool_registry.pausing_operation(&tool_call.name)?;
+        let attached = if operation == "ask_user" {
+            self.user_interactive
+        } else {
+            self.supervised
+        };
+        if !attached || self.user_answers.contains_key(&tool_call.id) {
             return None;
         }
+        let question_argument = if operation == "spawn_agent" {
+            "task"
+        } else {
+            "question"
+        };
         let question = tool_call
             .arguments
-            .get("question")
+            .get(question_argument)
             .and_then(|value| value.as_str())
             .map(str::trim)
             .filter(|question| !question.is_empty())?;
@@ -1102,6 +1131,8 @@ impl AgentExecutor {
             id: tool_call.id.clone(),
             question: question.to_string(),
             choices,
+            tool: operation,
+            arguments: tool_call.arguments.to_string(),
         })
     }
 
@@ -1605,12 +1636,17 @@ impl AgentExecutor {
             // the turn at this tool boundary. The call stays pending in the
             // checkpoint and is executed, with the answer, on resume.
             if let Some(question) = self.user_question_to_ask(tool_call).await {
-                self.emit(StreamEvent::UserQuestion {
-                    id: question.id.clone(),
-                    question: question.question.clone(),
-                    choices: question.choices.clone(),
-                })
-                .await;
+                // Only a question for the user is shown to the user; requests
+                // to a supervising orchestrator are read from the pending
+                // question by that orchestrator.
+                if question.tool == "ask_user" {
+                    self.emit(StreamEvent::UserQuestion {
+                        id: question.id.clone(),
+                        question: question.question.clone(),
+                        choices: question.choices.clone(),
+                    })
+                    .await;
+                }
                 self.pending_user_question = Some(question);
                 return Ok(BatchOutcome::Paused(Box::new(self.pause(turn).await)));
             }
@@ -2232,10 +2268,19 @@ impl AgentExecutor {
         // A resumed `ask_user` call: the gate has admitted it, and the user's
         // answer is the tool result.
         if prepared_tool.request.resource_type == crate::resources::ResourceType::Ipc
-            && prepared_tool.request.operation == "ask_user"
+            && matches!(
+                prepared_tool.request.operation.as_str(),
+                "ask_user" | "ask_parent" | "spawn_agent"
+            )
         {
             if let Some(answer) = self.user_answers.get(&tool_call.id) {
-                let result = serde_json::json!({"answered": true, "answer": answer}).to_string();
+                // A sub-agent's result is already a JSON document written by
+                // the supervisor; a question's answer is wrapped.
+                let result = if prepared_tool.request.operation == "spawn_agent" {
+                    answer.clone()
+                } else {
+                    serde_json::json!({"answered": true, "answer": answer}).to_string()
+                };
                 return (result, ToolGateDecision::Allowed);
             }
         }

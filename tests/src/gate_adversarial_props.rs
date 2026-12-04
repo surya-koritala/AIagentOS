@@ -14,7 +14,9 @@
 //! (re-deriving the fail-closed checks from the inputs, not from the gate) and
 //! compare it to the gate's actual return value. The oracle deliberately mirrors
 //! the documented first-failure-wins ordering: declaration → namespace →
-//! capability → MAC → approval → membership. The fresh registered membership
+//! run mode → capability → MAC → approval → membership. (The run-mode stage
+//! applies only to agents placed in research mode; its own properties are at
+//! the end of this file.) The fresh registered membership
 //! succeeds in these cases; provider-token quota is not part of tool
 //! authorization. Any divergence (a bypass, a reordering, or a miscounted
 //! denial) fails the property.
@@ -377,6 +379,10 @@ fn classify_result(r: &Result<u64, GateDenial>) -> Expected {
         Err(GateDenial::UnknownAgent) => {
             // Never expected in this suite — the agent is always registered.
             panic!("unexpected UnknownAgent denial for a registered agent");
+        }
+        Err(GateDenial::ChangeRequiresPlanApproval { .. }) => {
+            // The oracle's cases never place the agent in research mode.
+            panic!("unexpected run-mode denial for an agent with no run mode");
         }
     }
 }
@@ -937,6 +943,110 @@ proptest! {
             prop_assert_eq!(
                 engine.check(7, action, &resource),
                 kernel::mac::MacDecision::Deny
+            );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Run mode (lockdown) and plan approval.
+// ---------------------------------------------------------------------------
+
+fn arb_digest() -> impl Strategy<Value = String> {
+    (0u8..4).prop_map(|digest| format!("sha256:{digest:02x}"))
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 256, .. ProptestConfig::default() })]
+
+    /// In research mode the set of callable tools is a subset of the read-only
+    /// tools, for every capability profile and every built-in tool. With no
+    /// run mode the same call is never refused for the plan.
+    #[test]
+    fn research_mode_callable_tools_are_read_only(
+        profile in arb_profile(),
+        tool in proptest::sample::select(
+            kernel::tools::ToolRegistry::default_security_catalog()
+                .into_keys()
+                .collect::<Vec<_>>()
+        ),
+        resource in arb_resource(),
+    ) {
+        let rt = Runtime::new().unwrap();
+        let registry = kernel::tools::ToolRegistry::with_default_toolset();
+        let security = registry.security(&tool).expect("catalog tool has a declaration");
+        let gate = SyscallGate::with_mac(Arc::new(CgroupManager::new()), false, Vec::new());
+        let kid = uuid::Uuid::new_v4();
+        gate.register_agent(kid, profile.caps(), None);
+
+        let free = rt.block_on(gate.check_tool_call_declared(kid, &tool, &resource, 1, &security));
+        let plan_denied = matches!(free, Err(GateDenial::ChangeRequiresPlanApproval { .. }));
+        prop_assert!(!plan_denied);
+
+        gate.enter_research_mode(kid, "conv").unwrap();
+        let locked = rt.block_on(gate.check_tool_call_declared(kid, &tool, &resource, 1, &security));
+        if locked.is_ok() {
+            prop_assert_eq!(registry.is_read_only(&tool), Some(true), "{} ran in research mode", tool);
+        }
+        if registry.is_read_only(&tool) != Some(true) {
+            prop_assert!(
+                matches!(locked, Err(GateDenial::ChangeRequiresPlanApproval { .. })),
+                "{} must be refused for the plan, got {:?}", tool, locked
+            );
+        }
+    }
+
+    /// An approval authorises exactly the plan it names. Over arbitrary
+    /// sequences of recorded plans and approval attempts, a changing tool is
+    /// admitted iff the most recently recorded plan is the one most recently
+    /// approved, with nothing recorded in between.
+    #[test]
+    fn approval_for_one_plan_never_authorises_another(
+        operations in proptest::collection::vec(
+            (any::<bool>(), 1u64..4, arb_digest()),
+            1..24,
+        ),
+    ) {
+        let rt = Runtime::new().unwrap();
+        let gate = SyscallGate::with_mac(Arc::new(CgroupManager::new()), false, Vec::new());
+        let kid = uuid::Uuid::new_v4();
+        gate.register_agent(kid, CapabilitySet::all(), None);
+        gate.enter_research_mode(kid, "conv").unwrap();
+
+        // Independent model of the kernel state.
+        let mut recorded: Option<(u64, String)> = None;
+        let mut approved = false;
+        for (approve, version, digest) in operations {
+            let identity = (version, digest.clone());
+            if approve {
+                let result = gate.approve_plan(kid, "conv", version, &digest);
+                let expected = recorded.as_ref() == Some(&identity);
+                prop_assert_eq!(result.is_ok(), expected);
+                if expected {
+                    approved = true;
+                }
+            } else {
+                gate.record_plan(kid, "conv", version, &digest).unwrap();
+                if recorded.as_ref() != Some(&identity) {
+                    approved = false;
+                    recorded = Some(identity);
+                }
+            }
+            let write = rt.block_on(gate.check_tool_call(kid, "write_file", "/x", 1));
+            prop_assert_eq!(
+                write.is_ok(),
+                approved,
+                "write_file admitted={} but model approved={}", write.is_ok(), approved
+            );
+            if !approved {
+                let plan_denied = matches!(write, Err(GateDenial::ChangeRequiresPlanApproval { .. }));
+                prop_assert!(plan_denied);
+            }
+            let status = gate.run_mode(kid).unwrap();
+            prop_assert_eq!(status.approved, approved);
+            prop_assert_eq!(
+                status.plan.map(|plan| (plan.plan_version, plan.digest)),
+                recorded.clone()
             );
         }
     }

@@ -462,7 +462,12 @@ impl PermissionSystem for PermissionManager {
 
         // Asking the agent's own user a question reaches no other agent and
         // no host resource, so every defined profile may do it.
-        if *resource == ResourceType::Ipc && operation == "ask_user" {
+        // The same holds for asking a supervising orchestrator, and for asking
+        // it to start a sub-agent: the supervisor decides what that agent may
+        // do, and it never gets more than the caller.
+        if *resource == ResourceType::Ipc
+            && matches!(operation, "ask_user" | "ask_parent" | "spawn_agent")
+        {
             return AccessDecision::Allowed;
         }
 

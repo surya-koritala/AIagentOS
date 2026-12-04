@@ -96,6 +96,8 @@ pub(crate) fn provider_target_spec(
         (ResourceType::Ipc, "receive" | "stat") => Some(ProviderTargetSpec::Constant("ipc:self")),
         (ResourceType::Ipc, "discover") => Some(ProviderTargetSpec::Constant("ipc:namespace")),
         (ResourceType::Ipc, "ask_user") => Some(ProviderTargetSpec::Constant("ipc:user")),
+        (ResourceType::Ipc, "ask_parent") => Some(ProviderTargetSpec::Constant("ipc:parent")),
+        (ResourceType::Ipc, "spawn_agent") => Some(ProviderTargetSpec::Constant("ipc:subagent")),
         (ResourceType::Memory, "todo_read" | "todo_write") => {
             Some(ProviderTargetSpec::Constant("todo:self"))
         }

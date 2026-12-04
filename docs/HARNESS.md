@@ -471,11 +471,13 @@ is asked again.
 An orchestrated request makes many model requests: at least six for the main
 agent, plus each sub-agent's. The kernel charges every request at least the
 size of the offered tool definitions (about 20k tokens at the time of
-writing), and the defaults are 50k tokens a minute per agent and 100k
-provider-wide. The phases that only think are now sent without tool
-definitions and a rate limit is waited out (see Model requests), so a run no
-longer stops after a few requests; a large request can still need
-`[budgets] agent_tokens_per_min` and `tpm` raised.
+writing). In the live acceptance runs one orchestrated request was charged
+17k to 60k estimated tokens, so the defaults are 200k tokens a minute per
+agent and 600k provider-wide (they were 50k and 100k, which admitted about
+one request a minute and refused a single large one outright). The phases
+that only think are sent without tool definitions, and a rate limit is
+waited out and shown as `waiting N s for the token budget` (see Model
+requests); `[budgets] agent_tokens_per_min` and `tpm` still bound a run.
 
 ## What has not been tried
 

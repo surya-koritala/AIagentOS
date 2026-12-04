@@ -1651,8 +1651,15 @@ fn default_max_malformed_tool_calls() -> u32 {
     crate::execution::DEFAULT_MAX_MALFORMED_TOOL_CALLS
 }
 
+/// Per-agent token budget per minute. Sized from the live acceptance
+/// transcripts: one orchestrated model request was charged 17,000 to 60,000
+/// estimated tokens (prompt, offered tools and the output allowance), so the
+/// earlier 50,000 admitted about one request a minute and refused a single
+/// large one outright. 200,000 admits a few such requests a minute and every
+/// request the default context bound (`max_context_tokens` plus the output
+/// allowance) can produce, while still bounding a runaway agent.
 fn default_agent_tokens_per_min() -> u64 {
-    50_000
+    200_000
 }
 
 fn default_max_context_tokens() -> u64 {
@@ -1687,8 +1694,10 @@ fn default_rpm() -> u32 {
     60
 }
 
+/// Provider-wide token budget per minute: three agents (the default
+/// `max_concurrent`) each at the default per-agent budget.
 fn default_tpm() -> u64 {
-    100_000
+    600_000
 }
 
 fn default_max_concurrent() -> u32 {
@@ -2522,12 +2531,25 @@ mod tests {
     }
 
     #[test]
+    fn the_default_agent_budget_admits_the_largest_default_request() {
+        let budgets = Config::from_toml(
+            "llm_provider = \"local\"\ndefault_model = \"m\"\ndata_dir = \"/tmp/x\"\n[api_keys]\n",
+        )
+        .unwrap()
+        .budgets;
+        let largest = budgets.max_context_tokens + u64::from(budgets.max_output_tokens_per_request);
+        assert!(budgets.agent_tokens_per_min >= 2 * largest, "{budgets:?}");
+        assert!(budgets.tpm >= budgets.agent_tokens_per_min, "{budgets:?}");
+    }
+
+    #[test]
     fn budgets_default_when_absent_and_roundtrip() {
         // A config file with no [budgets] section still loads (serde default).
         let toml =
             "llm_provider = \"local\"\ndefault_model = \"m\"\ndata_dir = \"/tmp/x\"\n[api_keys]\n";
         let cfg: Config = toml::from_str(toml).unwrap();
-        assert_eq!(cfg.budgets.agent_tokens_per_min, 50_000);
+        assert_eq!(cfg.budgets.agent_tokens_per_min, 200_000);
+        assert_eq!(cfg.budgets.tpm, 600_000);
         assert_eq!(cfg.budgets.tenant_tokens_per_min, 0);
         assert_eq!(cfg.budgets.rpm, 60);
         assert_eq!(cfg.budgets.max_tool_calls, 0);

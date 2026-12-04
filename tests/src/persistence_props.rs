@@ -288,6 +288,7 @@ async fn seed(kernel: &AgentKernelImpl) -> Seeded {
         created_at: chrono::Utc::now(),
         last_accessed_at: chrono::Utc::now(),
         embedding: None,
+        ..Fact::default()
     };
     ContextManager::store_fact(&*kernel.context_manager, full_access.id, fact)
         .await

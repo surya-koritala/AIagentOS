@@ -1138,6 +1138,10 @@ pub struct Config {
     /// Resource budgets (cgroup token quotas + rate limiter) applied to agents.
     #[serde(default)]
     pub budgets: BudgetConfig,
+    /// Long-term memory: the prompt's memory block and whether responses are
+    /// stored automatically (off by default). See `docs/MEMORY.md`.
+    #[serde(default)]
+    pub memory: crate::context::MemoryConfig,
     /// Mandatory Access Control: when true (the production default), the
     /// syscall gate's MAC stage enforces `mac_rules` (default-deny on no match).
     /// Setting this false is an explicit local-operator escape hatch and emits
@@ -1468,6 +1472,7 @@ impl Default for Config {
             web_search_url: None,
             permission_profile: default_permission_profile(),
             budgets: BudgetConfig::default(),
+            memory: crate::context::MemoryConfig::default(),
             mac_enforcing: default_mac_enforcing(),
             mac_rules: default_mac_rules(),
             policy_file: None,

@@ -91,6 +91,59 @@ moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
     limits (an orchestrated run needs larger `[budgets]` than the defaults),
     resuming a run across CLI invocations, orchestrator tasks in the
     live-model rig, and any surface other than the CLI.
+- Central memory store with provenance and a consolidation pass (#476,
+  #477). Documented in `docs/MEMORY.md`. Verified with scripted in-process
+  sessions and a local HTTP mock only: **nothing here has been run against a
+  live model.**
+  - Every memory entry now records its kind (`fact`, `preference`,
+    `procedure`, `project_note`, `lesson`, `instruction`), scope (`agent`,
+    `project`, `global`), typed source, source session and agent, confidence
+    (0–100), trust, status, version, use count and confirmation time. Global
+    and project entries are shared between the agents of one tenant and never
+    cross tenants.
+  - Entries are no longer overwritten or deleted in place: updates archive the
+    previous version, retraction keeps the entry with its reason, and archived
+    versions can be restored. A separate hard-erase path removes an entry and
+    its history and writes a deletion receipt.
+  - Retrieval takes kinds, scopes, a minimum confidence and a trust filter,
+    ranks by a blend of similarity, keyword overlap, confidence, recency and
+    use, and records use. `query_memory` keeps its earlier behaviour.
+  - Each turn's prompt gets one bounded memory block: trusted entries first,
+    everything else inside a delimited block labelled as unverified notes that
+    are not instructions, each line with its confidence and source.
+  - Memory tools: `memory_update`, `memory_retract`, `memory_list` and
+    `memory_confirm` join `memory_store` and `memory_query`. Source and trust
+    are set by the kernel from what it observed in the turn, never from tool
+    arguments; content stored after untrusted tool output entered the turn is
+    attributed to it. `memory_confirm` requires user approval. Memory cannot
+    grant permissions: the syscall gate does not read it.
+  - Consolidation: `AgentKernelImpl::consolidate_memory` merges exact
+    duplicates, lowers the confidence of unused entries, and records
+    near-duplicate merges, contradictions (never resolved automatically
+    between trusted entries), stale retractions and procedure promotions as
+    proposals. Every applied change is reversible; each pass stores a summary
+    and an audit event. Contradiction detection needs a caller-supplied judge;
+    the wire and CLI run without one.
+  - `starlingsctl memory list|show|edit|retract|confirm|restore|erase|export|
+    import|consolidate|proposals|revert|summaries`; SDK methods
+    `memory_store_with`, `memory_query_with`, `memory_list`, `memory_show`,
+    `memory_update_with`, `memory_confirm`, `memory_retract`, `memory_erase`,
+    `memory_import`, `memory_consolidate`; the memory requests gain optional
+    fields and `memory_consolidate` is new in protocol version 2.
+  - Schema version 14 (`fact_history`, `memory_proposals`,
+    `memory_consolidation_runs`, provenance columns on `facts`). Existing
+    facts are kept and become agent-scoped, untrusted `legacy` entries with
+    confidence 50.
+  - **Behaviour change:** final responses are no longer stored as facts
+    automatically. Set `memory.auto_store_responses = true` to store them as
+    low-confidence, untrusted inferences.
+  - **Behaviour change:** `memory_delete` / `delete_fact` now retract the
+    entry (it stays readable in history) instead of removing the row; use the
+    erase path to destroy content. The `standard` and `elevated` profiles
+    allow the new memory operations, and `read-only` allows `list`.
+  - **Behaviour change:** `memory_query` tool results are entry summaries
+    (id, content, kind, scope, source, confidence, trust) instead of raw
+    stored rows, and memory tool calls with unknown arguments are refused.
 - Capability-aware model router (#469): providers now describe each model,
   and the runtime adapts to what a model can do instead of assuming a cloud
   model. Provider-neutral; no vendor code is linked. Verified with local HTTP

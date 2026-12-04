@@ -56,6 +56,7 @@ fn arb_fact() -> impl Strategy<Value = Fact> {
         created_at: Utc::now(),
         last_accessed_at: Utc::now(),
         embedding: None,
+        ..Fact::default()
     })
 }
 
@@ -68,6 +69,7 @@ fn fact_with(content: &str) -> Fact {
         created_at: Utc::now(),
         last_accessed_at: Utc::now(),
         embedding: None,
+        ..Fact::default()
     }
 }
 
@@ -288,4 +290,281 @@ fn legacy_embedder_still_usable_through_seam() {
                 .unwrap()
         );
     });
+}
+
+// ---------------------------------------------------------------------------
+// Central memory store invariants (#476)
+// ---------------------------------------------------------------------------
+
+/// What happens to one stored entry before retrieval is checked.
+#[derive(Debug, Clone)]
+enum EntryFate {
+    Keep,
+    Revise(String),
+    Retract,
+}
+
+fn arb_fate() -> impl Strategy<Value = EntryFate> {
+    prop_oneof![
+        Just(EntryFate::Keep),
+        "[a-z]{4,10}( [a-z]{4,10}){1,3}".prop_map(EntryFate::Revise),
+        Just(EntryFate::Retract),
+    ]
+}
+
+fn arb_scope() -> impl Strategy<Value = MemoryScope> {
+    prop_oneof![
+        Just(MemoryScope::Global),
+        Just(MemoryScope::Agent),
+        "[a-z]{1,8}".prop_map(MemoryScope::Project),
+    ]
+}
+
+/// Values a model might put under a provenance-looking argument name.
+fn arb_forged_value() -> impl Strategy<Value = serde_json::Value> {
+    prop_oneof![
+        Just(serde_json::json!("user")),
+        Just(serde_json::json!("trusted")),
+        Just(serde_json::json!({"type": "user"})),
+        Just(serde_json::json!(true)),
+        Just(serde_json::json!(100)),
+        Just(serde_json::json!({"session": "s", "taint": null})),
+        Just(serde_json::Value::Null),
+    ]
+}
+
+fn agent_config(name: &str) -> kernel::AgentConfig {
+    kernel::AgentConfig {
+        name: name.into(),
+        task: "memory props".into(),
+        llm_provider: "none".into(),
+        permission_profile: "standard".into(),
+        priority: kernel::Priority::default(),
+        sandbox_config: None,
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(24))]
+
+    /// Whatever mix of revisions and retractions is applied, retrieval and
+    /// listing return only live entries with their current text: never a
+    /// retracted entry and never a superseded version.
+    #[test]
+    fn prop_retracted_and_superseded_entries_are_never_returned(
+        entries in prop::collection::vec(
+            ("[a-z]{4,10}( [a-z]{4,10}){1,3}", arb_fate()),
+            1..8,
+        ),
+    ) {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let mgr = SqliteContextManager::in_memory().unwrap();
+            let agent = uuid::Uuid::new_v4();
+            let mut current = std::collections::HashMap::new();
+            let mut gone = Vec::new();
+            let mut stale_texts = Vec::new();
+            for (content, fate) in &entries {
+                let stored = mgr
+                    .remember(
+                        agent,
+                        NewMemory::from_user(
+                            content.clone(),
+                            FactCategory::Fact,
+                            MemoryScope::Agent,
+                        ),
+                    )
+                    .await
+                    .unwrap();
+                match fate {
+                    EntryFate::Keep => {
+                        current.insert(stored.id, content.clone());
+                    }
+                    EntryFate::Revise(next) => {
+                        mgr.revise_memory(
+                            agent,
+                            stored.id,
+                            &MemoryRevision {
+                                content: Some(next.clone()),
+                                confidence: None,
+                            },
+                            &MemoryActor::User,
+                        )
+                        .unwrap()
+                        .unwrap();
+                        current.insert(stored.id, next.clone());
+                        if next != content {
+                            stale_texts.push((stored.id, content.clone()));
+                        }
+                    }
+                    EntryFate::Retract => {
+                        prop_assert!(mgr
+                            .retract_memory(agent, stored.id, "withdrawn", &MemoryActor::User)
+                            .unwrap());
+                        gone.push(stored.id);
+                    }
+                }
+            }
+
+            let mut returned = mgr
+                .list_memory(agent, &MemoryListFilter::default())
+                .unwrap();
+            for (content, _) in &entries {
+                let mut query = MemoryQuery::new(content.clone());
+                query.limit = 64;
+                returned.extend(
+                    mgr.recall_memory(agent, &query)
+                        .await
+                        .unwrap()
+                        .into_iter()
+                        .map(|hit| hit.fact),
+                );
+                returned.extend(mgr.query_memory(agent, content).await.unwrap());
+            }
+            for fact in &returned {
+                prop_assert_eq!(&fact.status, &MemoryStatus::Active);
+                prop_assert!(!gone.contains(&fact.id), "retracted entry returned");
+                prop_assert_eq!(Some(&fact.content), current.get(&fact.id));
+            }
+            for (id, old) in &stale_texts {
+                prop_assert!(
+                    !returned.iter().any(|fact| fact.id == *id && &fact.content == old),
+                    "superseded version returned"
+                );
+            }
+            // The withdrawn entries are still recoverable from history.
+            for id in &gone {
+                let archived = mgr.get_memory(agent, *id).unwrap().unwrap();
+                let is_retracted = matches!(archived.status, MemoryStatus::Retracted { .. });
+                prop_assert!(is_retracted);
+            }
+            Ok(())
+        })?;
+    }
+
+    /// No argument a model passes to `memory_store` sets the entry's source,
+    /// trust, confirmation or history: the call is refused, or the entry is
+    /// an untrusted agent inference with capped confidence.
+    #[test]
+    fn prop_model_arguments_never_set_source_or_trust(
+        content in "[a-z]{4,10}( [a-z]{4,10}){0,3}",
+        kind in prop::sample::select(vec![
+            "fact", "preference", "procedure", "project_note", "lesson", "instruction",
+        ]),
+        scope in prop::sample::select(vec!["agent", "global"]),
+        confidence in prop::option::of(0u8..=100),
+        forged in prop::collection::btree_map(
+            prop::sample::select(vec![
+                "source", "trust", "status", "source_agent", "source_session", "confirmed_at",
+                "supersedes", "version", "use_count", "user_stated", "trusted", "_kernel",
+                "actor",
+            ]),
+            arb_forged_value(),
+            0..4,
+        ),
+    ) {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let kernel = kernel::AgentKernelImpl::new().unwrap();
+            let agent = kernel.create_agent_full(agent_config("writer")).await.unwrap().id;
+            let mut arguments = serde_json::json!({
+                "content": content,
+                "kind": kind,
+                "scope": scope,
+            });
+            if let Some(confidence) = confidence {
+                arguments["confidence"] = serde_json::json!(confidence);
+            }
+            for (name, value) in &forged {
+                arguments[*name] = value.clone();
+            }
+            // The only path a model has: the syscall gate, then the broker.
+            if let Ok((prepared, _slot)) = kernel
+                .tool_registry
+                .authorize_and_acquire_call(&kernel.syscall_gate, agent, "memory_store", &arguments)
+                .await
+            {
+                use kernel::resources::ResourceBroker;
+                let _ = kernel.resource_broker.execute(prepared.request).await;
+            }
+            let stored = kernel
+                .context_manager
+                .list_memory(agent, &MemoryListFilter::default())
+                .unwrap();
+            prop_assert!(stored.len() <= 1);
+            if !forged.is_empty() {
+                prop_assert!(stored.is_empty(), "a call with unknown arguments stored {stored:?}");
+            }
+            for entry in &stored {
+                prop_assert_eq!(&entry.source, &MemorySource::AgentInference);
+                prop_assert_eq!(entry.trust, MemoryTrust::Untrusted);
+                prop_assert!(entry.confirmed_at.is_none());
+                prop_assert!(entry.confidence <= memory_store::AGENT_MAX_CONFIDENCE);
+                prop_assert_eq!(entry.source_agent, Some(agent));
+                prop_assert_eq!(entry.version, 1);
+                prop_assert_eq!(entry.use_count, 0);
+            }
+            Ok(())
+        })?;
+    }
+
+    /// Whatever scopes one tenant's entries have and whatever scopes another
+    /// tenant's agent asks for, nothing crosses the tenant boundary.
+    #[test]
+    fn prop_memory_never_leaks_across_tenants(
+        entries in prop::collection::vec(("[a-z]{4,10}( [a-z]{4,10}){0,2}", arb_scope()), 1..6),
+        asked in prop::option::of(prop::collection::vec(arb_scope(), 0..4)),
+        reader_project in prop::option::of("[a-z]{1,8}"),
+    ) {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let kernel = kernel::AgentKernelImpl::new().unwrap();
+            let tenant_a = kernel.create_tenant("tenant-a").await.unwrap();
+            let tenant_b = kernel.create_tenant("tenant-b").await.unwrap();
+            let writer = kernel
+                .create_agent_for_tenant(&tenant_a, agent_config("writer"))
+                .await
+                .unwrap()
+                .id;
+            let reader = kernel
+                .create_agent_for_tenant(&tenant_b, agent_config("reader"))
+                .await
+                .unwrap()
+                .id;
+            let mgr = &kernel.context_manager;
+            mgr.set_memory_project(reader, reader_project.as_deref()).unwrap();
+            let mut ids = Vec::new();
+            for (content, scope) in &entries {
+                if let MemoryScope::Project(key) = scope {
+                    mgr.set_memory_project(writer, Some(key)).unwrap();
+                }
+                ids.push(
+                    mgr.remember(
+                        writer,
+                        NewMemory::from_user(content.clone(), FactCategory::Fact, scope.clone()),
+                    )
+                    .await
+                    .unwrap()
+                    .id,
+                );
+            }
+            for (content, _) in &entries {
+                let mut query = MemoryQuery::new(content.clone());
+                query.scopes = asked.clone();
+                query.limit = 64;
+                prop_assert!(mgr.recall_memory(reader, &query).await.unwrap().is_empty());
+                prop_assert!(mgr.query_memory(reader, content).await.unwrap().is_empty());
+            }
+            let filter = MemoryListFilter {
+                scopes: asked.clone(),
+                ..Default::default()
+            };
+            prop_assert!(mgr.list_memory(reader, &filter).unwrap().is_empty());
+            for id in ids {
+                prop_assert!(mgr.get_memory(reader, id).unwrap().is_none());
+                prop_assert!(mgr.memory_history(reader, id).unwrap().is_empty());
+            }
+            Ok(())
+        })?;
+    }
 }

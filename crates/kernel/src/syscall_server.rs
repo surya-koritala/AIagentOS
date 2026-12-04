@@ -40,7 +40,7 @@ use crate::cluster_runtime::{
     authority_system_actor, sign_authority_delegation, ClusterAuthorityHandle,
 };
 use crate::connector::AgentConnector;
-use crate::context::{ContextManager, ContextPressureStats, Fact, FactCategory};
+use crate::context::{ContextPressureStats, Fact, FactCategory};
 use crate::observability::{AgentAction, ObservabilityEngine};
 use crate::resources::ResourceBroker;
 use crate::wire_io::{graceful_close_framed, read_bounded_line, write_bounded_json};
@@ -529,30 +529,68 @@ pub enum Syscall {
     /// backends an agent can be created against and driven through
     /// [`SendMessage`](Self::SendMessage).
     ListProviders,
-    /// Store a fact in an agent's long-term memory (the durable SQLite facts
-    /// store). `category` is one of `preference` / `learned_pattern` / `fact` /
-    /// `instruction`; it defaults to `fact`.
+    /// Store an entry in long-term memory. `category` is the entry's kind:
+    /// `fact` (default), `preference`, `procedure`, `project_note`, `lesson`,
+    /// `instruction` or the older `learned_pattern`. Without options the entry
+    /// is private to the agent, untrusted, and attributed to `import`; see
+    /// [`MemoryStoreOptions`].
     MemoryStore {
         agent_id: String,
         content: String,
         #[serde(default)]
         category: Option<String>,
+        #[serde(default, flatten)]
+        options: MemoryStoreOptions,
     },
-    /// Query an agent's long-term memory using its configured semantic index.
+    /// Query the memory an agent can see: its own entries, its tenant's global
+    /// entries and its current project's. See [`MemoryQueryOptions`] for
+    /// filters, listing, and reading one entry with its history.
     MemoryQuery {
         agent_id: String,
         query: String,
+        #[serde(default, flatten)]
+        options: MemoryQueryOptions,
     },
-    /// Replace the content and embedding of an agent-owned fact.
+    /// Change an entry the agent can see. The previous version is kept in
+    /// history. An empty `content` leaves the text unchanged, for requests
+    /// that only use [`MemoryUpdateOptions`].
     MemoryUpdate {
         agent_id: String,
         fact_id: String,
         content: String,
+        #[serde(default, flatten)]
+        options: MemoryUpdateOptions,
     },
-    /// Delete an agent-owned fact.
+    /// Retract an entry: it stops being retrievable and is kept in history
+    /// with a reason. `erase` in [`MemoryDeleteOptions`] erases it instead.
     MemoryDelete {
         agent_id: String,
         fact_id: String,
+        #[serde(default, flatten)]
+        options: MemoryDeleteOptions,
+    },
+    /// Run or manage memory consolidation for the memory an agent can see.
+    /// `action` is `run` (default), `proposals`, `apply`, `reject`, `revert`
+    /// or `summaries`.
+    MemoryConsolidate {
+        agent_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        action: Option<String>,
+        /// `run`: report the plan without changing anything.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dry_run: Option<bool>,
+        /// `run`: limit the pass to `global`, `agent` or `project:KEY`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scope: Option<String>,
+        /// `apply` / `reject`: the proposal.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        proposal_id: Option<String>,
+        /// `apply`: the entry to keep, when the proposal needs a choice.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        keep: Option<String>,
+        /// `revert`: the applied change to undo.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        change_id: Option<String>,
     },
     /// Rebuild all embeddings owned by an agent with the active embedding model.
     MemoryReindex {
@@ -1038,6 +1076,108 @@ pub struct FactSummary {
     pub id: String,
     pub content: String,
     pub category: String,
+    /// The full entry with its provenance (no embedding).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<Fact>,
+    /// Rank score of a query result, 0 to 1000.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub score: Option<u32>,
+    /// Archived versions, oldest first; present when one entry was read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history: Option<Vec<crate::context::MemoryHistoryEntry>>,
+}
+
+impl FactSummary {
+    fn of(mut fact: Fact) -> Self {
+        fact.embedding = None;
+        Self {
+            id: fact.id.to_string(),
+            content: fact.content.clone(),
+            category: format!("{:?}", fact.category),
+            entry: Some(fact),
+            score: None,
+            history: None,
+        }
+    }
+}
+
+/// Optional fields of [`Syscall::MemoryStore`].
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct MemoryStoreOptions {
+    /// `agent` (default), `global`, `project` (the agent's current project)
+    /// or `project:KEY`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    /// Confidence from 0 to 100.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<u8>,
+    /// The caller asserts the user stated this: the entry is trusted with
+    /// source `user`. The assertion is the authenticated client's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_stated: Option<bool>,
+    /// An exported entry to import instead of `content`. It is stored with
+    /// source `import`, untrusted unless `trusted` is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub import_entry: Option<serde_json::Value>,
+    /// With `import_entry`: mark the imported entry trusted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trusted: Option<bool>,
+}
+
+/// Optional fields of [`Syscall::MemoryQuery`].
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct MemoryQueryOptions {
+    /// Kinds to return.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kinds: Option<Vec<String>>,
+    /// Scopes to search; the default is global, current project and own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scopes: Option<Vec<String>>,
+    /// Lowest confidence to return.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_confidence: Option<u8>,
+    /// Whether untrusted entries are returned (default true).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_untrusted: Option<bool>,
+    /// Most entries to return.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<usize>,
+    /// Read this one entry with its history instead of searching.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fact_id: Option<String>,
+    /// List entries newest first instead of ranking them against `query`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub list: Option<bool>,
+}
+
+/// Optional fields of [`Syscall::MemoryUpdate`].
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct MemoryUpdateOptions {
+    /// New confidence from 0 to 100.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<u8>,
+    /// Mark the entry confirmed by the user, making it trusted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm: Option<bool>,
+    /// Restore this archived version as the live entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore_history_id: Option<i64>,
+    /// The caller asserts the user made this edit: the new text is a trusted
+    /// user statement. Otherwise a text change makes the entry untrusted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_stated: Option<bool>,
+}
+
+/// Optional fields of [`Syscall::MemoryDelete`].
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct MemoryDeleteOptions {
+    /// Why the entry is retracted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Irreversibly erase the entry and its history, recording a deletion
+    /// receipt, instead of retracting it. Only the owning agent's entries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub erase: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1477,6 +1617,11 @@ pub enum SyscallReply {
     MemoryReindexed {
         count: usize,
     },
+    /// Result of a [`Syscall::MemoryConsolidate`] action: a consolidation
+    /// report, a list of proposals, an applied change, or pass summaries.
+    MemoryConsolidation {
+        result: serde_json::Value,
+    },
     /// A value was written to the key/value store (reply to [`Syscall::StoragePut`]).
     StorageOk,
     /// A value read from the key/value store (reply to [`Syscall::StorageGet`]);
@@ -1745,7 +1890,8 @@ impl std::fmt::Debug for Syscall {
             | Self::VfsReadData { .. }
             | Self::VfsWriteData { .. } => &["args"],
             Self::VfsWriteWorkspace { .. } => &["data_base64"],
-            Self::MemoryStore { .. } | Self::MemoryUpdate { .. } => &["content"],
+            Self::MemoryStore { .. } => &["content", "import_entry"],
+            Self::MemoryUpdate { .. } => &["content"],
             Self::StoragePut { .. } => &["value"],
             Self::LoadPackage { .. } => &["manifest_toml"],
             Self::PublishPackage { .. } => &["archive_hex"],
@@ -1927,6 +2073,9 @@ fn syscall_policy(call: &Syscall) -> (AccessLevel, &'static str, Option<&str>) {
         }
         Syscall::MemoryReindex { agent_id } => {
             (AccessLevel::User, "memory.reindex", Some(agent_id))
+        }
+        Syscall::MemoryConsolidate { agent_id, .. } => {
+            (AccessLevel::User, "memory.consolidate", Some(agent_id))
         }
         Syscall::StoragePut { agent_id, .. } => (AccessLevel::User, "storage.put", Some(agent_id)),
         Syscall::StorageGet { agent_id, .. } => {
@@ -2454,6 +2603,7 @@ fn mutable_agent_target(call: &Syscall) -> Option<&str> {
         | Syscall::MemoryUpdate { agent_id, .. }
         | Syscall::MemoryDelete { agent_id, .. }
         | Syscall::MemoryReindex { agent_id }
+        | Syscall::MemoryConsolidate { agent_id, .. }
         | Syscall::StoragePut { agent_id, .. }
         | Syscall::StorageDelete { agent_id, .. }
         | Syscall::SnapshotContext { agent_id, .. }
@@ -3908,110 +4058,56 @@ async fn dispatch_scoped_inner_with_fence(
             agent_id,
             content,
             category,
-        } => {
-            let id = match uuid::Uuid::parse_str(&agent_id) {
-                Ok(id) => id,
-                Err(_) => {
-                    return SyscallReply::Error {
-                        message: format!("invalid agent id: {agent_id}"),
-                    }
-                }
-            };
-            let now = chrono::Utc::now();
-            let fact = Fact {
-                id: uuid::Uuid::new_v4(),
-                content,
-                category: parse_fact_category(category.as_deref()),
-                created_at: now,
-                last_accessed_at: now,
-                embedding: None,
-            };
-            let fact_id = fact.id.to_string();
-            match kernel.context_manager.store_fact(id, fact).await {
-                Ok(()) => SyscallReply::MemoryStored { id: fact_id },
-                Err(e) => SyscallReply::Error {
-                    message: format!("memory store failed: {e}"),
-                },
-            }
-        }
-        Syscall::MemoryQuery { agent_id, query } => {
-            let id = match uuid::Uuid::parse_str(&agent_id) {
-                Ok(id) => id,
-                Err(_) => {
-                    return SyscallReply::Error {
-                        message: format!("invalid agent id: {agent_id}"),
-                    }
-                }
-            };
-            match kernel.context_manager.query_memory(id, &query).await {
-                Ok(facts) => SyscallReply::Memory {
-                    facts: facts
-                        .into_iter()
-                        .map(|f| FactSummary {
-                            id: f.id.to_string(),
-                            content: f.content,
-                            category: format!("{:?}", f.category),
-                        })
-                        .collect(),
-                },
-                Err(e) => SyscallReply::Error {
-                    message: format!("memory query failed: {e}"),
-                },
-            }
-        }
+            options,
+        } => match memory_store_syscall(kernel, &agent_id, content, category, options).await {
+            Ok(id) => SyscallReply::MemoryStored { id },
+            Err(message) => SyscallReply::Error { message },
+        },
+        Syscall::MemoryQuery {
+            agent_id,
+            query,
+            options,
+        } => match memory_query_syscall(kernel, &agent_id, &query, options).await {
+            Ok(facts) => SyscallReply::Memory { facts },
+            Err(message) => SyscallReply::Error { message },
+        },
         Syscall::MemoryUpdate {
             agent_id,
             fact_id,
             content,
+            options,
+        } => match memory_update_syscall(kernel, &agent_id, &fact_id, content, options).await {
+            Ok(updated) => SyscallReply::MemoryUpdated { updated },
+            Err(message) => SyscallReply::Error { message },
+        },
+        Syscall::MemoryDelete {
+            agent_id,
+            fact_id,
+            options,
+        } => match memory_delete_syscall(kernel, &agent_id, &fact_id, options) {
+            Ok(deleted) => SyscallReply::MemoryDeleted { deleted },
+            Err(message) => SyscallReply::Error { message },
+        },
+        Syscall::MemoryConsolidate {
+            agent_id,
+            action,
+            dry_run,
+            scope,
+            proposal_id,
+            keep,
+            change_id,
         } => {
-            let agent_id = match uuid::Uuid::parse_str(&agent_id) {
-                Ok(id) => id,
-                Err(_) => {
-                    return SyscallReply::Error {
-                        message: format!("invalid agent id: {agent_id}"),
-                    }
-                }
+            let request = MemoryConsolidateRequest {
+                action,
+                dry_run,
+                scope,
+                proposal_id,
+                keep,
+                change_id,
             };
-            let fact_id = match uuid::Uuid::parse_str(&fact_id) {
-                Ok(id) => id,
-                Err(_) => {
-                    return SyscallReply::Error {
-                        message: format!("invalid fact id: {fact_id}"),
-                    }
-                }
-            };
-            match kernel
-                .context_manager
-                .update_fact(agent_id, fact_id, &content)
-            {
-                Ok(updated) => SyscallReply::MemoryUpdated { updated },
-                Err(e) => SyscallReply::Error {
-                    message: format!("memory update failed: {e}"),
-                },
-            }
-        }
-        Syscall::MemoryDelete { agent_id, fact_id } => {
-            let agent_id = match uuid::Uuid::parse_str(&agent_id) {
-                Ok(id) => id,
-                Err(_) => {
-                    return SyscallReply::Error {
-                        message: format!("invalid agent id: {agent_id}"),
-                    }
-                }
-            };
-            let fact_id = match uuid::Uuid::parse_str(&fact_id) {
-                Ok(id) => id,
-                Err(_) => {
-                    return SyscallReply::Error {
-                        message: format!("invalid fact id: {fact_id}"),
-                    }
-                }
-            };
-            match kernel.context_manager.delete_fact(agent_id, fact_id) {
-                Ok(deleted) => SyscallReply::MemoryDeleted { deleted },
-                Err(e) => SyscallReply::Error {
-                    message: format!("memory delete failed: {e}"),
-                },
+            match memory_consolidate_syscall(kernel, &agent_id, request).await {
+                Ok(result) => SyscallReply::MemoryConsolidation { result },
+                Err(message) => SyscallReply::Error { message },
             }
         }
         Syscall::MemoryReindex { agent_id } => {
@@ -6359,11 +6455,352 @@ where
 
 /// Map a wire category string onto a [`FactCategory`], defaulting to `Fact`.
 fn parse_fact_category(s: Option<&str>) -> FactCategory {
-    match s.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
-        Some("preference") => FactCategory::Preference,
-        Some("learned_pattern") | Some("learnedpattern") => FactCategory::LearnedPattern,
-        Some("instruction") => FactCategory::Instruction,
-        _ => FactCategory::Fact,
+    s.and_then(FactCategory::parse)
+        .unwrap_or(FactCategory::Fact)
+}
+
+fn memory_agent(agent_id: &str) -> Result<uuid::Uuid, String> {
+    uuid::Uuid::parse_str(agent_id).map_err(|_| format!("invalid agent id: {agent_id}"))
+}
+
+fn memory_fact_id(fact_id: &str) -> Result<uuid::Uuid, String> {
+    uuid::Uuid::parse_str(fact_id).map_err(|_| format!("invalid fact id: {fact_id}"))
+}
+
+fn memory_scope(
+    kernel: &AgentKernelImpl,
+    agent: uuid::Uuid,
+    scope: &str,
+) -> Result<crate::context::MemoryScope, String> {
+    let project = kernel
+        .context_manager
+        .memory_project(agent)
+        .map_err(|error| format!("memory scope lookup failed: {error}"))?;
+    crate::context::MemoryScope::parse(scope, project.as_deref()).ok_or_else(|| {
+        format!("invalid memory scope '{scope}': use global, agent, project or project:KEY")
+    })
+}
+
+fn memory_confidence(confidence: Option<u8>) -> Result<Option<u8>, String> {
+    match confidence {
+        Some(value) if value > 100 => Err("confidence must be from 0 to 100".into()),
+        other => Ok(other),
+    }
+}
+
+async fn memory_store_syscall(
+    kernel: &AgentKernelImpl,
+    agent_id: &str,
+    content: String,
+    category: Option<String>,
+    options: MemoryStoreOptions,
+) -> Result<String, String> {
+    use crate::context::{MemoryScope, MemorySource, NewMemory};
+    let agent = memory_agent(agent_id)?;
+    if let Some(entry) = options.import_entry {
+        let entry: Fact = serde_json::from_value(entry)
+            .map_err(|error| format!("invalid memory entry to import: {error}"))?;
+        let ids = kernel
+            .context_manager
+            .import_memory(agent, vec![entry], options.trusted.unwrap_or(false))
+            .await
+            .map_err(|error| format!("memory import failed: {error}"))?;
+        return ids
+            .first()
+            .map(uuid::Uuid::to_string)
+            .ok_or_else(|| "the entry is not active or has no content; nothing imported".into());
+    }
+    if let Some(name) = category.as_deref() {
+        if FactCategory::parse(name).is_none() && !name.trim().is_empty() {
+            // Older clients could send any string and get `fact`; keep that.
+            tracing::debug!(category = name, "unknown memory category stored as fact");
+        }
+    }
+    let kind = parse_fact_category(category.as_deref());
+    let scope = match options.scope.as_deref() {
+        Some(scope) => memory_scope(kernel, agent, scope)?,
+        None => MemoryScope::Agent,
+    };
+    let mut memory = if options.user_stated.unwrap_or(false) {
+        NewMemory::from_user(content, kind, scope)
+    } else {
+        NewMemory::unverified(content, kind, scope, MemorySource::Import { origin: None })
+    };
+    if let Some(confidence) = memory_confidence(options.confidence)? {
+        memory.confidence = Some(confidence);
+    }
+    kernel
+        .context_manager
+        .remember(agent, memory)
+        .await
+        .map(|fact| fact.id.to_string())
+        .map_err(|error| format!("memory store failed: {error}"))
+}
+
+async fn memory_query_syscall(
+    kernel: &AgentKernelImpl,
+    agent_id: &str,
+    query: &str,
+    options: MemoryQueryOptions,
+) -> Result<Vec<FactSummary>, String> {
+    let agent = memory_agent(agent_id)?;
+    if let Some(fact_id) = options.fact_id.as_deref() {
+        let fact_id = memory_fact_id(fact_id)?;
+        let Some(fact) = kernel
+            .context_manager
+            .get_memory(agent, fact_id)
+            .map_err(|error| format!("memory query failed: {error}"))?
+        else {
+            return Ok(Vec::new());
+        };
+        let mut summary = FactSummary::of(fact);
+        summary.history = Some(
+            kernel
+                .context_manager
+                .memory_history(agent, fact_id)
+                .map_err(|error| format!("memory query failed: {error}"))?,
+        );
+        return Ok(vec![summary]);
+    }
+    let kinds = options
+        .kinds
+        .unwrap_or_default()
+        .iter()
+        .map(|kind| {
+            FactCategory::parse(kind).ok_or_else(|| format!("invalid memory kind '{kind}'"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let scopes = options
+        .scopes
+        .map(|scopes| {
+            scopes
+                .iter()
+                .map(|scope| memory_scope(kernel, agent, scope))
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .transpose()?;
+    if options.list.unwrap_or(false) {
+        let filter = crate::context::MemoryListFilter {
+            kinds,
+            scopes,
+            limit: options.limit.unwrap_or(0),
+        };
+        return kernel
+            .context_manager
+            .list_memory(agent, &filter)
+            .map(|facts| facts.into_iter().map(FactSummary::of).collect())
+            .map_err(|error| format!("memory query failed: {error}"));
+    }
+    let mut request = crate::context::MemoryQuery::new(query);
+    request.kinds = kinds;
+    request.scopes = scopes;
+    request.min_confidence = memory_confidence(options.min_confidence)?.unwrap_or(0);
+    request.include_untrusted = options.include_untrusted.unwrap_or(true);
+    if let Some(limit) = options.limit {
+        request.limit = limit;
+    }
+    kernel
+        .context_manager
+        .recall_memory(agent, &request)
+        .await
+        .map(|hits| {
+            hits.into_iter()
+                .map(|hit| {
+                    let mut summary = FactSummary::of(hit.fact);
+                    summary.score = Some(hit.score);
+                    summary
+                })
+                .collect()
+        })
+        .map_err(|error| format!("memory query failed: {error}"))
+}
+
+async fn memory_update_syscall(
+    kernel: &AgentKernelImpl,
+    agent_id: &str,
+    fact_id: &str,
+    content: String,
+    options: MemoryUpdateOptions,
+) -> Result<bool, String> {
+    use crate::context::{MemoryActor, MemoryRevision};
+    let agent = memory_agent(agent_id)?;
+    let failed = |error: crate::ContextError| format!("memory update failed: {error}");
+    if let Some(history_id) = options.restore_history_id {
+        return kernel
+            .context_manager
+            .restore_memory(agent, history_id)
+            .await
+            .map(|restored| restored.is_some())
+            .map_err(failed);
+    }
+    let fact_id = memory_fact_id(fact_id)?;
+    let mut changed = false;
+    let revision = MemoryRevision {
+        content: (!content.is_empty()).then_some(content),
+        confidence: memory_confidence(options.confidence)?,
+    };
+    if revision.content.is_some() || revision.confidence.is_some() {
+        let actor = if options.user_stated.unwrap_or(false) {
+            MemoryActor::User
+        } else {
+            MemoryActor::Client
+        };
+        changed = kernel
+            .context_manager
+            .revise_memory(agent, fact_id, &revision, &actor)
+            .map_err(failed)?
+            .is_some();
+        if !changed {
+            return Ok(false);
+        }
+    }
+    if options.confirm.unwrap_or(false) {
+        changed = kernel
+            .context_manager
+            .confirm_memory(agent, fact_id)
+            .map_err(failed)?
+            .is_some();
+    }
+    Ok(changed)
+}
+
+fn memory_delete_syscall(
+    kernel: &AgentKernelImpl,
+    agent_id: &str,
+    fact_id: &str,
+    options: MemoryDeleteOptions,
+) -> Result<bool, String> {
+    let agent = memory_agent(agent_id)?;
+    let fact_id = memory_fact_id(fact_id)?;
+    let failed = |error: crate::ContextError| format!("memory delete failed: {error}");
+    if options.erase.unwrap_or(false) {
+        return kernel
+            .context_manager
+            .erase_memory_entry(agent, fact_id)
+            .map(|receipt| receipt.is_some())
+            .map_err(failed);
+    }
+    match options.reason.as_deref() {
+        // The original delete acts on the agent's own entries only.
+        None => kernel
+            .context_manager
+            .delete_fact(agent, fact_id)
+            .map_err(failed),
+        Some(reason) => kernel
+            .context_manager
+            .retract_memory(agent, fact_id, reason, &crate::context::MemoryActor::User)
+            .map_err(failed),
+    }
+}
+
+struct MemoryConsolidateRequest {
+    action: Option<String>,
+    dry_run: Option<bool>,
+    scope: Option<String>,
+    proposal_id: Option<String>,
+    keep: Option<String>,
+    change_id: Option<String>,
+}
+
+async fn memory_consolidate_syscall(
+    kernel: &AgentKernelImpl,
+    agent_id: &str,
+    request: MemoryConsolidateRequest,
+) -> Result<serde_json::Value, String> {
+    use crate::context::{ConsolidationOptions, NoJudge, ProposalStatus};
+    let agent = memory_agent(agent_id)?;
+    let failed = |error: crate::ContextError| format!("memory consolidation failed: {error}");
+    let encode = |value: Result<serde_json::Value, serde_json::Error>| {
+        value.map_err(|error| format!("memory consolidation failed: {error}"))
+    };
+    let proposal = |id: Option<&str>| {
+        id.ok_or_else(|| "proposal_id is required".to_string())
+            .and_then(|id| {
+                uuid::Uuid::parse_str(id).map_err(|_| format!("invalid proposal id: {id}"))
+            })
+    };
+    match request.action.as_deref().unwrap_or("run") {
+        "run" => {
+            let scope = request
+                .scope
+                .as_deref()
+                .map(|scope| memory_scope(kernel, agent, scope))
+                .transpose()?;
+            let options = ConsolidationOptions {
+                dry_run: request.dry_run.unwrap_or(false),
+                ..ConsolidationOptions::default()
+            };
+            // No model is consulted over the wire: the pass merges, ages and
+            // proposes deterministically. Contradiction checks need a judge
+            // supplied through the kernel API.
+            let report = kernel
+                .consolidate_memory(agent, scope, &options, &NoJudge)
+                .await
+                .map_err(|error| format!("memory consolidation failed: {error}"))?;
+            encode(serde_json::to_value(report))
+        }
+        "proposals" => encode(serde_json::to_value(
+            kernel
+                .context_manager
+                .list_memory_proposals(agent, Some(ProposalStatus::Pending))
+                .map_err(failed)?,
+        )),
+        "apply" => {
+            let keep = request
+                .keep
+                .as_deref()
+                .map(memory_fact_id)
+                .transpose()?;
+            let change = kernel
+                .context_manager
+                .apply_memory_proposal(agent, proposal(request.proposal_id.as_deref())?, keep)
+                .await
+                .map_err(failed)?;
+            kernel.observability.log_action(
+                agent,
+                AgentAction {
+                    id: uuid::Uuid::new_v4(),
+                    action_type: "memory_proposal_applied".into(),
+                    description: format!("applied memory proposal as change {}", change.change_id),
+                    resources_accessed: vec!["memory".into()],
+                    reasoning: None,
+                    plan_context: None,
+                    timestamp: Utc::now(),
+                },
+            );
+            encode(serde_json::to_value(change))
+        }
+        "reject" => {
+            kernel
+                .context_manager
+                .reject_memory_proposal(agent, proposal(request.proposal_id.as_deref())?)
+                .map_err(failed)?;
+            Ok(serde_json::json!({"rejected": true}))
+        }
+        "revert" => {
+            let change_id = request
+                .change_id
+                .ok_or_else(|| "change_id is required".to_string())?;
+            let restored = kernel
+                .context_manager
+                .revert_memory_change(agent, &change_id)
+                .await
+                .map_err(failed)?;
+            Ok(serde_json::json!({"reverted": true, "restored": restored}))
+        }
+        "summaries" => {
+            let summaries = kernel
+                .context_manager
+                .memory_consolidation_summaries(agent, 20)
+                .map_err(failed)?;
+            Ok(serde_json::json!(summaries
+                .into_iter()
+                .map(|(id, at, summary)| serde_json::json!({"run_id": id, "at": at, "summary": summary}))
+                .collect::<Vec<_>>()))
+        }
+        other => Err(format!(
+            "unknown memory consolidation action '{other}': use run, proposals, apply, reject, revert or summaries"
+        )),
     }
 }
 
@@ -8261,6 +8698,7 @@ mod tests {
                 agent_id: id.clone(),
                 content: "the deploy key lives in vault".into(),
                 category: Some("instruction".into()),
+                options: Default::default(),
             })
             .await
             .unwrap()
@@ -8276,6 +8714,7 @@ mod tests {
                     agent_id: id.clone(),
                     fact_id: fact_id.clone(),
                     content: "the production deploy key lives in vault".into(),
+                    options: Default::default(),
                 })
                 .await
                 .unwrap(),
@@ -8295,6 +8734,7 @@ mod tests {
             .call(Syscall::MemoryQuery {
                 agent_id: id.clone(),
                 query: "deploy key".into(),
+                options: Default::default(),
             })
             .await
             .unwrap()
@@ -8315,6 +8755,7 @@ mod tests {
                 .call(Syscall::MemoryDelete {
                     agent_id: id.clone(),
                     fact_id,
+                    options: Default::default(),
                 })
                 .await
                 .unwrap(),
@@ -8324,6 +8765,7 @@ mod tests {
             .call(Syscall::MemoryQuery {
                 agent_id: id,
                 query: "deploy key".into(),
+                options: Default::default(),
             })
             .await
             .unwrap()
@@ -10562,19 +11004,32 @@ memory = ["remember this"]
                 agent_id: id.clone(),
                 content: "test".into(),
                 category: None,
+                options: Default::default(),
             },
             Syscall::MemoryQuery {
                 agent_id: id.clone(),
                 query: "test".into(),
+                options: Default::default(),
             },
             Syscall::MemoryUpdate {
                 agent_id: id.clone(),
                 fact_id: uuid::Uuid::new_v4().to_string(),
                 content: "updated".into(),
+                options: Default::default(),
             },
             Syscall::MemoryDelete {
                 agent_id: id.clone(),
                 fact_id: uuid::Uuid::new_v4().to_string(),
+                options: Default::default(),
+            },
+            Syscall::MemoryConsolidate {
+                agent_id: id.clone(),
+                action: None,
+                dry_run: Some(true),
+                scope: None,
+                proposal_id: None,
+                keep: None,
+                change_id: None,
             },
             Syscall::MemoryReindex {
                 agent_id: id.clone(),
@@ -11180,7 +11635,7 @@ memory = ["remember this"]
                     .to_string()
             })
             .collect::<std::collections::HashSet<_>>();
-        assert_eq!(calls.len(), 131);
+        assert_eq!(calls.len(), 132);
         assert_eq!(fixture_tags, schema_tags);
     }
 
@@ -11430,19 +11885,23 @@ memory = ["remember this"]
                 agent_id: id.clone(),
                 content: "poison".into(),
                 category: None,
+                options: Default::default(),
             },
             Syscall::MemoryQuery {
                 agent_id: id.clone(),
                 query: "private".into(),
+                options: Default::default(),
             },
             Syscall::MemoryUpdate {
                 agent_id: id.clone(),
                 fact_id: uuid::Uuid::new_v4().to_string(),
                 content: "poison".into(),
+                options: Default::default(),
             },
             Syscall::MemoryDelete {
                 agent_id: id.clone(),
                 fact_id: uuid::Uuid::new_v4().to_string(),
+                options: Default::default(),
             },
             Syscall::MemoryReindex {
                 agent_id: id.clone(),
@@ -12405,6 +12864,7 @@ profile = "standard"
                     agent_id: "agent".into(),
                     content: "private memory".into(),
                     category: None,
+                    options: Default::default(),
                 }
             ),
             format!(

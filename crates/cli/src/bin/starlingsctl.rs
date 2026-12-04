@@ -9,7 +9,7 @@ use starlings_sdk::ConnectionProfile;
 /// Canonical `starlingsctl` usage text, shared by the usage-error and
 /// explicit-help paths so the two can never drift apart.
 const USAGE: &str = "usage: starlingsctl [--addr HOST:PORT] [--token TOKEN] [--tenant TENANT_ID] \
-         <tenant-create|tenants|tenant-revoke|user-create|users|user-revoke|api-key-issue|api-keys|api-key-revoke|create|clone|list|inspect|message|stream|cancel|checkpoints|checkpoint-resume|checkpoint-delete|capabilities|vfs-mounts|vfs-open|vfs-invoke|vfs-close|vfs-data-open|vfs-kv-open|vfs-data-dup|vfs-data-read|vfs-data-write|vfs-data-list|vfs-data-stat|vfs-namespace-mounts|vfs-mount-entries|vfs-mount|vfs-unmount|vfs-workspace-mounts|vfs-workspace-open|vfs-open-at|vfs-dup|vfs-read|vfs-write|vfs-list|vfs-stat|providers|metrics|protocol|policy-validate|policy-explain|gate-stats|node-control-audit|cluster-membership-audit|cluster-certificate-rollout-audit|package-trust-key|package-revoke-key|package-publish|package-yank|package-fetch|package-search|package-install|package-rollback|package-remove|packages|package-run|pressure|tunables|tunable-set|tunable-rollback|tunable-history|status|pause|resume|stop|kill|wait|services|service-start|service-stop|service-restart|service-reload|service-history|backup-create|backup-retention|backup-status|data-inventory|backup-key-generate|backup-anchor-create|backup-verify|backup-restore|backup-disaster-recover|backup-corruption-recover|backup-remote-publish|backup-remote-fetch|storage-key-generate|storage-encrypt|storage-encrypt-recover|storage-key-rotate|storage-portable-export|storage-portable-verify|storage-portable-import|erase-agent|erase-user|erase-tenant> [ARGS...]\n\
+         <tenant-create|tenants|tenant-revoke|user-create|users|user-revoke|api-key-issue|api-keys|api-key-revoke|create|clone|list|inspect|message|stream|cancel|checkpoints|checkpoint-resume|checkpoint-delete|capabilities|vfs-mounts|vfs-open|vfs-invoke|vfs-close|vfs-data-open|vfs-kv-open|vfs-data-dup|vfs-data-read|vfs-data-write|vfs-data-list|vfs-data-stat|vfs-namespace-mounts|vfs-mount-entries|vfs-mount|vfs-unmount|vfs-workspace-mounts|vfs-workspace-open|vfs-open-at|vfs-dup|vfs-read|vfs-write|vfs-list|vfs-stat|providers|metrics|protocol|policy-validate|policy-explain|gate-stats|node-control-audit|cluster-membership-audit|cluster-certificate-rollout-audit|package-trust-key|package-revoke-key|package-publish|package-yank|package-fetch|package-search|package-install|package-rollback|package-remove|packages|package-run|pressure|tunables|tunable-set|tunable-rollback|tunable-history|status|pause|resume|stop|kill|wait|services|service-start|service-stop|service-restart|service-reload|service-history|backup-create|backup-retention|backup-status|data-inventory|backup-key-generate|backup-anchor-create|backup-verify|backup-restore|backup-disaster-recover|backup-corruption-recover|backup-remote-publish|backup-remote-fetch|storage-key-generate|storage-encrypt|storage-encrypt-recover|storage-key-rotate|storage-portable-export|storage-portable-verify|storage-portable-import|erase-agent|erase-user|erase-tenant|memory> [ARGS...]\n\
          \n\
          public runtime commands:\n\
            starlingsctl [SERVER OPTIONS] tenant-create NAME\n\
@@ -58,6 +58,25 @@ const USAGE: &str = "usage: starlingsctl [--addr HOST:PORT] [--token TOKEN] [--t
            starlingsctl [SERVER OPTIONS] providers\n\
            starlingsctl [SERVER OPTIONS] metrics\n\
            starlingsctl [SERVER OPTIONS] protocol\n\
+         \n\
+         memory commands (entries carry source, confidence and trust; see docs/MEMORY.md):\n\
+           starlingsctl [SERVER OPTIONS] memory list AGENT_ID [--kind KIND] [--scope SCOPE]\n\
+           starlingsctl [SERVER OPTIONS] memory show AGENT_ID ENTRY_ID\n\
+           starlingsctl [SERVER OPTIONS] memory edit AGENT_ID ENTRY_ID [--content TEXT] [--confidence 0-100]\n\
+           starlingsctl [SERVER OPTIONS] memory retract AGENT_ID ENTRY_ID REASON\n\
+           starlingsctl [SERVER OPTIONS] memory confirm AGENT_ID ENTRY_ID\n\
+           starlingsctl [SERVER OPTIONS] memory restore AGENT_ID HISTORY_ID\n\
+           starlingsctl [SERVER OPTIONS] memory erase AGENT_ID ENTRY_ID --confirm ENTRY_ID\n\
+           starlingsctl [SERVER OPTIONS] memory export AGENT_ID [OUTPUT_FILE]\n\
+           starlingsctl [SERVER OPTIONS] memory import AGENT_ID FILE_OR_DASH [--trusted]\n\
+           starlingsctl [SERVER OPTIONS] memory consolidate AGENT_ID [--dry-run] [--scope SCOPE]\n\
+           starlingsctl [SERVER OPTIONS] memory proposals list AGENT_ID\n\
+           starlingsctl [SERVER OPTIONS] memory proposals apply AGENT_ID PROPOSAL_ID [--keep ENTRY_ID]\n\
+           starlingsctl [SERVER OPTIONS] memory proposals reject AGENT_ID PROPOSAL_ID\n\
+           starlingsctl [SERVER OPTIONS] memory revert AGENT_ID CHANGE_ID\n\
+           starlingsctl [SERVER OPTIONS] memory summaries AGENT_ID\n\
+           KIND is fact, preference, procedure, project_note, lesson or instruction.\n\
+           SCOPE is agent, global, project or project:KEY. export and import use JSON lines.\n\
          \n\
          policy authoring commands (offline, machine-readable):\n\
            starlingsctl policy-validate POLICY_FILE\n\
@@ -1092,6 +1111,10 @@ async fn run_online(
         return run_receipt_online(args, client).await;
     }
     let result = match command {
+        "memory" => {
+            run_memory(&mut args, &mut client).await;
+            return;
+        }
         "tenant-create" => {
             let name = args.next().unwrap_or_else(|| usage());
             if args.next().is_some() {
@@ -2270,6 +2293,297 @@ async fn run_online(
     };
 
     println!("{}", result.unwrap_or_else(|error| fail(error)));
+}
+
+/// Split `--name value` options (and bare `--flag`s named in `flags`) from
+/// positional arguments. An unknown option is a usage error.
+fn memory_options(
+    args: &mut CommandArgs,
+    valued: &[&str],
+    flags: &[&str],
+) -> (Vec<String>, std::collections::BTreeMap<String, String>) {
+    let mut positional = Vec::new();
+    let mut options = std::collections::BTreeMap::new();
+    while let Some(argument) = args.next() {
+        if valued.contains(&argument.as_str()) {
+            let value = args.next().unwrap_or_else(|| usage());
+            if options.insert(argument, value).is_some() {
+                usage();
+            }
+        } else if flags.contains(&argument.as_str()) {
+            options.insert(argument, String::new());
+        } else if argument.starts_with("--") {
+            usage();
+        } else {
+            positional.push(argument);
+        }
+    }
+    (positional, options)
+}
+
+/// Take exactly `N` positional arguments or exit with usage.
+fn exactly<const N: usize>(positional: Vec<String>) -> [String; N] {
+    positional.try_into().unwrap_or_else(|_| usage())
+}
+
+/// `starlingsctl memory ...`: inspect and correct the central memory store.
+/// Everything typed here is the operator acting for the user, so edits made
+/// with `edit` are recorded as user statements and `confirm` as the user's
+/// confirmation.
+async fn run_memory(args: &mut CommandArgs, client: &mut OperatorClient) {
+    use starlings_sdk::{MemoryConsolidateRequest, MemoryUpdateOptions};
+    let subcommand = args.next().unwrap_or_else(|| usage());
+    match subcommand.as_str() {
+        "list" | "export" => {
+            let (positional, options) = memory_options(args, &["--kind", "--scope"], &[]);
+            let exporting = subcommand == "export";
+            let (agent, output) = match (exporting, positional.len()) {
+                (_, 1) => (positional[0].clone(), None),
+                (true, 2) => (positional[0].clone(), Some(positional[1].clone())),
+                _ => usage(),
+            };
+            let entries = client
+                .memory_list(
+                    agent,
+                    options.get("--kind").map(|kind| vec![kind.clone()]),
+                    options.get("--scope").map(|scope| vec![scope.clone()]),
+                )
+                .await
+                .unwrap_or_else(|error| fail(error));
+            if !exporting {
+                print_json(&entries, "memory entries");
+                return;
+            }
+            // One entry per line, exactly as `import` reads it.
+            let mut lines = String::new();
+            for entry in entries.into_iter().filter_map(|summary| summary.entry) {
+                lines.push_str(&serde_json::to_string(&entry).unwrap_or_else(|error| {
+                    fail_operator(format!("memory entry encoding failed: {error}"))
+                }));
+                lines.push('\n');
+            }
+            match output {
+                Some(path) => std::fs::write(&path, lines).unwrap_or_else(|error| {
+                    fail_operator(format!("could not write {path}: {error}"))
+                }),
+                None => print!("{lines}"),
+            }
+        }
+        "show" => {
+            let [agent, entry] = exactly(memory_options(args, &[], &[]).0);
+            match client
+                .memory_show(agent, entry)
+                .await
+                .unwrap_or_else(|error| fail(error))
+            {
+                Some(found) => print_json(&found, "memory entry"),
+                None => fail_operator("no such memory entry is visible to this agent".into()),
+            }
+        }
+        "edit" => {
+            let (positional, options) = memory_options(args, &["--content", "--confidence"], &[]);
+            let [agent, entry] = exactly(positional);
+            let confidence = options.get("--confidence").map(|value| {
+                value
+                    .parse::<u8>()
+                    .ok()
+                    .filter(|confidence| *confidence <= 100)
+                    .unwrap_or_else(|| usage())
+            });
+            let content = options.get("--content").cloned().unwrap_or_default();
+            if content.is_empty() && confidence.is_none() {
+                usage();
+            }
+            let updated = client
+                .memory_update_with(
+                    agent,
+                    entry,
+                    content,
+                    MemoryUpdateOptions {
+                        confidence,
+                        user_stated: Some(true),
+                        ..MemoryUpdateOptions::default()
+                    },
+                )
+                .await
+                .unwrap_or_else(|error| fail(error));
+            print_json(&serde_json::json!({ "updated": updated }), "memory edit");
+        }
+        "retract" => {
+            let [agent, entry, reason] = exactly(memory_options(args, &[], &[]).0);
+            let retracted = client
+                .memory_retract(agent, entry, reason)
+                .await
+                .unwrap_or_else(|error| fail(error));
+            print_json(
+                &serde_json::json!({ "retracted": retracted }),
+                "memory retract",
+            );
+        }
+        "confirm" => {
+            let [agent, entry] = exactly(memory_options(args, &[], &[]).0);
+            let confirmed = client
+                .memory_confirm(agent, entry)
+                .await
+                .unwrap_or_else(|error| fail(error));
+            print_json(
+                &serde_json::json!({ "confirmed": confirmed }),
+                "memory confirm",
+            );
+        }
+        "restore" => {
+            let [agent, history] = exactly(memory_options(args, &[], &[]).0);
+            let history_id = history.parse::<i64>().unwrap_or_else(|_| usage());
+            let restored = client
+                .memory_update_with(
+                    agent,
+                    String::new(),
+                    String::new(),
+                    MemoryUpdateOptions {
+                        restore_history_id: Some(history_id),
+                        ..MemoryUpdateOptions::default()
+                    },
+                )
+                .await
+                .unwrap_or_else(|error| fail(error));
+            print_json(
+                &serde_json::json!({ "restored": restored }),
+                "memory restore",
+            );
+        }
+        "erase" => {
+            let (positional, options) = memory_options(args, &["--confirm"], &[]);
+            let [agent, entry] = exactly(positional);
+            // Erasure cannot be undone: require the id to be typed twice.
+            if options.get("--confirm") != Some(&entry) {
+                usage();
+            }
+            let erased = client
+                .memory_erase(agent, entry)
+                .await
+                .unwrap_or_else(|error| fail(error));
+            print_json(&serde_json::json!({ "erased": erased }), "memory erase");
+        }
+        "import" => {
+            let (positional, options) = memory_options(args, &[], &["--trusted"]);
+            let [agent, source] = exactly(positional);
+            let trusted = options.contains_key("--trusted");
+            let text = if source == "-" {
+                let mut text = String::new();
+                std::io::stdin()
+                    .take(64 * 1024 * 1024)
+                    .read_to_string(&mut text)
+                    .unwrap_or_else(|error| {
+                        fail_operator(format!("could not read standard input: {error}"))
+                    });
+                text
+            } else {
+                String::from_utf8(read_bounded_file(
+                    &source,
+                    64 * 1024 * 1024,
+                    "memory export",
+                ))
+                .unwrap_or_else(|_| fail_operator("memory export is not UTF-8".into()))
+            };
+            // Parse every line before storing any, so a bad file imports nothing.
+            let entries: Vec<serde_json::Value> = text
+                .lines()
+                .enumerate()
+                .filter(|(_, line)| !line.trim().is_empty())
+                .map(|(number, line)| {
+                    serde_json::from_str(line).unwrap_or_else(|error| {
+                        fail_operator(format!("line {}: invalid JSON: {error}", number + 1))
+                    })
+                })
+                .collect();
+            let mut imported = Vec::new();
+            for entry in entries {
+                imported.push(
+                    client
+                        .memory_import(agent.clone(), entry, trusted)
+                        .await
+                        .unwrap_or_else(|error| fail(error)),
+                );
+            }
+            print_json(
+                &serde_json::json!({ "imported": imported, "trusted": trusted }),
+                "memory import",
+            );
+        }
+        "consolidate" => {
+            let (positional, options) = memory_options(args, &["--scope"], &["--dry-run"]);
+            let [agent] = exactly(positional);
+            let report = client
+                .memory_consolidate(
+                    agent,
+                    "run",
+                    MemoryConsolidateRequest {
+                        dry_run: options.contains_key("--dry-run"),
+                        scope: options.get("--scope").cloned(),
+                        ..MemoryConsolidateRequest::default()
+                    },
+                )
+                .await
+                .unwrap_or_else(|error| fail(error));
+            print_json(&report, "memory consolidation report");
+        }
+        "proposals" => {
+            let action = args.next().unwrap_or_else(|| usage());
+            let (positional, options) = memory_options(args, &["--keep"], &[]);
+            let (agent, wire_action, request) = match action.as_str() {
+                "list" => {
+                    let [agent] = exactly(positional);
+                    (agent, "proposals", MemoryConsolidateRequest::default())
+                }
+                "apply" | "reject" => {
+                    let [agent, proposal] = exactly(positional);
+                    if action == "reject" && options.contains_key("--keep") {
+                        usage();
+                    }
+                    let request = MemoryConsolidateRequest {
+                        proposal_id: Some(proposal),
+                        keep: options.get("--keep").cloned(),
+                        ..MemoryConsolidateRequest::default()
+                    };
+                    (
+                        agent,
+                        if action == "apply" { "apply" } else { "reject" },
+                        request,
+                    )
+                }
+                _ => usage(),
+            };
+            let result = client
+                .memory_consolidate(agent, wire_action, request)
+                .await
+                .unwrap_or_else(|error| fail(error));
+            print_json(&result, "memory proposals");
+        }
+        "revert" => {
+            let [agent, change] = exactly(memory_options(args, &[], &[]).0);
+            let result = client
+                .memory_consolidate(
+                    agent,
+                    "revert",
+                    MemoryConsolidateRequest {
+                        change_id: Some(change),
+                        ..MemoryConsolidateRequest::default()
+                    },
+                )
+                .await
+                .unwrap_or_else(|error| fail(error));
+            print_json(&result, "memory revert");
+        }
+        "summaries" => {
+            let [agent] = exactly(memory_options(args, &[], &[]).0);
+            let result = client
+                .memory_consolidate(agent, "summaries", MemoryConsolidateRequest::default())
+                .await
+                .unwrap_or_else(|error| fail(error));
+            print_json(&result, "memory consolidation summaries");
+        }
+        _ => usage(),
+    }
 }
 
 fn fail(error: starlings_sdk::SdkError) -> ! {

@@ -293,28 +293,56 @@
   {
     "agent_id": "00000000-0000-0000-0000-000000000001",
     "category": null,
+    "confidence": null,
     "content": "fixture",
-    "op": "memory_store"
+    "import_entry": {},
+    "op": "memory_store",
+    "scope": null,
+    "trusted": true,
+    "user_stated": true
   },
   {
     "agent_id": "00000000-0000-0000-0000-000000000001",
+    "fact_id": null,
+    "include_untrusted": true,
+    "kinds": [],
+    "limit": null,
+    "list": true,
+    "min_confidence": null,
     "op": "memory_query",
-    "query": "fixture"
+    "query": "fixture",
+    "scopes": []
   },
   {
     "agent_id": "00000000-0000-0000-0000-000000000001",
+    "confidence": null,
+    "confirm": true,
     "content": "fixture",
     "fact_id": "00000000-0000-0000-0000-000000000003",
-    "op": "memory_update"
+    "op": "memory_update",
+    "restore_history_id": null,
+    "user_stated": true
   },
   {
     "agent_id": "00000000-0000-0000-0000-000000000001",
+    "erase": true,
     "fact_id": "00000000-0000-0000-0000-000000000003",
-    "op": "memory_delete"
+    "op": "memory_delete",
+    "reason": null
   },
   {
     "agent_id": "00000000-0000-0000-0000-000000000001",
     "op": "memory_reindex"
+  },
+  {
+    "action": null,
+    "agent_id": "00000000-0000-0000-0000-000000000001",
+    "change_id": null,
+    "dry_run": true,
+    "keep": null,
+    "op": "memory_consolidate",
+    "proposal_id": null,
+    "scope": null
   },
   {
     "agent_id": "00000000-0000-0000-0000-000000000001",

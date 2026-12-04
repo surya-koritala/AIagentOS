@@ -106,6 +106,9 @@ mod persistence_props;
 mod tenancy_props;
 
 #[cfg(test)]
+mod memory_central;
+
+#[cfg(test)]
 mod policy_props;
 
 #[cfg(test)]

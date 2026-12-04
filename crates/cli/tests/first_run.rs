@@ -20,6 +20,7 @@ fn unconfigured_start_prints_guidance_and_creates_nothing() {
     }
     // The default provider would become usable with a key from a developer shell.
     command.env_remove("AZURE_OPENAI_API_KEY");
+    command.env_remove("STARLINGS_CONFIG");
     let output = command.output().expect("run starlings");
     let stderr = String::from_utf8_lossy(&output.stderr);
     let entries: Vec<_> = std::fs::read_dir(&home)
@@ -38,4 +39,21 @@ fn unconfigured_start_prints_guidance_and_creates_nothing() {
     assert!(stderr.contains("config.toml"), "{stderr}");
     assert!(output.stdout.is_empty());
     assert!(entries.is_empty(), "first run left files: {entries:?}");
+}
+
+#[test]
+fn relative_config_path_is_refused() {
+    let output = Command::new(env!("CARGO_BIN_EXE_starlings"))
+        .args(["-c", "hello"])
+        .stdin(Stdio::null())
+        .env("STARLINGS_CONFIG", "relative/config.toml")
+        .output()
+        .expect("run starlings");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "stderr: {stderr}");
+    assert!(
+        stderr.contains("STARLINGS_CONFIG must be an absolute path"),
+        "{stderr}"
+    );
+    assert!(output.stdout.is_empty());
 }

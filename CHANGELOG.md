@@ -10,6 +10,13 @@ moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
 
+- `STARLINGS_CONFIG` names the configuration file to use instead of
+  `config.toml` in the platform configuration directory. It must be an
+  absolute path; the CLI refuses a relative one. The one-shot CLI test uses it,
+  because on Windows the configuration directory comes from the system and
+  cannot be redirected through `HOME` or `XDG_CONFIG_HOME`.
+- Sandbox test cleanup retries Windows sharing violations (OS error 32) when
+  removing a workspace it has just filled with files.
 - Cleared the Rust advisory gate (#490). `cargo deny --all-features check`
   passes again; CI runs it with all features, which is how it found 61
   findings where a default-feature local run showed 21.

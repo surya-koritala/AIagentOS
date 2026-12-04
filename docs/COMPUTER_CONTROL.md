@@ -303,6 +303,7 @@ max_run_secs = 900
 provider = "grounder"
 model = "ui-vision"
 base_url = "http://127.0.0.1:8000/v1"
+# coordinate_format = "auto"     # or "normalized_1000", "normalized_1", "pixels"
 ```
 
 ### Tools
@@ -429,6 +430,19 @@ and checked by a test. Keyword lists marked as shared are the browser's.
 takes a screenshot of the window, sends it with the instruction to the
 provider named in `[desktop.grounding]`, and expects one JSON object with
 candidate boxes. A reply that is not that JSON is an error.
+
+- Coordinates: vision models disagree on units (pixels of the image, a
+  0–1000 grid, 0–1 fractions). The request states the image size and asks
+  for one convention, `[desktop.grounding] coordinate_format`. With
+  `"auto"` (the default) it asks for pixels and a `"units"` field; stated
+  units win, otherwise fractions within 0–1 are read as `normalized_1`,
+  integers that overrun the image but fit 0–1000 as `normalized_1000`, and
+  integers that fit the image as pixels (logged as *assumed* when they
+  would also fit the 0–1000 grid). Conversion happens in one place
+  (`kernel::desktop::grounding::to_pixels`); values that fit no convention,
+  negative values, and replies whose every box lies outside the image are
+  errors. The convention applied is recorded in the audit entry. Set a
+  fixed format when the model is known to use one.
 
 - The request goes through the kernel connector as any model call: it is
   charged to the agent's cgroup token quota, rate limited

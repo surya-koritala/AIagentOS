@@ -10,6 +10,14 @@ moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
 
+- `ui_locate` coordinates: the grounding request states the image size and
+  one coordinate convention, and replies are converted to pixels in one
+  place. New `[desktop.grounding] coordinate_format` (`auto`, the default,
+  or `normalized_1000`, `normalized_1`, `pixels`); `auto` uses the reply's
+  stated `units`, otherwise detects 0–1 fractions, 0–1000 integers and
+  pixels, and rejects values that fit none. Boxes outside the image are
+  dropped. Mixed pixel and 0–1000 replies previously produced clicks in the
+  wrong place.
 - Done-contract check kind `file_unchanged`: the orchestrator records the
   file's digest when the contract is written, and the verifier compares
   against it. "README.md is not changed" was previously written as

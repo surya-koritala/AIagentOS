@@ -8,6 +8,8 @@ use std::ops::{Deref, DerefMut};
 
 use starlings_sdk::{ConnectionProfile, KernelClient, SdkError};
 
+/// First-run guidance when no model provider is configured.
+pub mod first_run;
 /// Model and capability listing for the configured provider.
 pub mod models;
 /// Terminal front end for the orchestrator (`--orchestrate`).

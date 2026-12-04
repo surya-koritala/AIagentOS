@@ -10,6 +10,28 @@ moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
 
+- File checkpoints, rewind and dry-run (#482). Verified with scripted
+  in-process providers only: **no live model run has been exercised**.
+  - Every mutating file tool call and every `run_command` now records the
+    prior state of the workspace paths it changes in a content-addressed
+    store under `<data_dir>/checkpoints` (outside every workspace, not
+    reachable by any tool). `delete_file` keeps the deleted content. Defaults:
+    8 MiB per file, 64 MiB per deleted file, 256 MiB per store, 4096 records
+    per agent; command manifests up to 2000 files / 32 MiB.
+  - Kernel API: `list_checkpoints`, `rewind_files`, `rewind_conversation`,
+    `rewind`, `undo_last_step`, `set_checkpoint_limits`. A file changed
+    outside the journal is reported as a conflict and kept unless forced; a
+    rewind is itself a checkpoint (redo); conversation rewind forks and never
+    deletes the original. REPL: `/checkpoints`, `/rewind`, `/undo`. No wire
+    syscall or `starlingsctl` subcommand was added. External side effects,
+    processes, symlinks and over-cap files are not restored; see
+    [docs/CHECKPOINTS.md](docs/CHECKPOINTS.md).
+  - `dry_run_tool_call` returns the gate verdict through the same decision
+    function as a real call, without taking a slot, consuming an approval or
+    writing audit records. `starlings --dry-run` / `AgentExecutor::set_dry_run`
+    run a turn in which only read-only tools execute.
+  - Receipts now populate `files_changed` and gain `mode` (`normal` |
+    `dry_run`) and per-tool `executed`; older receipts still verify.
 - Signed run receipts (#480) and OpenTelemetry GenAI spans (#481). Verified
   with scripted in-process providers and local mock collectors only: **no live
   model run and no real collector has been exercised**.
@@ -19,8 +41,8 @@ moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
     argument/result digests and the gate decision and reason, policy version
     digest, stop reason, usage and estimated cost, chained per agent by
     `sequence` and `previous_receipt_hash`. Receipts carry no content unless
-    `[receipts] include_content = true` (redacted previews). `principal` and
-    `files_changed` are in the schema but not populated yet.
+    `[receipts] include_content = true` (redacted previews). `principal` is in
+    the schema but not populated yet (`files_changed` is filled by #482).
   - The signing key lives in `<data_dir>/receipt-signing-key.pk8`
     (owner-only; ephemeral for in-memory kernels). Signatures cover the domain
     `Starlings run receipt v1\0`, the key id and canonical JSON; there is no

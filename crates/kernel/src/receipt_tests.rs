@@ -135,6 +135,7 @@ fn sample_receipt(sequence: u64, previous: Option<String>) -> RunReceipt {
         duration_ms: 3,
         required_capabilities: vec!["CAP_FILE_WRITE".into()],
         approval_used: None,
+        executed: true,
     };
     RunReceipt {
         schema_version: RECEIPT_SCHEMA_VERSION,
@@ -180,6 +181,7 @@ fn sample_receipt(sequence: u64, previous: Option<String>) -> RunReceipt {
             ..ReceiptUsage::default()
         },
         files_changed: Vec::new(),
+        mode: RECEIPT_MODE_NORMAL.to_string(),
         sequence,
         previous_receipt_hash: previous,
         content: None,

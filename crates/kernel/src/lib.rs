@@ -24,6 +24,7 @@ pub mod database;
 pub mod docker_sandbox;
 pub mod editing;
 pub mod execution;
+pub mod file_checkpoints;
 pub mod function_calling;
 pub mod indexer;
 pub mod init_system;
@@ -1268,6 +1269,8 @@ pub struct AgentKernelImpl {
     pub(crate) background_task_panics: std::sync::atomic::AtomicU64,
     /// Signed run receipts and trace spans for every turn (the audit layer).
     pub(crate) turn_audit: crate::receipt::TurnAuditState,
+    /// File checkpoint store and per-agent dry-run switches.
+    pub(crate) rewind: crate::file_checkpoints::RewindState,
     /// Serializes public service lifecycle, rolling reload, and supervisor
     /// recovery so two control paths cannot create duplicate live instances.
     service_operation_lock: tokio::sync::Mutex<()>,
@@ -1733,6 +1736,10 @@ impl AgentKernelImpl {
         // Composite filesystem tools (grep/glob/apply_patch) ask the gate's
         // MAC engine about every file they touch below the authorized root.
         resource_broker.set_path_policy(syscall_gate.clone());
+        let rewind =
+            crate::file_checkpoints::RewindState::open(context_manager.database_directory())
+                .map_err(|error| KernelError::Policy(error.to_string()))?;
+        resource_broker.set_checkpoint_store(Arc::clone(&rewind.store));
 
         Ok(Self {
             agent_manager,
@@ -1807,6 +1814,7 @@ impl AgentKernelImpl {
             request_telemetry: crate::telemetry::RequestTelemetry::default(),
             background_task_panics: std::sync::atomic::AtomicU64::new(0),
             turn_audit: crate::receipt::TurnAuditState::default(),
+            rewind,
             service_operation_lock: tokio::sync::Mutex::new(()),
             service_health_checks: DashMap::new(),
             service_directory: std::sync::RwLock::new(None),
@@ -3304,6 +3312,7 @@ impl AgentKernelImpl {
                 .map_or(0, crate::storage::BackupErasureGuard::deleted_count);
             crash_live_erasure_after_step_for_test("agent.backups_purged");
             self.prepare_live_agent_for_erasure(agent_id).await?;
+            self.rewind.store.purge_agent(agent_id);
             crash_live_erasure_after_step_for_test("agent.live_resources_removed");
             let receipt = self
                 .context_manager
@@ -3413,6 +3422,7 @@ impl AgentKernelImpl {
             let agent_ids = self.context_manager.list_agents_for_tenant(tenant_id)?;
             for agent_id in agent_ids {
                 self.prepare_live_agent_for_erasure(agent_id).await?;
+                self.rewind.store.purge_agent(agent_id);
             }
             crash_live_erasure_after_step_for_test("tenant.live_agents_removed");
             let receipt = self
@@ -3909,6 +3919,7 @@ impl AgentKernelImpl {
         let _ = self.cleanup_agent_resources(agent_id).await;
         self.agent_manager.purge_agent(agent_id);
         self.syscall_gate.purge_agent_stats(agent_id);
+        self.rewind.store.purge_agent(agent_id);
         let _ = self.context_manager.purge_agent_data(agent_id);
         self.lifecycle_locks.remove(&agent_id);
     }
@@ -5266,6 +5277,7 @@ impl AgentKernelImpl {
         self.scheduler.set_running(agent_id);
         executor.set_user_interactive(self.user_interactive());
         executor.set_supervised(self.is_supervised(agent_id));
+        executor.set_dry_run(self.dry_run(agent_id));
         let baseline = stored.checkpoint.clone();
         let audit = self
             .begin_turn_audit(
@@ -5967,6 +5979,7 @@ impl AgentKernelImpl {
         self.scheduler.set_running(agent_id);
         executor.set_user_interactive(self.user_interactive());
         executor.set_supervised(self.is_supervised(agent_id));
+        executor.set_dry_run(self.dry_run(agent_id));
         let run_result = executor.run_resumable(message).await;
         executor.clear_event_channel();
         executor.set_turn_observer(None);

@@ -429,6 +429,97 @@ pub enum ToolAuthorizationError {
     Denied(crate::syscall_gate::GateDenial),
 }
 
+/// The gate check a dry-run denial comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GateStage {
+    /// The tool is unknown, hidden from the caller, or its arguments do not
+    /// name a resource.
+    Declaration,
+    /// The agent is not registered with the gate.
+    Agent,
+    /// The tool is tagged with a namespace the agent is not in.
+    Namespace,
+    /// A required capability is missing.
+    Capability,
+    /// The MAC policy denies the action on the resource.
+    Mac,
+    /// The tool needs a single-use approval that has not been granted.
+    Approval,
+    /// Cgroup membership or admission state is unavailable.
+    Cgroup,
+}
+
+impl GateStage {
+    fn of(denial: &crate::syscall_gate::GateDenial) -> Self {
+        use crate::syscall_gate::GateDenial;
+        match denial {
+            GateDenial::UnknownAgent => Self::Agent,
+            GateDenial::UnknownTool(_) => Self::Declaration,
+            GateDenial::ApprovalRequired { .. } => Self::Approval,
+            GateDenial::MissingCapability(_) => Self::Capability,
+            GateDenial::MacDeny { .. } => Self::Mac,
+            GateDenial::NotInNamespace { .. } => Self::Namespace,
+            GateDenial::CgroupQuota
+            | GateDenial::CgroupUnavailable(_)
+            | GateDenial::CgroupMembershipChanged
+            | GateDenial::AuthorizationStateChanged
+            | GateDenial::CgroupToolLimit => Self::Cgroup,
+        }
+    }
+}
+
+/// What the gate would do with a call.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "verdict", rename_all = "snake_case")]
+pub enum DryRunOutcome {
+    /// The call would be admitted and executed.
+    Allow,
+    /// The call would be refused.
+    Deny {
+        /// The text a real call would return to the model.
+        reason: String,
+        /// The check that refuses it.
+        stage: GateStage,
+    },
+    /// Every other check passes, but the call needs a single-use approval
+    /// that has not been granted.
+    NeedsApproval {
+        /// The approval the tool's declaration requires.
+        policy: ApprovalPolicy,
+    },
+}
+
+/// The gate's verdict on a tool call that was not executed. Produced by
+/// [`ToolRegistry::dry_run_call`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DryRunVerdict {
+    /// What the gate would do.
+    pub would: DryRunOutcome,
+    /// Whether the tool has no side effects (see
+    /// [`ToolRegistry::is_read_only`]). False for an unknown tool.
+    pub read_only: bool,
+    /// The resource the call names (a path, host, command, …). Empty when the
+    /// call could not be prepared.
+    pub resource: String,
+    /// Names of the capabilities the tool's declaration requires.
+    pub capabilities_required: Vec<String>,
+    /// The exact error a real call would return, when it would be refused.
+    pub error: Option<ToolAuthorizationError>,
+}
+
+impl DryRunVerdict {
+    /// The verdict as JSON, without the internal error value.
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "would": self.would,
+            "read_only": self.read_only,
+            "resource": self.resource,
+            "capabilities_required": self.capabilities_required,
+        })
+    }
+}
+
 /// Public execution paths deliberately collapse missing and namespace-hidden
 /// declarations to one non-reflective result. Detailed namespace denials remain
 /// available inside the gate for trusted diagnostics, but are not an agent
@@ -1192,31 +1283,8 @@ impl ToolRegistry {
         binding_id: Option<uuid::Uuid>,
     ) -> Result<(PreparedToolExecution, crate::cgroups::ToolCallGuard), ToolAuthorizationError>
     {
-        // Visibility is sensitive declaration metadata. For a registered
-        // caller, reject a namespace-hidden name before consulting the global
-        // registry so an exact guess is indistinguishable from a missing name.
-        // Preserve UnknownAgent for unregistered callers.
-        if gate.pid_of(agent_id).is_some() && !gate.tool_visible_to_agent(agent_id, name) {
-            return Err(ToolAuthorizationError::InvalidDeclaration(
-                TOOL_NOT_FOUND_ERROR.to_string(),
-            ));
-        }
-        let mut prepared = self
-            .prepare_bound_execution(agent_id, name, arguments, binding_id)
-            .map_err(|error| {
-                if error.starts_with("unknown tool '") {
-                    ToolAuthorizationError::InvalidDeclaration(TOOL_NOT_FOUND_ERROR.to_string())
-                } else {
-                    ToolAuthorizationError::InvalidDeclaration(error)
-                }
-            })?;
-        let request_identity = crate::resources::request_identity(
-            prepared.request.agent_id,
-            &prepared.request.resource_type,
-            &prepared.request.operation,
-            &prepared.request.parameters,
-        )
-        .map_err(ToolAuthorizationError::InvalidDeclaration)?;
+        let (mut prepared, request_identity) =
+            self.prepare_gated_call(gate, agent_id, name, arguments, binding_id)?;
         let (_, guard, proof) = gate
             .authorize_and_acquire_tool_call_declared_contract(
                 agent_id,
@@ -1235,6 +1303,116 @@ impl ToolRegistry {
             .map_err(ToolAuthorizationError::Denied)?;
         prepared.request.gate_admission = Some(proof);
         Ok((prepared, guard))
+    }
+
+    /// Everything [`authorize_and_acquire_bound_call`] does before it asks
+    /// the gate for a verdict: namespace visibility, declaration lookup,
+    /// resource extraction and the request identity. Shared with
+    /// [`dry_run_call`](Self::dry_run_call) so a dry run prepares a call
+    /// exactly as a real one does.
+    ///
+    /// [`authorize_and_acquire_bound_call`]: Self::authorize_and_acquire_bound_call
+    fn prepare_gated_call(
+        &self,
+        gate: &crate::syscall_gate::SyscallGate,
+        agent_id: AgentId,
+        name: &str,
+        arguments: &serde_json::Value,
+        binding_id: Option<uuid::Uuid>,
+    ) -> Result<(PreparedToolExecution, String), ToolAuthorizationError> {
+        // Visibility is sensitive declaration metadata. For a registered
+        // caller, reject a namespace-hidden name before consulting the global
+        // registry so an exact guess is indistinguishable from a missing name.
+        // Preserve UnknownAgent for unregistered callers.
+        if gate.pid_of(agent_id).is_some() && !gate.tool_visible_to_agent(agent_id, name) {
+            return Err(ToolAuthorizationError::InvalidDeclaration(
+                TOOL_NOT_FOUND_ERROR.to_string(),
+            ));
+        }
+        let prepared = self
+            .prepare_bound_execution(agent_id, name, arguments, binding_id)
+            .map_err(|error| {
+                if error.starts_with("unknown tool '") {
+                    ToolAuthorizationError::InvalidDeclaration(TOOL_NOT_FOUND_ERROR.to_string())
+                } else {
+                    ToolAuthorizationError::InvalidDeclaration(error)
+                }
+            })?;
+        let request_identity = crate::resources::request_identity(
+            prepared.request.agent_id,
+            &prepared.request.resource_type,
+            &prepared.request.operation,
+            &prepared.request.parameters,
+        )
+        .map_err(ToolAuthorizationError::InvalidDeclaration)?;
+        Ok((prepared, request_identity))
+    }
+
+    /// Decide what the gate would do with a tool call without executing it.
+    ///
+    /// The call is prepared by the same code as
+    /// [`authorize_and_acquire_call`](Self::authorize_and_acquire_call) and
+    /// judged by the gate's single decision function, so the verdict is the
+    /// one a real call would get at this moment. Nothing is consumed or
+    /// counted: no approval grant is used, no tool slot is reserved, no gate
+    /// statistic or audit event is produced, and no provider runs. Not
+    /// predicted: a concurrent-tool-slot limit that happens to be full, and
+    /// policy changes made between the dry run and a later real call.
+    pub async fn dry_run_call(
+        &self,
+        gate: &crate::syscall_gate::SyscallGate,
+        agent_id: AgentId,
+        name: &str,
+        arguments: &serde_json::Value,
+    ) -> DryRunVerdict {
+        let read_only = self.is_read_only(name).unwrap_or(false);
+        let (prepared, _) = match self.prepare_gated_call(gate, agent_id, name, arguments, None) {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                return DryRunVerdict {
+                    would: DryRunOutcome::Deny {
+                        reason: error.to_string(),
+                        stage: GateStage::Declaration,
+                    },
+                    read_only,
+                    resource: String::new(),
+                    capabilities_required: Vec::new(),
+                    error: Some(error),
+                }
+            }
+        };
+        let security = &prepared.authorization.security;
+        let denial = gate
+            .dry_run_tool_call_declared_contract(
+                agent_id,
+                name,
+                &prepared.authorization.resource,
+                security,
+                &prepared.approval_contract_digest,
+            )
+            .await
+            .err();
+        let would = match &denial {
+            None => DryRunOutcome::Allow,
+            Some(crate::syscall_gate::GateDenial::ApprovalRequired { policy, .. }) => {
+                DryRunOutcome::NeedsApproval { policy: *policy }
+            }
+            Some(denial) => DryRunOutcome::Deny {
+                reason: denial.message(),
+                stage: GateStage::of(denial),
+            },
+        };
+        DryRunVerdict {
+            would,
+            read_only,
+            resource: prepared.authorization.resource.clone(),
+            capabilities_required: security
+                .required_capabilities
+                .iter()
+                .map(|bit| crate::syscall_gate::capability_name(*bit))
+                .collect(),
+            error: denial.map(ToolAuthorizationError::Denied),
+        }
     }
 
     pub(crate) fn binding_id_for_agent(

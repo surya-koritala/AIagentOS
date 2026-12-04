@@ -1051,3 +1051,131 @@ proptest! {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// Dry-run parity
+// ---------------------------------------------------------------------------
+
+/// Arguments that name `resource` as the tool's resource and satisfy the rest
+/// of its required parameters.
+fn arguments_for(registry: &ToolRegistry, tool: &str, resource: &str) -> serde_json::Value {
+    let mut arguments = serde_json::Map::new();
+    let Some(binding) = registry.binding_catalog().remove(tool) else {
+        arguments.insert("path".into(), serde_json::json!(resource));
+        return serde_json::Value::Object(arguments);
+    };
+    let properties = binding.parameters_schema.get("properties").cloned();
+    for name in binding
+        .parameters_schema
+        .get("required")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+    {
+        let kind = properties
+            .as_ref()
+            .and_then(|properties| properties.get(name))
+            .and_then(|property| property.get("type"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("string");
+        let value = match kind {
+            "array" => serde_json::json!([resource]),
+            "integer" | "number" => serde_json::json!(1),
+            "boolean" => serde_json::json!(true),
+            "object" => serde_json::json!({}),
+            _ => serde_json::json!(resource),
+        };
+        arguments.insert(name.to_string(), value);
+    }
+    serde_json::Value::Object(arguments)
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 512, .. ProptestConfig::default() })]
+
+    /// DRY-RUN PARITY: for every tool / argument / profile / MAC / namespace
+    /// combination, the dry-run verdict equals what the real admission path
+    /// returns for the same call: Allow ↔ authorised, NeedsApproval ↔
+    /// `ApprovalRequired`, Deny ↔ the identical error value. The dry run
+    /// moves no gate counter and is repeatable; the real call does not change
+    /// a later dry-run verdict.
+    #[test]
+    fn dry_run_verdict_equals_real_gate_outcome(
+        case in arb_case(),
+        registered in proptest::bool::weighted(0.9),
+        omit_resource in proptest::bool::weighted(0.1),
+    ) {
+        use kernel::tools::{DryRunOutcome, ToolAuthorizationError};
+        let rt = Runtime::new().unwrap();
+        let built = case.build();
+        let registry = ToolRegistry::new();
+        let caller = if registered { built.kid } else { uuid::Uuid::new_v4() };
+        let arguments = if omit_resource {
+            serde_json::json!({})
+        } else {
+            arguments_for(&registry, case.tool, &case.resource)
+        };
+        rt.block_on(async {
+            if let MacPosture::EnforcingDenyAction(_) = case.mac {
+                let pid = built.gate.pid_of(built.kid).expect("registered");
+                built.gate.label_mac_agent(pid, "subject".into()).await;
+            }
+            let before = built.gate.stats();
+            let dry = registry
+                .dry_run_call(&built.gate, caller, case.tool, &arguments)
+                .await;
+            let again = registry
+                .dry_run_call(&built.gate, caller, case.tool, &arguments)
+                .await;
+            prop_assert_eq!(&dry, &again, "a dry run is repeatable");
+            prop_assert_eq!(built.gate.stats(), before, "a dry run moves no counter");
+            prop_assert_eq!(
+                built.gate.agent_stats(caller),
+                GateStats::default(),
+                "a dry run moves no per-agent counter"
+            );
+
+            let real = registry
+                .authorize_and_acquire_call(&built.gate, caller, case.tool, &arguments)
+                .await;
+            match (&dry.would, &real) {
+                (DryRunOutcome::Allow, Ok(_)) => {
+                    prop_assert!(dry.error.is_none());
+                }
+                (
+                    DryRunOutcome::NeedsApproval { policy },
+                    Err(ToolAuthorizationError::Denied(GateDenial::ApprovalRequired {
+                        policy: required,
+                        ..
+                    })),
+                ) => {
+                    prop_assert_eq!(policy, required);
+                    prop_assert_eq!(dry.error.as_ref(), real.as_ref().err());
+                }
+                (DryRunOutcome::Deny { reason, .. }, Err(error)) => {
+                    prop_assert_eq!(dry.error.as_ref(), Some(error), "same denial");
+                    prop_assert_eq!(reason, &error.to_string());
+                    let approval = matches!(
+                        error,
+                        ToolAuthorizationError::Denied(GateDenial::ApprovalRequired { .. })
+                    );
+                    prop_assert!(!approval);
+                }
+                (would, real) => prop_assert!(
+                    false,
+                    "dry run said {:?} but the gate returned {:?} for {:?}",
+                    would,
+                    real.as_ref().map(|_| "authorised"),
+                    case
+                ),
+            }
+            drop(real);
+            let after = registry
+                .dry_run_call(&built.gate, caller, case.tool, &arguments)
+                .await;
+            prop_assert_eq!(dry, after, "the real call does not change the verdict");
+            Ok(())
+        })?;
+    }
+}

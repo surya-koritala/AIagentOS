@@ -20,6 +20,8 @@ pub mod policy;
 pub mod providers;
 /// Rendering and answering `ask_user` questions in the interactive session.
 pub mod questions;
+/// The interactive session's `/checkpoints`, `/rewind` and `/undo` commands.
+pub mod rewind;
 
 /// An authenticated (or deliberately unauthenticated) `starlingsctl` session.
 ///

@@ -20,6 +20,8 @@ pub mod policy;
 pub mod providers;
 /// Rendering and answering `ask_user` questions in the interactive session.
 pub mod questions;
+/// `starlingsctl skill ...`: pack, sign, verify, install and manage skills.
+pub mod skill_commands;
 
 /// An authenticated (or deliberately unauthenticated) `starlingsctl` session.
 ///

@@ -61,6 +61,7 @@ pub mod scheduler;
 mod schema;
 #[cfg(target_os = "linux")]
 pub mod seccomp;
+pub mod skills;
 pub mod storage;
 pub mod storage_encryption;
 pub mod supervisor;
@@ -1546,6 +1547,10 @@ impl AgentKernelImpl {
             KernelError::Policy(format!("invalid memory configuration: {error}"))
         })?;
         kernel.context_manager.set_memory_config(config.memory);
+        config.skills.validate().map_err(|error| {
+            KernelError::Policy(format!("invalid skills configuration: {error}"))
+        })?;
+        kernel.context_manager.set_skill_config(config.skills);
         kernel
             .sandbox_manager
             .configure_process_sandbox(config.sandbox.resolved(&config.data_dir));
@@ -1669,6 +1674,7 @@ impl AgentKernelImpl {
         resource_broker
             .register_provider(Box::new(crate::vfs::data::MemoryResourceProvider {
                 context: context_manager.clone(),
+                sandbox: Some(sandbox_manager.clone()),
             }))
             .expect("built-in memory provider registration must be unique");
 

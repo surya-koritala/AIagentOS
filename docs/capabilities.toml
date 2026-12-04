@@ -56,13 +56,13 @@ owner = "userland"
 maturity = "integrated"
 release = "v1.0"
 tracking_issue = 472
-kernel_modules = ["supervisor"]
-source_paths = ["crates/harness/src/lib.rs", "crates/harness/src/orchestrator.rs", "crates/harness/src/subagent.rs", "crates/harness/src/workspace.rs", "crates/kernel/src/supervisor.rs", "crates/kernel/src/syscall_gate/run_mode.rs", "crates/cli/src/orchestrate.rs", "docs/HARNESS.md"]
+kernel_modules = ["skills", "supervisor"]
+source_paths = ["crates/harness/src/lib.rs", "crates/harness/src/orchestrator.rs", "crates/harness/src/subagent.rs", "crates/harness/src/workspace.rs", "crates/kernel/src/supervisor.rs", "crates/kernel/src/syscall_gate/run_mode.rs", "crates/cli/src/orchestrate.rs", "docs/HARNESS.md", "crates/kernel/src/skills.rs", "crates/kernel/src/skills/format.rs", "crates/kernel/src/syscall_gate/skill_scope.rs", "crates/cli/src/skill_commands.rs", "docs/SKILLS.md"]
 public_entry_points = ["crates/cli/src/main.rs::run_orchestrated"]
 runtime_call_paths = ["crates/harness/src/orchestrator.rs::Orchestrator::handle", "crates/kernel/src/supervisor.rs::AgentKernelImpl::spawn_supervised_agent", "crates/kernel/src/syscall_gate/run_mode.rs::SyscallGate::approve_plan"]
-test_evidence = ["crates/harness/tests/suite/flow.rs", "crates/harness/tests/suite/subagents.rs", "crates/harness/tests/suite/session_files.rs", "crates/cli/tests/orchestrate.rs", "tests/src/os_enforcement.rs", "tests/src/gate_adversarial_props.rs"]
+test_evidence = ["crates/harness/tests/suite/flow.rs", "crates/harness/tests/suite/subagents.rs", "crates/harness/tests/suite/session_files.rs", "crates/cli/tests/orchestrate.rs", "tests/src/os_enforcement.rs", "tests/src/gate_adversarial_props.rs", "crates/kernel/src/skills/tests.rs", "tests/src/skills.rs", "crates/cli/tests/skill_commands.rs"]
 platforms = ["linux", "macos", "windows"]
-limitations = ["Tested only with a scripted in-process model: no live model has been run, so prompt quality, triage accuracy, structured-output reliability, cost and latency are unknown. Replies are parsed from fenced JSON with one repair retry; router JSON-schema output is not used. The run-mode lockdown and plan approval are enforced in the syscall gate and covered by gate tests, but have had no independent security review. The harness does not wait out rate limits, the CLI is the only surface, and a run cannot be resumed across CLI invocations. Tests have been run on Linux only."]
+limitations = ["Tested only with a scripted in-process model: no live model has been run, so prompt quality, triage accuracy, structured-output reliability, cost and latency are unknown. Replies are parsed from fenced JSON with one repair retry; router JSON-schema output is not used. The run-mode lockdown and plan approval are enforced in the syscall gate and covered by gate tests, but have had no independent security review. The harness does not wait out rate limits, the CLI is the only surface, and a run cannot be resumed across CLI invocations. Skills (#478, docs/SKILLS.md) are managed only by local starlingsctl commands, their turn restriction is applied by the agent executor rather than for direct wire or MCP callers, and declared network hosts are recorded but not separately enforced. Tests have been run on Linux only."]
 
 [[capability]]
 id = "rust-coding-userland"

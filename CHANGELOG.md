@@ -10,6 +10,41 @@ moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
 
+- Skills as signed packages (#478). Verified with a scripted in-process
+  provider only: **no live model run has been exercised**. See
+  `docs/SKILLS.md`.
+  - A skill is a directory with a `SKILL.md` in the published Agent Skills
+    format (YAML front matter with `name` and `description`, optional
+    `license`, `allowed-tools`, `metadata`, `compatibility`), read by a strict
+    bounded parser. Symbolic links, paths that leave the directory and
+    oversized files are refused.
+  - A skill declares what it needs under a `starlings:` key or in a
+    `skill.toml` sidecar: `tools`, `capabilities`, `network_hosts`,
+    `runs_scripts`. A skill with no declaration is instructions-only.
+  - `starlingsctl skill keygen|pack|verify|trust-key|install|list|show|enable|
+    disable|trust|untrust|remove|export`. Archives reuse the signed `.agent`
+    package format with a new `skill` file kind. An unsigned directory, or an
+    archive from an unknown signer, installs only as a local skill marked
+    `unsigned` and `untrusted` and cannot be exported; a tampered archive is
+    refused. These commands work on the local data directory.
+  - Enabled skills are listed by name and description in the prompt within a
+    budget; the new `skill` and `skill_read` tools return bodies and files as
+    data with a provenance header, and untrusted content is delimited.
+  - Loading a skill adds no capability, approval, MAC rule or run mode. After
+    an untrusted skill is loaded (`[skills] restrict_to_declared` widens or
+    disables this) the gate denies, for the rest of the turn, any changing
+    tool the loaded skills did not declare
+    (`GateDenial::OutsideSkillDeclaration`, after run mode and before the
+    capability check). Scripts are never run implicitly: they are written
+    read-only under `<workspace>/.starlings/skills/<name>/` only for skills
+    with `runs_scripts = true`, and running one is an ordinary approved
+    `run_command`.
+  - `skill_propose` stores an agent-written skill as unsigned, untrusted and
+    disabled until `starlingsctl skill enable`. A memory `Procedure` entry can
+    be turned into the same kind of proposal.
+  - Not done: managing skills on a running server (needs a wire syscall),
+    separate enforcement of `network_hosts`, and `skill rollback`.
+
 - Signed run receipts (#480) and OpenTelemetry GenAI spans (#481). Verified
   with scripted in-process providers and local mock collectors only: **no live
   model run and no real collector has been exercised**.

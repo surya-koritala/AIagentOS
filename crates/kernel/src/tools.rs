@@ -102,11 +102,12 @@ impl SecurityAction {
             (
                 ResourceType::Memory,
                 "query" | "list" | "stat" | "kv_get" | "kv_list" | "kv_dir_stat" | "kv_stat"
-                | "todo_read",
+                | "todo_read" | "skill_load" | "skill_file",
             ) => Some(Self::Read),
             (
                 ResourceType::Memory,
-                "store" | "update" | "retract" | "confirm" | "kv_put" | "todo_write",
+                "store" | "update" | "retract" | "confirm" | "kv_put" | "todo_write"
+                | "skill_propose",
             ) => Some(Self::Write),
             (
                 ResourceType::Network,
@@ -1322,6 +1323,7 @@ impl ToolRegistry {
         registry.register_web_tools();
         registry.register_session_tools();
         registry.register_supervision_tools();
+        registry.register_skill_tools();
         registry
     }
 
@@ -1336,6 +1338,17 @@ impl ToolRegistry {
             .read()
             .expect("tool registry publication lock poisoned");
         self.tools.get(name).map(|binding| binding.is_read_only())
+    }
+
+    /// Whether `name` is bound to the skill-loading operation (`skill`).
+    pub fn is_skill_load_tool(&self, name: &str) -> bool {
+        let _publication = self
+            .publication
+            .read()
+            .expect("tool registry publication lock poisoned");
+        self.tools.get(name).is_some_and(|binding| {
+            binding.resource_type == ResourceType::Memory && binding.operation == "skill_load"
+        })
     }
 
     /// Whether `name` is bound to the user-question operation (`ask_user`).
@@ -1366,6 +1379,19 @@ impl ToolRegistry {
                 ))
             .then(|| binding.operation.clone())
         })
+    }
+
+    /// The definition a model is shown for `name`, if it is registered.
+    /// Used for tools offered on a condition rather than by default (the
+    /// skill tools, once the agent has an enabled skill).
+    pub fn definition_of(&self, name: &str) -> Option<ToolDefinition> {
+        let _publication = self
+            .publication
+            .read()
+            .expect("tool registry publication lock poisoned");
+        self.tools
+            .get(name)
+            .map(|binding| Self::definition(binding.value()))
     }
 
     /// Names of the registered core tools (see [`CORE_TOOL_NAMES`]), sorted.
@@ -3159,7 +3185,70 @@ impl ToolRegistry {
     }
 }
 
+/// Tools offered to a model once its agent has at least one enabled skill.
+pub const SKILL_TOOL_NAMES: [&str; 2] = ["skill", "skill_read"];
+/// Tool with which an agent drafts a skill for the user to review.
+pub const SKILL_PROPOSE_TOOL: &str = "skill_propose";
+
 impl ToolRegistry {
+    /// Register the skill tools (see [`crate::skills`]). `skill` and
+    /// `skill_read` return text and are read-only. `skill_propose` stores a
+    /// draft that stays disabled until a user enables it; there is no tool
+    /// that enables, trusts or installs a skill.
+    pub fn register_skill_tools(&self) {
+        let skill = || ToolSecurity::constant(SecurityAction::Read, "skill:store");
+        self.register(ToolBinding {
+            name: "skill".into(),
+            description: "Read a skill (a reusable procedure) by name. Returns its instructions as data with where it came from. Reading a skill grants no permission.".into(),
+            parameters_schema: serde_json::json!({
+                "type": "object",
+                "properties": {"name": {"type": "string"}},
+                "required": ["name"],
+                "additionalProperties": false
+            }),
+            resource_type: ResourceType::Memory,
+            operation: "skill_load".into(),
+            security: skill(),
+        })
+        .expect("built-in skill declaration must be valid");
+        self.register(ToolBinding {
+            name: "skill_read".into(),
+            description: "Read one bundled reference file of a skill.".into(),
+            parameters_schema: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string"},
+                    "path": {"type": "string"},
+                    "offset": {"type": "integer"}
+                },
+                "required": ["name", "path"],
+                "additionalProperties": false
+            }),
+            resource_type: ResourceType::Memory,
+            operation: "skill_file".into(),
+            security: skill(),
+        })
+        .expect("built-in skill_read declaration must be valid");
+        self.register(ToolBinding {
+            name: SKILL_PROPOSE_TOOL.into(),
+            description: "Draft a skill from a procedure that worked. The draft is unsigned, unverified and disabled until the user enables it.".into(),
+            parameters_schema: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string"},
+                    "description": {"type": "string"},
+                    "body": {"type": "string"}
+                },
+                "required": ["name", "description", "body"],
+                "additionalProperties": false
+            }),
+            resource_type: ResourceType::Memory,
+            operation: "skill_propose".into(),
+            security: ToolSecurity::constant(SecurityAction::Write, "skill:store"),
+        })
+        .expect("built-in skill_propose declaration must be valid");
+    }
+
     /// Register the memory, key/value and todo-free data tools.
     ///
     /// The memory tools read and write the central memory store. A model

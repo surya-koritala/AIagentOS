@@ -22,7 +22,9 @@ use crate::mac::{MacDecision, MacEngine};
 use crate::namespaces::NamespaceId;
 
 mod run_mode;
+mod skill_scope;
 pub use run_mode::{PlanApprovalError, PlanIdentity, RunMode, RunModeStatus};
+pub use skill_scope::SkillScopeStatus;
 
 /// OS-level numeric agent identifier (analogue of a Linux PID).
 pub type Pid = u64;
@@ -71,6 +73,11 @@ pub enum GateDenial {
     /// State-changing tools wait for an approved plan
     /// ([`SyscallGate::approve_plan`]); capabilities do not lift this.
     ChangeRequiresPlanApproval { tool: String },
+    /// A skill loaded in this turn restricted the agent to the tools the
+    /// loaded skills declared, and this state-changing tool is not among
+    /// them ([`SyscallGate::restrict_to_skill_tools`]). The restriction ends
+    /// with the turn; capabilities do not lift it.
+    OutsideSkillDeclaration { tool: String, skills: Vec<String> },
 }
 
 impl GateDenial {
@@ -107,6 +114,10 @@ impl GateDenial {
             ),
             GateDenial::ChangeRequiresPlanApproval { tool } => format!(
                 "tool '{tool}' changes state and the plan has not been approved; only read-only tools run in research mode (EPERM)"
+            ),
+            GateDenial::OutsideSkillDeclaration { tool, skills } => format!(
+                "tool '{tool}' changes state and is not declared by the skill(s) loaded in this turn ({}); until the turn ends only read-only tools and the tools those skills declared are admitted (EPERM)",
+                skills.join(", ")
             ),
         }
     }
@@ -451,6 +462,9 @@ pub struct SyscallGate {
     /// Per-agent run mode and plan approval (see [`run_mode`]). Absent means
     /// the lockdown stage does not apply to the agent.
     run_modes: DashMap<uuid::Uuid, run_mode::RunModeRecord>,
+    /// Per-agent, per-turn skill restriction (see [`skill_scope`]). Absent
+    /// means no skill restricted the current turn.
+    skill_scopes: DashMap<uuid::Uuid, skill_scope::SkillScopeRecord>,
     /// Gate-admitted peripheral calls, registered atomically with consumption
     /// of their exact single-use grant. Only opaque contract/request digests
     /// and cooperative cancellation handles are retained.
@@ -679,6 +693,7 @@ impl SyscallGate {
             tool_namespace_revision: AtomicU64::new(1),
             approvals: DashMap::new(),
             run_modes: DashMap::new(),
+            skill_scopes: DashMap::new(),
             peripheral_activity: std::sync::Arc::new(DashMap::new()),
             next_pid: AtomicU64::new(1),
             next_cgroup_revision: AtomicU64::new(1),
@@ -1091,6 +1106,7 @@ impl SyscallGate {
         self.approvals
             .retain(|(agent, _, _, _, _), _| *agent != kid);
         self.run_modes.remove(&kid);
+        self.skill_scopes.remove(&kid);
         self.cancel_peripheral_for_agent_locked(kid);
         Ok(())
     }
@@ -1111,6 +1127,7 @@ impl SyscallGate {
         self.approvals
             .retain(|(agent, _, _, _, _), _| *agent != kid);
         self.run_modes.remove(&kid);
+        self.skill_scopes.remove(&kid);
         self.cancel_peripheral_for_agent_locked(kid);
         Ok(())
     }
@@ -1816,6 +1833,36 @@ impl SyscallGate {
             return Err(denial);
         }
 
+        // 0c. Skill restriction ("no new privileges"). A skill loaded in this
+        //     turn may have narrowed the agent to the state-changing tools
+        //     the loaded skills declared. Like the run-mode stage it sits
+        //     after namespace visibility and before capability, MAC and
+        //     per-tool approval, and it can only deny.
+        if !read_only {
+            let outside = self
+                .skill_scopes
+                .get(&kid)
+                .filter(|scope| !scope.admits(tool_name))
+                .map(|scope| scope.skill_names());
+            if let Some(skills) = outside {
+                self.denied_approval.fetch_add(1, Ordering::Relaxed);
+                let denial = GateDenial::OutsideSkillDeclaration {
+                    tool: tool_name.to_string(),
+                    skills,
+                };
+                self.record_agent_denial(kid, &denial);
+                self.emit_audit(AuditEvent {
+                    agent: kid,
+                    pid: agent.pid,
+                    tool: tool_name.to_string(),
+                    action,
+                    resource: crate::resources::opaque_identity(resource.as_bytes()),
+                    decision: AuditDecision::Denied,
+                });
+                return Err(denial);
+            }
+        }
+
         // 1. Capability check.
         for &required in required_capabilities {
             if !agent.caps.has(required) {
@@ -2089,7 +2136,8 @@ impl SyscallGate {
                     stats.denied_mac = stats.denied_mac.saturating_add(1);
                 }
                 GateDenial::ApprovalRequired { .. }
-                | GateDenial::ChangeRequiresPlanApproval { .. } => {
+                | GateDenial::ChangeRequiresPlanApproval { .. }
+                | GateDenial::OutsideSkillDeclaration { .. } => {
                     stats.denied_approval = stats.denied_approval.saturating_add(1);
                 }
                 GateDenial::CgroupQuota

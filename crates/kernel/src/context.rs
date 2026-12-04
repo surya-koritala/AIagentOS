@@ -1109,6 +1109,8 @@ pub struct SqliteContextManager {
     fact_cache: Mutex<fact_index::FactCache>,
     /// How memory reaches the prompt and whether responses are stored.
     memory_config: RwLock<MemoryConfig>,
+    /// Skill settings (`[skills]`); see [`crate::skills`].
+    skill_config: RwLock<crate::skills::SkillConfig>,
     memory_turn_contexts:
         Mutex<std::collections::HashMap<AgentId, memory_store::MemoryTurnContext>>,
     #[cfg(test)]
@@ -1140,6 +1142,22 @@ impl SqliteContextManager {
             self.conn.clear_poison();
             poisoned.into_inner()
         })
+    }
+
+    /// Replace the skill settings.
+    pub fn set_skill_config(&self, config: crate::skills::SkillConfig) {
+        *self
+            .skill_config
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = config;
+    }
+
+    /// The skill settings in force.
+    pub fn skill_config(&self) -> crate::skills::SkillConfig {
+        *self
+            .skill_config
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Create a new SqliteContextManager with the given database path.
@@ -1340,6 +1358,7 @@ impl SqliteContextManager {
             embedder: crate::memory_manager::default_embedder(),
             fact_cache: Mutex::new(fact_index::FactCache::default()),
             memory_config: RwLock::new(MemoryConfig::default()),
+            skill_config: RwLock::new(crate::skills::SkillConfig::default()),
             memory_turn_contexts: Mutex::new(std::collections::HashMap::new()),
             #[cfg(test)]
             fail_next_agent_save: AtomicBool::new(false),
@@ -1381,6 +1400,7 @@ impl SqliteContextManager {
             embedder: crate::memory_manager::default_embedder(),
             fact_cache: Mutex::new(fact_index::FactCache::default()),
             memory_config: RwLock::new(MemoryConfig::default()),
+            skill_config: RwLock::new(crate::skills::SkillConfig::default()),
             memory_turn_contexts: Mutex::new(std::collections::HashMap::new()),
             #[cfg(test)]
             fail_next_agent_save: AtomicBool::new(false),
@@ -10066,6 +10086,7 @@ mod tests {
             embedder: crate::memory_manager::default_embedder(),
             fact_cache: Mutex::new(fact_index::FactCache::default()),
             memory_config: RwLock::new(MemoryConfig::default()),
+            skill_config: RwLock::new(crate::skills::SkillConfig::default()),
             memory_turn_contexts: Mutex::new(std::collections::HashMap::new()),
             fail_next_agent_save: AtomicBool::new(false),
             fail_agent_status_update_after: AtomicUsize::new(0),

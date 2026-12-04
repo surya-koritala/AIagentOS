@@ -105,6 +105,9 @@ pub(crate) fn provider_target_spec(
             Some(ProviderTargetSpec::Constant("memory:self"))
         }
         (ResourceType::Memory, "confirm") => Some(ProviderTargetSpec::Argument("id")),
+        (ResourceType::Memory, "skill_load" | "skill_file" | "skill_propose") => {
+            Some(ProviderTargetSpec::Constant("skill:store"))
+        }
         (ResourceType::Memory, "kv_get" | "kv_put" | "kv_stat") => {
             Some(ProviderTargetSpec::Argument("key"))
         }

@@ -55,5 +55,6 @@ changes to a plan; reject and prompt again.
 - Sub-agent activity is not mapped to session updates.
 - No authentication methods, no file-system or terminal client capabilities
   are used: tools run in the Starlings sandbox, not through the client.
-- Image and audio content blocks are not accepted.
+- Image and audio content blocks are dropped; the prompt records that one was
+  attached and omitted.
 - See [PARITY.md](PARITY.md) for the full comparison with other surfaces.

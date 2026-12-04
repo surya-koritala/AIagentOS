@@ -24,7 +24,7 @@ invent a privileged operation outside it.
 | Rust SDK (`KernelClient`) | Canonical typed programmatic client | Covers the public wire contract and is the shared implementation boundary for first-party remote clients. |
 | `starlings-tui` | Focused interactive operator view | May expose a deliberate subset, but shared operations must match `starlingsctl` authorization, target identity, state, errors, and metrics. Missing breadth is not called parity. |
 | Tauri/Svelte desktop | Focused end-user/operator application | May expose a deliberate subset, but its backend must use `KernelClient`; shared operations follow the same security and state contract. |
-| `starlings` | Embedded single-agent developer shell | Not an operator client. It hosts a kernel in-process and drives it through the same conversation hub the server installs (it builds no executor of its own). Its conversation features are tracked in [PARITY.md](PARITY.md). Administrative automation belongs in `starlingsctl`. |
+| `starlings` | Embedded single-agent developer shell | Not an operator client and not a feature-parity target. That statement is about administrative operations, which belong in `starlingsctl`; its conversation features are tracked in [PARITY.md](PARITY.md). It hosts a kernel in-process and drives it through the same conversation hub the server installs (it builds no executor of its own). |
 | `starlings acp` | Agent Client Protocol agent on stdio | Maps ACP sessions and prompts onto threads and turns; see [ACP.md](ACP.md). |
 | Raw JSON / MCP | Interoperability surfaces | Must match protocol authorization and typed failure semantics; they do not define first-party UX breadth. |
 

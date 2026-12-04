@@ -829,10 +829,17 @@ async fn cli_run_reads_the_key_from_the_named_variable_only() {
     assert!(printed.contains("[1/1] chat-plain ... passed"), "{printed}");
     assert!(printed.contains("1 passed, 0 failed, 0 error, 0 skipped"));
     assert!(!read_all(&run_dir).contains(SECRET));
+    // Opening the session asks the server for its model listing once (the
+    // capability discovery added with the model router); everything else is
+    // the single chat request.
     let requests = model.received_requests().await.expect("requests");
-    assert_eq!(requests.len(), 1);
-    assert_eq!(requests[0].url.path(), "/v1/chat/completions");
-    let body: Value = serde_json::from_slice(&requests[0].body).expect("json");
+    let (listing, chat): (Vec<_>, Vec<_>) = requests
+        .iter()
+        .partition(|request| request.url.path() == "/v1/models");
+    assert!(listing.len() <= 1, "{} model listings", listing.len());
+    assert_eq!(chat.len(), 1);
+    assert_eq!(chat[0].url.path(), "/v1/chat/completions");
+    let body: Value = serde_json::from_slice(&chat[0].body).expect("json");
     assert_eq!(body["model"], "org/some model:tag");
 
     // Argument errors.

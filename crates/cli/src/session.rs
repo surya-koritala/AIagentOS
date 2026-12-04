@@ -27,6 +27,19 @@ use crate::questions::{render_question, resolve_answer};
 /// What the user is told when input ends at a question.
 pub const NO_ANSWER: &str = "(the user gave no answer)";
 
+/// The sandbox of a terminal session: `defaults` with the directory the
+/// program was started in as the workspace. Without a usable directory the
+/// kernel's private managed workspace is kept.
+pub fn workspace_sandbox(
+    mut defaults: kernel::SandboxConfig,
+    current_dir: Option<std::path::PathBuf>,
+) -> kernel::SandboxConfig {
+    if let Some(directory) = current_dir.filter(|path| path.is_absolute() && path.is_dir()) {
+        defaults.workspace_dir = directory;
+    }
+    defaults
+}
+
 /// Reads one line for a prompt; `None` at end of input.
 pub type ReadLine<'a> = &'a mut dyn FnMut(&str) -> Option<String>;
 

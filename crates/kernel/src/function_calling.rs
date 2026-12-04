@@ -548,7 +548,7 @@ fn decode_call(
                         id,
                         name,
                         encoded,
-                        &format!("arguments are not valid JSON: {error}"),
+                        format!("arguments are not valid JSON: {error}"),
                     )
                 }
             }

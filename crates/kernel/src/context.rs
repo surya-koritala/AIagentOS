@@ -556,6 +556,11 @@ pub const DURABLE_DATA_CATALOG: &[DurableDataClassification] = &[
         deletion: "erase with agent or tenant",
     },
     DurableDataClassification {
+        table: "receipt_signing_keys",
+        owner: "system",
+        deletion: "retain",
+    },
+    DurableDataClassification {
         table: "deletion_receipts",
         owner: "system",
         deletion: "retain bounded non-identifying proof",

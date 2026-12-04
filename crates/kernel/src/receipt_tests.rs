@@ -979,3 +979,209 @@ async fn policy_version_changes_with_policy_and_capabilities() {
     kernel.syscall_gate.load_mac_policy(Vec::new()).await;
     assert_ne!(baseline, kernel.policy_version(agent).await);
 }
+
+// ─── Signing keys outside the data directory ─────────────────────────────────
+
+/// Write an Ed25519 PKCS#8 key file with `mode` (Unix), as an operator would
+/// mount one from a secret store.
+fn mounted_key(dir: &std::path::Path, name: &str, mode: u32) -> std::path::PathBuf {
+    let path = dir.join(name);
+    std::fs::write(&path, ReceiptSigner::generate_pkcs8().unwrap()).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+    #[cfg(not(unix))]
+    let _ = mode;
+    path
+}
+
+fn config_with_key(data_dir: &std::path::Path, key: &std::path::Path) -> crate::config::Config {
+    let mut config = crate::config::Config {
+        data_dir: data_dir.to_path_buf(),
+        ..crate::config::Config::default()
+    };
+    config.receipts.signing_key_path = Some(key.to_path_buf());
+    config
+}
+
+async fn one_turn(kernel: &AgentKernelImpl, agent: AgentId, reply: &str) -> Vec<u8> {
+    install_script(kernel, agent, vec![Ok(text(reply))]);
+    kernel.send_message(agent, reply).await.unwrap();
+    let listed = kernel
+        .list_receipts(agent, &ReceiptRange::default())
+        .unwrap();
+    kernel
+        .export_receipt(&listed.last().unwrap().receipt_id)
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_mounted_signing_key_signs_receipts_that_verify_with_the_published_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let secrets = dir.path().join("secrets");
+    std::fs::create_dir_all(&secrets).unwrap();
+    let key_file = mounted_key(&secrets, "receipt.pk8", 0o440);
+    let expected = ReceiptSigner::load_from_file(&key_file)
+        .unwrap()
+        .key_id()
+        .to_string();
+    let data_dir = dir.path().join("data");
+    let kernel = AgentKernelImpl::from_config(&config_with_key(&data_dir, &key_file)).unwrap();
+    let agent = kernel
+        .create_agent_full(agent_config("mounted", "standard"))
+        .await
+        .unwrap()
+        .id;
+    let bytes = one_turn(&kernel, agent, "signed by the mounted key").await;
+
+    // What the read-only `receipt_public_key` endpoint and
+    // `starlingsctl receipt public-key` publish.
+    let published = kernel.receipt_public_key().unwrap().to_json();
+    let trusted = TrustedReceiptKey::from_json(&published).unwrap();
+    assert_eq!(trusted.key_id(), expected);
+    let verified = verify_receipt(&bytes, &[trusted]).unwrap();
+    assert_eq!(verified.key_id, expected);
+    // No key was written into the data directory.
+    assert!(!data_dir.join(RECEIPT_SIGNING_KEY_FILE).exists());
+    let history = kernel.receipt_signing_keys().unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].source, "file");
+    // The signer cannot be swapped while the kernel runs.
+    assert!(kernel.set_receipt_signer(signer()).is_err());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_signing_key_others_can_read_or_a_symlink_is_refused_at_start_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let data_dir = dir.path().join("data");
+    for mode in [0o444, 0o604, 0o460] {
+        let key = mounted_key(dir.path(), &format!("key-{mode:o}.pk8"), mode);
+        let error = AgentKernelImpl::from_config(&config_with_key(&data_dir, &key))
+            .err()
+            .unwrap_or_else(|| panic!("mode {mode:o} was accepted"));
+        assert!(
+            error.to_string().contains("must not be accessible"),
+            "{error}"
+        );
+    }
+    let target = mounted_key(dir.path(), "target.pk8", 0o400);
+    let link = dir.path().join("link.pk8");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    assert!(AgentKernelImpl::from_config(&config_with_key(&data_dir, &link)).is_err());
+    let missing = dir.path().join("missing.pk8");
+    assert!(AgentKernelImpl::from_config(&config_with_key(&data_dir, &missing)).is_err());
+    assert!(!missing.exists(), "a missing key is never created");
+    for mode in [0o400, 0o440, 0o600, 0o640] {
+        let key = mounted_key(dir.path(), &format!("ok-{mode:o}.pk8"), mode);
+        assert!(ReceiptSigner::load_from_file(&key).is_ok(), "mode {mode:o}");
+    }
+}
+
+#[tokio::test]
+async fn a_rotated_signing_key_is_recorded_and_older_receipts_still_verify() {
+    let dir = tempfile::tempdir().unwrap();
+    let data_dir = dir.path().join("data");
+    let first_key = mounted_key(dir.path(), "first.pk8", 0o400);
+    let second_key = mounted_key(dir.path(), "second.pk8", 0o400);
+    let (agent, first_bytes, first_published) = {
+        let kernel = AgentKernelImpl::from_config(&config_with_key(&data_dir, &first_key)).unwrap();
+        let agent = kernel
+            .create_agent_full(agent_config("rotating", "standard"))
+            .await
+            .unwrap()
+            .id;
+        let bytes = one_turn(&kernel, agent, "before rotation").await;
+        (agent, bytes, kernel.receipt_public_key().unwrap().to_json())
+    };
+
+    // Restart with a new key: the rotation.
+    let kernel = AgentKernelImpl::from_config(&config_with_key(&data_dir, &second_key)).unwrap();
+    let second_bytes = one_turn(&kernel, agent, "after rotation").await;
+    let first = TrustedReceiptKey::from_json(&first_published).unwrap();
+    let second = kernel.receipt_public_key().unwrap();
+    assert_ne!(first, second);
+
+    let history = kernel.receipt_signing_keys().unwrap();
+    let ids: Vec<&str> = history.iter().map(|record| record.key.key_id()).collect();
+    assert_eq!(ids, vec![first.key_id(), second.key_id()]);
+    // Each receipt verifies with the key that was published when it was
+    // signed, and not with the other one.
+    assert!(verify_receipt(&first_bytes, std::slice::from_ref(&first)).is_ok());
+    assert!(matches!(
+        verify_receipt(&first_bytes, std::slice::from_ref(&second)),
+        Err(ReceiptError::UntrustedKey(_))
+    ));
+    assert!(verify_receipt(&second_bytes, std::slice::from_ref(&second)).is_ok());
+    // The stored chain spans the rotation.
+    let chain = kernel.verify_stored_receipt_chain(agent).unwrap();
+    assert_eq!(chain.len(), 2);
+    assert_eq!(chain[0].key_id, first.key_id());
+    assert_eq!(chain[1].key_id, second.key_id());
+}
+
+/// A stand-in for an external key-management service: the key pair lives
+/// behind the trait, and the kernel only ever sees the public key and
+/// signatures.
+struct TestKms {
+    key: ring::signature::Ed25519KeyPair,
+    corrupt: bool,
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+impl ReceiptKeyBackend for TestKms {
+    fn public_key(&self) -> Vec<u8> {
+        use ring::signature::KeyPair;
+        self.key.public_key().as_ref().to_vec()
+    }
+
+    fn sign(&self, message: &[u8]) -> Result<Vec<u8>, ReceiptError> {
+        self.calls
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut signature = self.key.sign(message).as_ref().to_vec();
+        if self.corrupt {
+            signature[0] ^= 1;
+        }
+        Ok(signature)
+    }
+
+    fn source(&self) -> String {
+        "kms:test-double".into()
+    }
+}
+
+fn test_kms(corrupt: bool) -> Arc<TestKms> {
+    let pkcs8 = ReceiptSigner::generate_pkcs8().unwrap();
+    Arc::new(TestKms {
+        key: ring::signature::Ed25519KeyPair::from_pkcs8(&pkcs8).unwrap(),
+        corrupt,
+        calls: std::sync::atomic::AtomicUsize::new(0),
+    })
+}
+
+#[tokio::test]
+async fn an_external_signing_backend_signs_receipts_without_exposing_its_key() {
+    let kms = test_kms(false);
+    let signer =
+        ReceiptSigner::from_backend(Arc::clone(&kms) as Arc<dyn ReceiptKeyBackend>).unwrap();
+    let key = signer.public_key();
+    let (kernel, agent) = kernel_with_agent("standard").await;
+    kernel.set_receipt_signer(signer).unwrap();
+    let bytes = one_turn(&kernel, agent, "signed by the service").await;
+    assert!(verify_receipt(&bytes, &[key.clone()]).is_ok());
+    assert_eq!(kernel.receipt_public_key().unwrap(), key);
+    assert_eq!(
+        kernel.receipt_signing_keys().unwrap()[0].source,
+        "kms:test-double"
+    );
+    // The probe and the receipt.
+    assert!(kms.calls.load(std::sync::atomic::Ordering::Relaxed) >= 2);
+
+    // A backend whose signatures do not match its public key is refused
+    // before it signs anything.
+    let error =
+        ReceiptSigner::from_backend(test_kms(true) as Arc<dyn ReceiptKeyBackend>).unwrap_err();
+    assert!(error.to_string().contains("does not verify"), "{error}");
+}

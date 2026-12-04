@@ -190,9 +190,55 @@ budget get a receipt too. Receipts are stored in the kernel database
 (`run_receipts`) and erased with the agent or tenant they belong to.
 
 The installation signs with an Ed25519 key held in
-`<data_dir>/receipt-signing-key.pk8` (owner-only). An in-memory kernel uses an
-ephemeral key that is lost on exit. The key id is the lowercase hex SHA-256 of
-the public key.
+`<data_dir>/receipt-signing-key.pk8` (owner-only) unless another key is
+configured (below). An in-memory kernel uses an ephemeral key that is lost on
+exit. The key id is the lowercase hex SHA-256 of the public key.
+
+### Keeping the signing key out of the data directory
+
+A key in the data directory sits on the same volume as the receipts it signs,
+so whoever can copy the volume can also sign. In a deployment, mount the key
+from a secret store instead:
+
+```bash
+starlingsctl receipt keygen receipt-signing-key.pk8 receipt-key.json
+# store receipt-signing-key.pk8 in the secret store; publish receipt-key.json
+```
+
+```toml
+[receipts]
+signing_key_path = "/run/secrets/receipt-signing-key.pk8"
+```
+
+The container image reads `STARLINGS_RECEIPT_SIGNING_KEY_PATH`. The file must
+be an Ed25519 PKCS#8 document, a regular file and not a symbolic link. On Unix
+it must not be readable or writable by other users and not writable by its
+group: `0400`, `0440`, `0600` and `0640` are accepted, so a secret mounted for
+the service's group works. Anything else, or a missing file, stops the kernel
+at start-up; the file is never created or changed, and no key is written into
+the data directory. On Kubernetes mount the secret with `defaultMode: 0440`
+and `subPath` (the default secret volume presents each key as a symbolic
+link, which is refused).
+
+An external key-management service can sign instead, so the private key never
+enters the process: implement `kernel::receipt::ReceiptKeyBackend` (public key,
+raw Ed25519 signature of the given bytes, a description), wrap it with
+`ReceiptSigner::from_backend` (which checks one probe signature against the
+public key) and install it with `AgentKernelImpl::set_receipt_signer` before
+the first turn. No such backend ships with Starlings; the trait is tested with
+an in-process stand-in only.
+
+The public key is published by the read-only `receipt_public_key` operation
+(`starlingsctl receipt public-key`). Publish it, and its key id, somewhere
+outside the deployment as well.
+
+**Rotation.** Restart with a new key. Each key the kernel signs with is
+recorded in the database (`receipt_signing_keys`: key id, public key, where it
+was held, first and last activation), the chain continues across the change,
+and `verify_stored_receipt_chain` accepts receipts signed by any recorded key.
+That list lives beside the receipts, so it is a consistency check only: keep
+the public key file published for every key you retire, and verify receipts
+from before a rotation with that file.
 
 ### What a receipt contains
 

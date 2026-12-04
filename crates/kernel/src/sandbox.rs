@@ -388,8 +388,7 @@ impl SandboxManagerImpl {
     /// A fresh managed workspace path: a UUID leaf of
     /// [`Self::workspace_root`]. Nothing is created until a sandbox is.
     pub fn new_managed_workspace_path(&self) -> PathBuf {
-        self.workspace_root()
-            .join(uuid::Uuid::new_v4().to_string())
+        self.workspace_root().join(uuid::Uuid::new_v4().to_string())
     }
 
     /// Roots whose UUID leaves are managed workspaces: the configured root

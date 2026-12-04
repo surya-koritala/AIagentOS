@@ -1581,6 +1581,13 @@ impl AgentKernelImpl {
             .set_workspace_root(&config.sandbox.workspace_root_for(&config.data_dir))
             .map_err(KernelError::Sandbox)?;
         kernel.turn_audit.configure(config);
+        if let Some(path) = &config.receipts.signing_key_path {
+            let signer = crate::receipt::ReceiptSigner::load_from_file(path)
+                .map_err(|error| KernelError::Policy(error.to_string()))?;
+            kernel
+                .set_receipt_signer(signer)
+                .map_err(|error| KernelError::Policy(error.to_string()))?;
+        }
         for (provider, policy) in &config.provider_routing {
             kernel
                 .connector

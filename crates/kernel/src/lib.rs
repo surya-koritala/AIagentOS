@@ -5506,6 +5506,7 @@ impl AgentKernelImpl {
         let interaction = self.agent_interaction(agent_id);
         executor.set_user_interactive(self.user_interactive() || interaction.user_questions);
         executor.set_approval_interactive(interaction.tool_approvals);
+        executor.set_quota_wait(interaction.quota_wait);
         executor.set_supervised(self.is_supervised(agent_id));
         executor.set_dry_run(self.dry_run(agent_id));
         let baseline = stored.checkpoint.clone();
@@ -6337,6 +6338,7 @@ impl AgentKernelImpl {
         let interaction = self.agent_interaction(agent_id);
         executor.set_user_interactive(self.user_interactive() || interaction.user_questions);
         executor.set_approval_interactive(interaction.tool_approvals);
+        executor.set_quota_wait(interaction.quota_wait);
         executor.set_supervised(self.is_supervised(agent_id));
         executor.set_dry_run(self.dry_run(agent_id));
         executor.set_turn_shape(shape);

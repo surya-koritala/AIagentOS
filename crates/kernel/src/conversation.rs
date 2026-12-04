@@ -956,6 +956,10 @@ pub struct AgentInteraction {
     pub user_questions: bool,
     /// A call that needs approval pauses the turn for a decision.
     pub tool_approvals: bool,
+    /// A model request refused because a quota window is exhausted waits for
+    /// the window to reopen when that is at most this far away, and the
+    /// surface is told (`StreamEvent::RateLimited`). `None` fails the turn.
+    pub quota_wait: Option<std::time::Duration>,
 }
 
 impl AgentKernelImpl {

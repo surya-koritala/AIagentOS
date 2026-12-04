@@ -783,6 +783,17 @@ impl TurnDriver {
                 spill_key,
             },
             StreamEvent::SteeringApplied { message } => TurnItem::SteeringApplied { message },
+            StreamEvent::RateLimited {
+                reason,
+                retry_at_unix_ms,
+            } => TurnItem::Waiting {
+                reason,
+                until: i64::try_from(retry_at_unix_ms)
+                    .ok()
+                    .and_then(chrono::DateTime::<chrono::Utc>::from_timestamp_millis)
+                    .map(|time| time.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+                    .unwrap_or_default(),
+            },
             // Requests are raised from the kernel's pending state once the
             // segment has paused, so they carry a request id and survive a
             // reconnect; the remaining events are represented by the
@@ -863,6 +874,9 @@ impl TurnDriver {
             AgentInteraction {
                 user_questions: self.turn.client.user_questions,
                 tool_approvals: self.turn.client.tool_approvals,
+                // A turn waits out an exhausted quota window, as an
+                // orchestrated run does, instead of failing part-way.
+                quota_wait: Some(config.harness.max_rate_limit_wait).filter(|wait| !wait.is_zero()),
             },
         );
         match self.kernel.agent_steering_handle(self.thread).await {

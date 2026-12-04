@@ -411,8 +411,9 @@ and one item, tagged by `type`:
 
 - every turn: `turn_started`, `agent_message_delta`, `agent_message`,
   `tool_call_started`, `tool_call_completed` (with argument and result
-  digests and the gate decision), `context_pressure`, `steering_applied`,
-  `server_request`, `server_request_resolved`, `error`, `turn_completed`
+  digests, the gate decision and, when the gate allowed the call but the
+  tool, sandbox or resource policy refused or failed it, an `error`),
+  `context_pressure`, `steering_applied`, `server_request`, `server_request_resolved`, `error`, `turn_completed`
   (always last: stop reason, content, usage, receipt id);
 - orchestrated turns also: `mode_chosen`, `phase_changed`, `brief_updated`,
   `plan_updated`, `file_updated`, `subagent_started`, `subagent_finished`,
@@ -460,7 +461,8 @@ arguments with the values the kernel masks replaced by digests),
 orchestrated turn the calls of the run's sub-agents (workers, step
 verifiers) that need approval are raised as the same `tool_approval`
 request, with one more field, `origin {agent_id, step_id, role}`, naming the
-sub-agent and the plan step that ask. The answer is authorized by the rule
+sub-agent and the plan step that ask (role `orchestrator` when the run's main
+agent asks while working a step). The answer is authorized by the rule
 below and becomes the exact, single-use grant for that sub-agent's call
 only: it cannot be used by the thread's own agent, a sibling sub-agent or a
 later identical call. Sub-agents that run side by side ask one at a time. A

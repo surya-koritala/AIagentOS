@@ -39,7 +39,7 @@ impl Default for RateLimitConfig {
     fn default() -> Self {
         Self {
             rpm: 60,
-            tpm: 600_000,
+            tpm: 900_000,
             max_concurrent: 3,
         }
     }

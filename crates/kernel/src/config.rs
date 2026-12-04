@@ -1655,11 +1655,12 @@ fn default_max_malformed_tool_calls() -> u32 {
 /// transcripts: one orchestrated model request was charged 17,000 to 60,000
 /// estimated tokens (prompt, offered tools and the output allowance), so the
 /// earlier 50,000 admitted about one request a minute and refused a single
-/// large one outright. 200,000 admits a few such requests a minute and every
-/// request the default context bound (`max_context_tokens` plus the output
-/// allowance) can produce, while still bounding a runaway agent.
+/// large one outright. A re-run at 200,000 still waited five times, with the
+/// agent asking for about 260,000 a minute at its peak. 300,000 admits that
+/// and every request the default context bound (`max_context_tokens` plus
+/// the output allowance) can produce, while still bounding a runaway agent.
 fn default_agent_tokens_per_min() -> u64 {
-    200_000
+    300_000
 }
 
 fn default_max_context_tokens() -> u64 {
@@ -1697,7 +1698,7 @@ fn default_rpm() -> u32 {
 /// Provider-wide token budget per minute: three agents (the default
 /// `max_concurrent`) each at the default per-agent budget.
 fn default_tpm() -> u64 {
-    600_000
+    900_000
 }
 
 fn default_max_concurrent() -> u32 {
@@ -2548,8 +2549,8 @@ mod tests {
         let toml =
             "llm_provider = \"local\"\ndefault_model = \"m\"\ndata_dir = \"/tmp/x\"\n[api_keys]\n";
         let cfg: Config = toml::from_str(toml).unwrap();
-        assert_eq!(cfg.budgets.agent_tokens_per_min, 200_000);
-        assert_eq!(cfg.budgets.tpm, 600_000);
+        assert_eq!(cfg.budgets.agent_tokens_per_min, 300_000);
+        assert_eq!(cfg.budgets.tpm, 900_000);
         assert_eq!(cfg.budgets.tenant_tokens_per_min, 0);
         assert_eq!(cfg.budgets.rpm, 60);
         assert_eq!(cfg.budgets.max_tool_calls, 0);

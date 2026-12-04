@@ -494,7 +494,8 @@ impl ServerRequestBody {
     }
 }
 
-/// The sub-agent whose tool call a `tool_approval` request is about.
+/// The agent of an orchestrated run whose tool call a `tool_approval`
+/// request is about: a sub-agent, or the run's main agent working a step.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApprovalOrigin {
     /// The sub-agent. An approval is granted to this agent's call only.
@@ -506,7 +507,8 @@ pub struct ApprovalOrigin {
 }
 
 impl ApprovalOrigin {
-    /// Who is asking, in words: `the verifier sub-agent on step s4`.
+    /// Who is asking, in words: `the verifier sub-agent on step s4`, or `the
+    /// orchestrator on step s4` when the run's main agent works the step.
     pub fn label(&self) -> String {
         let clean = |text: &str| {
             text.chars()
@@ -514,11 +516,14 @@ impl ApprovalOrigin {
                 .take(64)
                 .collect::<String>()
         };
-        format!(
-            "the {} sub-agent on step {}",
-            clean(&self.role),
-            clean(&self.step_id)
-        )
+        let role = clean(&self.role);
+        let step = clean(&self.step_id);
+        if role == "orchestrator" {
+            // The run's main agent working a step itself.
+            format!("the orchestrator on step {step}")
+        } else {
+            format!("the {role} sub-agent on step {step}")
+        }
     }
 }
 
@@ -1258,6 +1263,23 @@ mod tests {
             policy: policy.into(),
             origin: None,
         }
+    }
+
+    #[test]
+    fn an_approval_origin_names_who_asks() {
+        let origin = |role: &str| ApprovalOrigin {
+            agent_id: "a".into(),
+            step_id: "s4\u{1b}[2J".into(),
+            role: role.into(),
+        };
+        assert_eq!(
+            origin("verifier").label(),
+            "the verifier sub-agent on step s4[2J"
+        );
+        assert_eq!(
+            origin("orchestrator").label(),
+            "the orchestrator on step s4[2J"
+        );
     }
 
     #[test]

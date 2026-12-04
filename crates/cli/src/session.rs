@@ -1,7 +1,7 @@
 //! Terminal front end of a conversation thread.
 //!
 //! The `starlings` binary owns no agent loop of its own: every prompt is a
-//! turn on the in-process [`ConversationHub`], the same runtime
+//! turn on the in-process [`ConversationHub`](harness_server::ConversationHub), the same runtime
 //! `starlings-server` serves to wire clients. This module turns a turn's
 //! items into terminal text and the user's lines into answers to its server
 //! requests (questions, tool approvals, plan approvals).

@@ -2,7 +2,7 @@
 //!
 //! Linux analogue: user-space protocol helpers layered on the socket API.
 //! This module owns no network authority. Every request it makes goes out
-//! through a [`WebTransport`]; the broker's transport ([`SandboxTransport`])
+//! through a [`WebTransport`]; the broker's transport (`SandboxTransport`)
 //! asks the calling agent's sandbox to admit each URL — including every
 //! redirect hop — before any connection is made, exactly as `http_get` does.
 //!

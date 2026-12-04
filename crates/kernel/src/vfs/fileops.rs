@@ -3,7 +3,7 @@
 //!
 //! Linux analogue: these are the coreutils of the agent VFS. They hold no
 //! authority of their own. Every byte they read or write goes through a
-//! [`WorkspaceFs`], whose production implementation ([`SandboxFs`]) issues the
+//! [`WorkspaceFs`], whose production implementation (`SandboxFs`) issues the
 //! sandbox's single-file primitives (`read`, `write`, `list`, `delete`, …)
 //! against the agent's workspace directory capability. A composite operation
 //! can therefore reach exactly what the same agent could reach with

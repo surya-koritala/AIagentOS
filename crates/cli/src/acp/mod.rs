@@ -2,7 +2,7 @@
 //! output, so an editor that speaks ACP can drive Starlings.
 //!
 //! The agent is a thin translation layer. A session is a conversation
-//! thread on the in-process [`ConversationHub`]; `session/prompt` is a turn;
+//! thread on the in-process [`ConversationHub`](harness_server::ConversationHub); `session/prompt` is a turn;
 //! the turn's items become `session/update` notifications; a tool call that
 //! needs approval becomes a `session/request_permission` request and the
 //! client's answer becomes the turn's `tool_approval` answer. Nothing here
@@ -10,7 +10,7 @@
 //! kernel's syscall gate, and a permission the client grants is the same
 //! exact, single-use approval any other surface gives.
 //!
-//! All ACP wire types live in [`schema`], which names the specification
+//! All ACP wire types live in [`schema`](crate::acp::schema), which names the specification
 //! version it targets. The agent has been exercised only against the
 //! in-process client in `crates/cli/tests/acp.rs`; it has not been validated
 //! against a real ACP client.

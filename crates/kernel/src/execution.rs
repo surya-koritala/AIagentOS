@@ -283,7 +283,7 @@ pub struct TurnShape {
     pub tools: Option<Vec<String>>,
     /// Hold the reply to this JSON schema. Applies only when no tool is
     /// offered, and only to sessions that implement
-    /// [`LlmSession::send_structured`](crate::connector::LlmSession::send_structured).
+    /// [`crate::connector::LlmSession::send_structured`].
     pub structured: Option<crate::connector::StructuredOutput>,
 }
 

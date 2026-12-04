@@ -9,11 +9,10 @@ use harness::docs::{
 };
 use harness::port::{InProcessKernel, KernelPort, ToolOutcome};
 use harness::SessionWorkspace;
-use kernel::AgentKernelImpl;
 use proptest::prelude::*;
 use serde_json::json;
 
-use crate::common::{main_config, register, Reply, Rig};
+use crate::common::{kernel_at, main_config, register, Reply, Rig};
 
 fn brief() -> Brief {
     Brief {
@@ -258,12 +257,12 @@ async fn an_agent_cannot_write_session_files_with_its_own_tools() {
 #[tokio::test]
 async fn session_files_survive_a_restart() {
     let dir = tempfile::tempdir().unwrap();
-    let database = dir.path().join("starlings.db");
+    let database = dir.path().join("data");
     let workspace_dir = dir.path().join("workspace");
     std::fs::create_dir_all(&workspace_dir).unwrap();
 
     let (agent, before) = {
-        let kernel = Arc::new(AgentKernelImpl::with_db_path(&database).unwrap());
+        let kernel = kernel_at(&database);
         register(&kernel, |_| Reply::Text("unused".into()));
         let agent = kernel
             .create_agent_full(main_config(workspace_dir.clone()))
@@ -280,7 +279,7 @@ async fn session_files_survive_a_restart() {
         (agent, session.manifest().unwrap())
     };
 
-    let kernel = Arc::new(AgentKernelImpl::with_db_path(&database).unwrap());
+    let kernel = kernel_at(&database);
     let port = Arc::new(InProcessKernel::new(kernel));
     let session = SessionWorkspace::open(port, agent, "conv-1");
     assert_eq!(session.manifest().unwrap(), before);

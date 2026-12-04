@@ -216,6 +216,7 @@ impl Orchestrator {
     ) -> Result<Self, OrchestratorError> {
         let conversation = port.conversation_id(agent).await?;
         port.enter_research(agent, &conversation)?;
+        port.supervise(agent, true);
         let workspace = SessionWorkspace::open(port.clone(), agent, conversation);
         let state = match port.kv_get(agent, &workspace.key(STATE_KEY))? {
             Some(text) => serde_json::from_str(&text).unwrap_or_default(),
@@ -301,11 +302,15 @@ impl Orchestrator {
         self.state.transition(next)?;
         self.shared
             .emit(OrchestratorEvent::PhaseChanged { from, to: next });
-        let _ = self
-            .shared
-            .workspace
-            .log("phase", &format!("{from:?} -> {next:?}"))
-            .await;
+        // A direct answer leaves no session documents behind, so nothing is
+        // logged until triage has chosen a planned mode.
+        if self.state.mode.is_some_and(|mode| mode != Mode::Direct) && next != Phase::Triage {
+            let _ = self
+                .shared
+                .workspace
+                .log("phase", &format!("{from:?} -> {next:?}"))
+                .await;
+        }
         self.save()
     }
 

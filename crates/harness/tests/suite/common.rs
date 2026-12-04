@@ -32,8 +32,6 @@ pub struct Call {
     pub prompt: String,
     /// Tool results since that message, oldest first.
     pub tool_results: Vec<String>,
-    /// Names of the tools offered.
-    pub tools: Vec<String>,
 }
 
 impl Call {
@@ -121,7 +119,7 @@ impl ScriptedSession {
     async fn respond(
         &self,
         messages: Vec<StandardMessage>,
-        tools: &[ToolDefinition],
+        _tools: &[ToolDefinition],
     ) -> Result<LlmResponse, ConnectorError> {
         let last_user = messages
             .iter()
@@ -138,7 +136,6 @@ impl ScriptedSession {
                 .filter(|message| message.role == "tool")
                 .map(|message| message.content.clone())
                 .collect(),
-            tools: tools.iter().map(|tool| tool.name.clone()).collect(),
             prompt,
         };
         self.recorder
@@ -314,12 +311,29 @@ pub fn register(
     recorder
 }
 
+/// A kernel on `data_dir` with the token budgets lifted: every request is
+/// charged at least the size of the offered tool definitions (about 20k
+/// tokens), so the defaults (50k a minute per agent, 100k provider-wide)
+/// admit only a few requests a minute, and these tests are not about the
+/// rate limiter.
+pub fn kernel_at(data_dir: &std::path::Path) -> Arc<AgentKernelImpl> {
+    let mut config = kernel::config::Config {
+        data_dir: data_dir.to_path_buf(),
+        ..kernel::config::Config::default()
+    };
+    config.budgets.agent_tokens_per_min = 0;
+    config.budgets.tpm = 1_000_000_000;
+    config.budgets.rpm = 1_000_000;
+    config.budgets.max_concurrent = 8;
+    Arc::new(AgentKernelImpl::from_config(&config).unwrap())
+}
+
 impl Rig {
     pub async fn new(script: impl Fn(&Call) -> Reply + Send + Sync + 'static) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let workspace = dir.path().join("workspace");
         std::fs::create_dir_all(&workspace).unwrap();
-        let kernel = Arc::new(AgentKernelImpl::new().unwrap());
+        let kernel = kernel_at(&dir.path().join("data"));
         let recorder = register(&kernel, script);
         let agent = kernel
             .create_agent_full(main_config(workspace.clone()))

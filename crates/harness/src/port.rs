@@ -126,6 +126,9 @@ pub trait KernelPort: Send + Sync {
         request_id: &str,
         answer: &str,
     ) -> Result<TurnOutcome, PortError>;
+    /// Mark `agent` as supervised: its `spawn_agent` and `ask_parent` calls
+    /// pause the turn so the orchestrator can serve them.
+    fn supervise(&self, agent: AgentId, supervised: bool);
     /// Make one tool call as `agent`, through the syscall gate.
     async fn call_tool(
         &self,
@@ -298,6 +301,10 @@ impl KernelPort for InProcessKernel {
             result
         };
         self.collect(agent, run, receiver).await
+    }
+
+    fn supervise(&self, agent: AgentId, supervised: bool) {
+        self.kernel.set_supervised(agent, supervised);
     }
 
     async fn call_tool(

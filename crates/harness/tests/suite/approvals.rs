@@ -631,7 +631,10 @@ async fn a_call_the_approved_plan_lists_runs_without_asking_and_the_receipt_says
 
 #[tokio::test]
 async fn other_arguments_and_uses_beyond_the_listed_count_still_ask() {
-    let rig = listed_rig(listed_plan(delete_victim(), false), || {
+    // Listed with the arguments as JSON text, the form a schema-constrained
+    // plan reply uses.
+    let listed = json!([{"tool": "delete_file", "arguments": format!("{{\"path\": \"{VICTIM}\"}}"), "uses": 1}]);
+    let rig = listed_rig(listed_plan(listed, false), || {
         vec![("s2", vec![delete(OTHER), delete(VICTIM), delete(VICTIM)])]
     })
     .await;

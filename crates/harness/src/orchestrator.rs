@@ -408,9 +408,22 @@ impl PhaseReply for PlanReply {
           "role": {"type": "string"},
           "tools": {"type": "array", "items": {"type": "string"}},
           "depends_on": {"type": "array", "items": {"type": "string"}},
-          "changing": {"type": "boolean"}
+          "changing": {"type": "boolean"},
+          "calls": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "tool": {"type": "string"},
+                "arguments": {"type": "string", "description": "the exact arguments as one JSON object, written as JSON text"},
+                "uses": {"type": "integer"}
+              },
+              "required": ["tool", "arguments", "uses"],
+              "additionalProperties": false
+            }
+          }
         },
-        "required": ["id", "title", "detail", "role", "tools", "depends_on", "changing"],
+        "required": ["id", "title", "detail", "role", "tools", "depends_on", "changing", "calls"],
         "additionalProperties": false
       }
     },

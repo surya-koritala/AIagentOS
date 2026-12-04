@@ -3,12 +3,12 @@
 Write the plan for this task. Do not start the work.
 
 Rules:
-- Order the steps. Give each a short id (`s1`, `s2`, ...), a title, what to do, the role that should do it, the tools it expects to use, and the ids of the steps it depends on.
+- Order the steps. Give each a short id (`s1`, `s2`, ...), a title, what to do, the role that should do it, the tools it expects to use, the ids of the steps it depends on, and `calls` (see below).
 - Research comes first: steps that only read (inspect files, search, look things up) and whose results the later steps need.
 - A step that creates, edits, deletes, runs or sends anything is a changing step. Changing steps do not run until the user approves the plan.
 - Name only tools from the list below. Every step can already put a question to its parent, so do not plan a step whose work is to ask someone: what the user had to decide was settled before planning, and anything still open is in the brief.
 - A step that checks the result of a changing step depends on that step (`depends_on`), so it runs after it.
-- Some tools need an approval for each call (marked below). When a changing step will make such a call and you know its exact arguments now, list it under the step's `calls` with the exact arguments it will use (for `run_command`: the program in `command`, each argument as one item of `args`; there is no shell). Approving the plan then approves exactly those calls for that step, as many times as `uses` says (default 1); the user is not asked again. A call made with any other arguments is still put to the user. List only calls the step really needs; leave `calls` empty when unsure.
+- `calls`: tools marked "each call needs approval" ask the user again for every call, even after the plan is approved, unless the call is listed here. For every such call a changing step will make whose exact arguments you know now (in particular every command the user named), add an entry with the tool and the exact arguments (a JSON object, or that object written as JSON text): for `run_command`, the program in `command` and each argument as one item of `args`, with no shell (`python3 -m pytest -q` is `{"command": "python3", "args": ["-m", "pytest", "-q"]}`). `uses` is how many times the step makes that exact call (default 1). Approving the plan approves exactly these calls for that step; any other call, or other arguments, is still put to the user. Leave `calls` empty for a call whose arguments are not known yet.
 - State what will change, what will deliberately not be done, and the risks.
 - Keep it as short as the task allows.
 

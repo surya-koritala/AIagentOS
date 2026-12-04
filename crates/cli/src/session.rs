@@ -643,12 +643,15 @@ mod tests {
             .unwrap(),
             "  ↳ repair round 1: 1 failing check(s) sent back"
         );
-        assert!(render_item(&TurnItem::Waiting {
+        let waiting = render_item(&TurnItem::Waiting {
             reason: "rate limit".into(),
             until: "2026-01-01T00:00:00Z".into(),
         })
-        .unwrap()
-        .contains("waiting until 2026-01-01T00:00:00Z"));
+        .unwrap();
+        assert!(
+            waiting.contains("s for the rate limit (until 2026-01-01T00:00:00Z)"),
+            "{waiting}"
+        );
     }
 
     #[test]

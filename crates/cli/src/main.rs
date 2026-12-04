@@ -292,6 +292,15 @@ async fn main() {
     logging::init_logging();
     let config = Config::try_load()
         .unwrap_or_else(|error| fail(format!("failed to load configuration: {error}")));
+    // A first run with nothing configured gets instructions, before the data
+    // directory, database and agent row exist.
+    if let Some(guidance) = starlings_cli::first_run::missing_provider_guidance(
+        &config,
+        &kernel::config::config_file_path(),
+    ) {
+        eprintln!("starlings: {guidance}");
+        std::process::exit(1);
+    }
     // Startup failures (unwritable data dir, corrupt DB, unreachable provider)
     // degrade to a clear message + non-zero exit rather than a panic backtrace.
     let kernel = match AgentKernelImpl::from_config(&config) {

@@ -10,6 +10,30 @@ moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
 
+- Linux installer and three-command quickstart (#489). The install path was
+  run end to end against a locally built archive; **no release with CLI
+  archives is published yet, and no provider recipe was exercised against a
+  live endpoint**.
+  - `scripts/install.sh` downloads `starlings-<tag>-<target>.zip` and
+    `SHA256SUMS` for the latest or a pinned release, refuses a checksum
+    mismatch, requires a valid Sigstore signature of `SHA256SUMS` whenever
+    `cosign` is installed, checks the archive holds exactly the five shipped
+    binaries, and installs them into `~/.local/bin` without root. Flags:
+    `--version`, `--prefix`, `--dry-run`, `--signature auto|require|skip`,
+    `--uninstall`, `--from-source`, `--base-url`. It stops with a reason on
+    non-Linux hosts, musl, glibc older than 2.35 and unknown CPU
+    architectures. The publishing repository is one variable
+    (`STARLINGS_REPO`).
+  - `starlings` started with no usable model provider now prints what is
+    missing, where the configuration file is expected and a working example,
+    and exits with status 1 before the data directory, database or an agent
+    row is created. Previously it booted the kernel and then failed with
+    `failed to connect to LLM provider 'azure-openai'`.
+  - [docs/QUICKSTART.md](docs/QUICKSTART.md): install, configure (llama.cpp,
+    Ollama's OpenAI-compatible endpoint, OpenRouter, any OpenAI-compatible
+    URL, Glyd), run; where to keep API keys; the bubblewrap prerequisite and
+    what happens without it. The release binaries stay dynamically linked
+    against glibc; a static musl build is not produced.
 - File checkpoints, rewind and dry-run (#482). Verified with scripted
   in-process providers only: **no live model run has been exercised**.
   - Every mutating file tool call and every `run_command` now records the

@@ -139,6 +139,7 @@ pub struct ReservedAgentIdentity {
 
 pub mod cluster;
 pub mod conversation;
+pub mod parity;
 pub mod patterns;
 
 pub use cluster::{

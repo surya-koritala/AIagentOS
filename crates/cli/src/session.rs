@@ -27,6 +27,48 @@ use crate::questions::{render_question, resolve_answer};
 /// What the user is told when input ends at a question.
 pub const NO_ANSWER: &str = "(the user gave no answer)";
 
+/// The prompt of a headless run (`-c`, a bare prompt argument, or piped
+/// input), or `None` for an interactive session.
+///
+/// `args` is the whole command line; `piped` is what a non-terminal
+/// standard input held, if it was read. `-c CMD` is the prompt, with piped
+/// input appended when there was any; otherwise the first argument that is
+/// not an option (`starlings "prompt"`) is the prompt, with or without
+/// piped input; piped input alone is processed with a default instruction.
+pub fn headless_prompt(args: &[String], piped: Option<&str>) -> Option<String> {
+    let mut command = None;
+    let mut positional = None;
+    let mut index = 1;
+    while index < args.len() {
+        match args[index].as_str() {
+            "-c" => {
+                command = args.get(index + 1).cloned();
+                index += 1;
+            }
+            "--conversation" => index += 1,
+            "--" => {
+                if positional.is_none() {
+                    positional = args.get(index + 1).cloned();
+                }
+                break;
+            }
+            argument if !argument.starts_with('-') && positional.is_none() => {
+                positional = Some(argument.to_string());
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    let piped = piped.filter(|input| !input.trim().is_empty());
+    let prompt = command.or(positional);
+    match (prompt, piped) {
+        (Some(prompt), Some(input)) => Some(format!("{prompt}\n\nInput:\n{input}")),
+        (Some(prompt), None) => Some(prompt),
+        (None, Some(input)) => Some(format!("Process this input\n\nInput:\n{input}")),
+        (None, None) => None,
+    }
+}
+
 /// The sandbox of a terminal session: `defaults` with the directory the
 /// program was started in as the workspace. Without a usable directory the
 /// kernel's private managed workspace is kept.
@@ -444,6 +486,49 @@ pub async fn run_turn(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_headless_prompt_comes_from_c_a_bare_argument_or_piped_input() {
+        let args = |list: &[&str]| -> Vec<String> {
+            std::iter::once("starlings")
+                .chain(list.iter().copied())
+                .map(String::from)
+                .collect()
+        };
+        assert_eq!(headless_prompt(&args(&[]), None), None);
+        assert_eq!(headless_prompt(&args(&["--orchestrate"]), None), None);
+        assert_eq!(
+            headless_prompt(&args(&["-c", "do it"]), None).as_deref(),
+            Some("do it")
+        );
+        // A bare prompt without a pipe is a one-shot prompt, not ignored.
+        assert_eq!(
+            headless_prompt(&args(&["--orchestrate", "fix the test"]), None).as_deref(),
+            Some("fix the test")
+        );
+        assert_eq!(
+            headless_prompt(&args(&["--conversation", "abc", "go on"]), None).as_deref(),
+            Some("go on")
+        );
+        assert_eq!(
+            headless_prompt(&args(&["--", "-starts with a dash"]), None).as_deref(),
+            Some("-starts with a dash")
+        );
+        // Empty piped input adds nothing.
+        assert_eq!(
+            headless_prompt(&args(&["-c", "do it"]), Some(" \n")).as_deref(),
+            Some("do it")
+        );
+        assert_eq!(
+            headless_prompt(&args(&["summarise"]), Some("text")).as_deref(),
+            Some("summarise\n\nInput:\ntext")
+        );
+        assert_eq!(
+            headless_prompt(&args(&[]), Some("text")).as_deref(),
+            Some("Process this input\n\nInput:\ntext")
+        );
+        assert_eq!(headless_prompt(&args(&[]), Some("")), None);
+    }
 
     #[test]
     fn tool_approval_lines_never_approve_by_accident() {

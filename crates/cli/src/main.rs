@@ -361,20 +361,17 @@ async fn main() {
         .position(|a| a == "--conversation")
         .and_then(|i| args.get(i + 1))
         .cloned();
-    let one_shot = args
-        .iter()
-        .position(|a| a == "-c")
-        .and_then(|i| args.get(i + 1))
-        .cloned();
+    let one_shot = args.iter().any(|a| a == "-c");
     let orchestrated = args.iter().any(|a| a == "--orchestrate") || config.orchestrator.enabled;
 
-    // Check for piped input
-    let piped_input = if !atty_is_terminal() {
-        let mut buf = String::new();
-        io::stdin().read_to_string(&mut buf).ok();
-        Some(buf)
-    } else {
+    // Piped input. With `-c` the command is complete on its own, so a
+    // standard input that is not a terminal is read only if it is ready
+    // (see `read_piped_input`): a script or agent that leaves an idle pipe
+    // open no longer blocks the run.
+    let piped_input = if atty_is_terminal() {
         None
+    } else {
+        read_piped_input(one_shot)
     };
 
     // The one runtime: the conversation hub `starlings-server` also serves.
@@ -471,30 +468,7 @@ async fn main() {
     // no user is available, a call that needs approval is refused by the
     // gate, and an orchestrated plan that needs approval ends the run with
     // exit status 3.
-    let headless_prompt = match (&one_shot, &piped_input) {
-        // `-c` under a non-terminal standard input with nothing on it (a
-        // script, `</dev/null`) is the command alone.
-        (Some(cmd), Some(piped)) if piped.trim().is_empty() => Some(cmd.clone()),
-        (Some(cmd), Some(piped)) => Some(format!("{cmd}\n\nInput:\n{piped}")),
-        (Some(cmd), None) => Some(cmd.clone()),
-        (None, Some(piped)) => {
-            let mut prompt = "Process this input";
-            let mut index = 1;
-            while index < args.len() {
-                match args[index].as_str() {
-                    "--conversation" => index += 1,
-                    argument if !argument.starts_with('-') => {
-                        prompt = argument;
-                        break;
-                    }
-                    _ => {}
-                }
-                index += 1;
-            }
-            Some(format!("{prompt}\n\nInput:\n{piped}"))
-        }
-        (None, None) => None,
-    };
+    let headless_prompt = starlings_cli::session::headless_prompt(&args, piped_input.as_deref());
     if let Some(prompt) = headless_prompt {
         in_turn.store(true, Ordering::SeqCst);
         let mut terminal = Terminal {
@@ -620,6 +594,34 @@ fn print_turn(report: &TurnReport) {
     } else {
         eprintln!("\x1b[90m  [{} tokens]\x1b[0m\n", out.usage.total_tokens);
     }
+}
+
+/// Read a non-terminal standard input to its end. When `only_if_ready`,
+/// first wait up to two seconds for it to have data or be closed, and leave
+/// it unread if it has neither (a pipe a parent holds open and never
+/// writes to). Where readiness cannot be checked, it is read.
+fn read_piped_input(only_if_ready: bool) -> Option<String> {
+    #[cfg(unix)]
+    if only_if_ready {
+        let mut poll = libc::pollfd {
+            fd: 0,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: one valid pollfd for standard input, a bounded timeout.
+        let ready = unsafe { libc::poll(&mut poll, 1, 2_000) };
+        if ready <= 0 {
+            eprintln!(
+                "\x1b[90mStandard input is not a terminal and had nothing to read; running the command alone.\x1b[0m"
+            );
+            return None;
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = only_if_ready;
+    let mut buf = String::new();
+    io::stdin().read_to_string(&mut buf).ok();
+    Some(buf)
 }
 
 fn atty_is_terminal() -> bool {

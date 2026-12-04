@@ -394,13 +394,296 @@ impl Default for ProviderToolSettings {
     }
 }
 
+/// A JSON value that keeps object members in the order they were written.
+///
+/// `serde_json::Value` sorts object keys. Constrained decoders emit a
+/// reply's properties in the order the schema declares them, so a schema
+/// sent to a provider has to keep the order its author chose.
+#[derive(Debug, Clone, PartialEq)]
+pub enum OrderedJson {
+    /// `null`.
+    Null,
+    /// A boolean.
+    Bool(bool),
+    /// A number.
+    Number(serde_json::Number),
+    /// A string.
+    String(String),
+    /// An array.
+    Array(Vec<OrderedJson>),
+    /// An object, members in written order.
+    Object(Vec<(String, OrderedJson)>),
+}
+
+impl OrderedJson {
+    /// Parse JSON text, keeping member order.
+    pub fn parse(text: &str) -> Result<Self, serde_json::Error> {
+        serde_json::from_str(text)
+    }
+
+    /// The same value with sorted keys.
+    pub fn to_value(&self) -> serde_json::Value {
+        match self {
+            Self::Null => serde_json::Value::Null,
+            Self::Bool(value) => serde_json::Value::Bool(*value),
+            Self::Number(value) => serde_json::Value::Number(value.clone()),
+            Self::String(value) => serde_json::Value::String(value.clone()),
+            Self::Array(items) => {
+                serde_json::Value::Array(items.iter().map(Self::to_value).collect())
+            }
+            Self::Object(members) => serde_json::Value::Object(
+                members
+                    .iter()
+                    .map(|(key, value)| (key.clone(), value.to_value()))
+                    .collect(),
+            ),
+        }
+    }
+
+    /// Remove every object member named in `keywords`, at any depth, except
+    /// inside a `properties` map (where the names are property names, not
+    /// keywords). Returns how many members were removed.
+    fn strip_keywords(&mut self, keywords: &[&str]) -> usize {
+        match self {
+            Self::Array(items) => items
+                .iter_mut()
+                .map(|item| item.strip_keywords(keywords))
+                .sum(),
+            Self::Object(members) => {
+                let before = members.len();
+                members.retain(|(key, _)| !keywords.contains(&key.as_str()));
+                let mut removed = before - members.len();
+                for (key, value) in members.iter_mut() {
+                    if key == "properties" {
+                        if let Self::Object(properties) = value {
+                            removed += properties
+                                .iter_mut()
+                                .map(|(_, schema)| schema.strip_keywords(keywords))
+                                .sum::<usize>();
+                        }
+                    } else {
+                        removed += value.strip_keywords(keywords);
+                    }
+                }
+                removed
+            }
+            _ => 0,
+        }
+    }
+}
+
+impl Serialize for OrderedJson {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::{SerializeMap, SerializeSeq};
+        match self {
+            Self::Null => serializer.serialize_unit(),
+            Self::Bool(value) => serializer.serialize_bool(*value),
+            Self::Number(value) => value.serialize(serializer),
+            Self::String(value) => serializer.serialize_str(value),
+            Self::Array(items) => {
+                let mut sequence = serializer.serialize_seq(Some(items.len()))?;
+                for item in items {
+                    sequence.serialize_element(item)?;
+                }
+                sequence.end()
+            }
+            Self::Object(members) => {
+                let mut map = serializer.serialize_map(Some(members.len()))?;
+                for (key, value) in members {
+                    map.serialize_entry(key, value)?;
+                }
+                map.end()
+            }
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for OrderedJson {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = OrderedJson;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a JSON value")
+            }
+            fn visit_unit<E>(self) -> Result<OrderedJson, E> {
+                Ok(OrderedJson::Null)
+            }
+            fn visit_bool<E>(self, value: bool) -> Result<OrderedJson, E> {
+                Ok(OrderedJson::Bool(value))
+            }
+            fn visit_i64<E>(self, value: i64) -> Result<OrderedJson, E> {
+                Ok(OrderedJson::Number(value.into()))
+            }
+            fn visit_u64<E>(self, value: u64) -> Result<OrderedJson, E> {
+                Ok(OrderedJson::Number(value.into()))
+            }
+            fn visit_f64<E: serde::de::Error>(self, value: f64) -> Result<OrderedJson, E> {
+                serde_json::Number::from_f64(value)
+                    .map(OrderedJson::Number)
+                    .ok_or_else(|| E::custom("a JSON number must be finite"))
+            }
+            fn visit_str<E>(self, value: &str) -> Result<OrderedJson, E> {
+                Ok(OrderedJson::String(value.to_string()))
+            }
+            fn visit_string<E>(self, value: String) -> Result<OrderedJson, E> {
+                Ok(OrderedJson::String(value))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut sequence: A,
+            ) -> Result<OrderedJson, A::Error> {
+                let mut items = Vec::new();
+                while let Some(item) = sequence.next_element()? {
+                    items.push(item);
+                }
+                Ok(OrderedJson::Array(items))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<OrderedJson, A::Error> {
+                let mut members = Vec::new();
+                while let Some(entry) = map.next_entry::<String, OrderedJson>()? {
+                    members.push(entry);
+                }
+                Ok(OrderedJson::Object(members))
+            }
+        }
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
+/// Schema keywords that bound a count or a length. Some constrained-output
+/// dialects reject them; see [`StructuredOutput::without_bounds`].
+pub const SCHEMA_BOUND_KEYWORDS: &[&str] = &[
+    "minItems",
+    "maxItems",
+    "minLength",
+    "maxLength",
+    "minimum",
+    "maximum",
+    "minProperties",
+    "maxProperties",
+];
+
 /// A JSON schema the provider is asked to hold a reply to.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StructuredOutput {
     /// Schema name sent to the provider.
     pub name: String,
-    /// The JSON schema itself.
+    /// The JSON schema itself (keys sorted).
     pub schema: serde_json::Value,
+    /// The same schema with its properties in the order the reply should be
+    /// written. Adapters send this form when it is present, because
+    /// constrained decoders emit properties in schema order.
+    pub ordered: Option<OrderedJson>,
+    /// The schema keeps to the strict dialect: every object lists all of its
+    /// properties as required and allows no others. Adapters whose API has a
+    /// strict switch turn it on.
+    pub strict: bool,
+}
+
+impl StructuredOutput {
+    /// A schema with no declared property order, not marked strict.
+    pub fn new(name: impl Into<String>, schema: serde_json::Value) -> Self {
+        Self {
+            name: name.into(),
+            schema,
+            ordered: None,
+            strict: false,
+        }
+    }
+
+    /// A schema from JSON text, keeping the order its properties are written
+    /// in. It is marked strict when it keeps to the strict dialect.
+    pub fn from_ordered_text(
+        name: impl Into<String>,
+        schema_text: &str,
+    ) -> Result<Self, serde_json::Error> {
+        let ordered = OrderedJson::parse(schema_text)?;
+        let schema = ordered.to_value();
+        Ok(Self {
+            name: name.into(),
+            strict: schema_is_strict(&schema),
+            schema,
+            ordered: Some(ordered),
+        })
+    }
+
+    /// The schema as it is sent: ordered when an order was declared.
+    pub fn wire_schema(&self) -> WireSchema<'_> {
+        WireSchema(self)
+    }
+
+    /// The same schema without count and length bounds
+    /// ([`SCHEMA_BOUND_KEYWORDS`]), and how many were removed. For a provider
+    /// whose constrained-output dialect rejects them; the caller must then
+    /// check those bounds on the reply itself.
+    pub fn without_bounds(&self) -> (Self, usize) {
+        let mut ordered = self
+            .ordered
+            .clone()
+            .or_else(|| serde_json::from_value(self.schema.clone()).ok())
+            .unwrap_or(OrderedJson::Null);
+        let removed = ordered.strip_keywords(SCHEMA_BOUND_KEYWORDS);
+        (
+            Self {
+                name: self.name.clone(),
+                schema: ordered.to_value(),
+                ordered: self.ordered.is_some().then_some(ordered),
+                strict: self.strict,
+            },
+            removed,
+        )
+    }
+}
+
+/// Serializes a [`StructuredOutput`]'s schema in its declared order.
+pub struct WireSchema<'a>(&'a StructuredOutput);
+
+impl Serialize for WireSchema<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match &self.0.ordered {
+            Some(ordered) => ordered.serialize(serializer),
+            None => self.0.schema.serialize(serializer),
+        }
+    }
+}
+
+/// Whether `schema` keeps to the strict structured-output dialect: every
+/// object schema sets `additionalProperties` to false and requires each of
+/// its properties.
+pub fn schema_is_strict(schema: &serde_json::Value) -> bool {
+    match schema {
+        serde_json::Value::Array(items) => items.iter().all(schema_is_strict),
+        serde_json::Value::Object(map) => {
+            if let Some(properties) = map.get("properties").and_then(|value| value.as_object()) {
+                if map.get("additionalProperties") != Some(&serde_json::Value::Bool(false)) {
+                    return false;
+                }
+                let required: Vec<&str> = map
+                    .get("required")
+                    .and_then(|value| value.as_array())
+                    .map(|names| names.iter().filter_map(|name| name.as_str()).collect())
+                    .unwrap_or_default();
+                if !properties
+                    .keys()
+                    .all(|key| required.contains(&key.as_str()))
+                {
+                    return false;
+                }
+                if !properties.values().all(schema_is_strict) {
+                    return false;
+                }
+            }
+            map.iter()
+                .filter(|(key, _)| key.as_str() != "properties")
+                .all(|(_, value)| schema_is_strict(value))
+        }
+        _ => true,
+    }
 }
 
 /// Result of fitting a configured context budget to a model's window.
@@ -1897,7 +2180,10 @@ impl AgentConnectorImpl {
                     ) {
                         return Err(error);
                     }
-                    if is_transient(&error) {
+                    // A provider that answered with when to return is up:
+                    // opening its circuit would replace that answer with
+                    // "circuit is open" for every later caller.
+                    if is_transient(&error) && !self.wait_is_the_callers(&error) {
                         if let Some(breaker) = &breaker {
                             breaker.record_failure();
                         }
@@ -1910,6 +2196,18 @@ impl AgentConnectorImpl {
         Err(last_err
             .unwrap_or_else(|| ConnectorError::ProviderUnavailable(primary.clone()))
             .clone())
+    }
+
+    /// Whether `error` is a throttle whose stated retry-after is longer than
+    /// any backoff this connector sleeps. Such an error goes back to the
+    /// caller with its retry-after, which decides whether to wait that long.
+    fn wait_is_the_callers(&self, error: &ConnectorError) -> bool {
+        matches!(
+            error,
+            ConnectorError::RateLimited(limit) if limit
+                .retry_after_ms
+                .is_some_and(|ms| Duration::from_millis(ms) > self.retry_policy.max_backoff)
+        )
     }
 
     /// Drive retry-with-backoff against a single provider. Returns the first
@@ -2041,10 +2339,10 @@ impl AgentConnectorImpl {
                     .send_structured(messages, output, request.options, request.cancellation)
                     .await
             } else if request.tier == Some(ToolCallTier::JsonSchema) {
-                let output = StructuredOutput {
-                    name: crate::function_calling::STRUCTURED_REPLY_SCHEMA_NAME.into(),
-                    schema: crate::function_calling::structured_reply_schema(&offered, &hidden),
-                };
+                let output = StructuredOutput::new(
+                    crate::function_calling::STRUCTURED_REPLY_SCHEMA_NAME,
+                    crate::function_calling::structured_reply_schema(&offered, &hidden),
+                );
                 let result = session
                     .send_structured(messages, &output, request.options, request.cancellation)
                     .await
@@ -2131,7 +2429,10 @@ impl AgentConnectorImpl {
                     ) {
                         return Err(e);
                     }
-                    let transient = is_transient(&e);
+                    // A provider that says to come back later than this loop
+                    // will ever sleep is not retried here: the caller owns
+                    // that wait, and hammering only spends its patience.
+                    let transient = is_transient(&e) && !self.wait_is_the_callers(&e);
                     last_err = Some(e);
                     // Permanent errors won't improve with retry on this provider.
                     if !transient {
@@ -2169,6 +2470,7 @@ impl AgentConnectorImpl {
             last_attribution: RwLock::new((provider_id.clone(), configured_model)),
             last_attempts: std::sync::atomic::AtomicU32::new(0),
             degradation: DegradationSession::new(Some(agent_id)),
+            schema_bounds_refused: std::sync::atomic::AtomicBool::new(false),
         }))
     }
 }
@@ -2260,6 +2562,47 @@ struct ResilientSession {
     last_attribution: RwLock<(ProviderId, String)>,
     last_attempts: std::sync::atomic::AtomicU32,
     degradation: DegradationSession,
+    /// Set once the provider has refused a schema that carried count or
+    /// length bounds and accepted it without them: later schemas are sent
+    /// without bounds from the start.
+    schema_bounds_refused: std::sync::atomic::AtomicBool,
+}
+
+impl ResilientSession {
+    async fn send_structured_once(
+        &self,
+        messages: Vec<StandardMessage>,
+        output: &StructuredOutput,
+        options: LlmRequestOptions,
+        cancellation: &tokio_util::sync::CancellationToken,
+    ) -> Result<LlmResponse, ConnectorError> {
+        let outcome = self
+            .connector
+            .send_with_failover_observed(
+                &self.primary,
+                messages,
+                &[],
+                FailoverControls {
+                    mode: SendMode::NonStreaming,
+                    options,
+                    cancellation,
+                    observed_attempts: Some(&self.last_attempts),
+                    max_attempts_per_provider: Some(1),
+                    events: None,
+                    degradation_session: Some(&self.degradation),
+                    structured: Some(output),
+                },
+            )
+            .await?;
+        self.last_attempts
+            .store(outcome.attempts, std::sync::atomic::Ordering::Release);
+        *self
+            .last_attribution
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            (outcome.served_by, outcome.model_id);
+        Ok(outcome.response)
+    }
 }
 
 #[async_trait::async_trait]
@@ -2373,32 +2716,41 @@ impl LlmSession for ResilientSession {
                 None,
             ));
         }
-        let outcome = self
-            .connector
-            .send_with_failover_observed(
-                &self.primary,
-                messages,
-                &[],
-                FailoverControls {
-                    mode: SendMode::NonStreaming,
-                    options,
-                    cancellation,
-                    observed_attempts: Some(&self.last_attempts),
-                    max_attempts_per_provider: Some(1),
-                    events: None,
-                    degradation_session: Some(&self.degradation),
-                    structured: Some(output),
-                },
-            )
-            .await?;
-        self.last_attempts
-            .store(outcome.attempts, std::sync::atomic::Ordering::Release);
-        *self
-            .last_attribution
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            (outcome.served_by, outcome.model_id);
-        Ok(outcome.response)
+        // Schema dialects differ per provider. The full schema is tried
+        // first; a provider that refuses it as an invalid request is asked
+        // once more without count and length bounds, and the session then
+        // remembers that. The bounds are never dropped without a record: the
+        // downgrade is logged, and callers validate replies themselves.
+        use std::sync::atomic::Ordering;
+        let (lowered, removed) = output.without_bounds();
+        if removed == 0 {
+            return self
+                .send_structured_once(messages, output, options, cancellation)
+                .await;
+        }
+        if self.schema_bounds_refused.load(Ordering::Acquire) {
+            return self
+                .send_structured_once(messages, &lowered, options, cancellation)
+                .await;
+        }
+        match self
+            .send_structured_once(messages.clone(), output, options, cancellation)
+            .await
+        {
+            Err(ConnectorError::InvalidRequest(context)) => {
+                tracing::warn!(
+                    provider = %self.primary, schema = %output.name, removed,
+                    reason = %context.message,
+                    "the provider refused the reply schema; retrying once without count and length bounds"
+                );
+                let response = self
+                    .send_structured_once(messages, &lowered, options, cancellation)
+                    .await?;
+                self.schema_bounds_refused.store(true, Ordering::Release);
+                Ok(response)
+            }
+            other => other,
+        }
     }
 
     async fn send_streaming(
@@ -3437,6 +3789,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_long_retry_after_is_returned_at_once_and_does_not_open_the_circuit() {
+        let connector = fast_connector();
+        let attempts = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let limit = ConnectorError::rate_limited(
+            "p".to_string(),
+            "provider account has no credits: HTTP 402",
+            None,
+            Some(120_000),
+        );
+        connector
+            .register_provider(Arc::new(qualification_adapter(
+                "p",
+                ProviderType::Cloud,
+                "m",
+                Some(limit.clone()),
+                Arc::clone(&attempts),
+            )))
+            .unwrap();
+        // More calls than the breaker's failure threshold.
+        for call in 1..=8u32 {
+            let error = connector
+                .send_with_failover_controlled(
+                    &"p".into(),
+                    vec![StandardMessage::user("hello")],
+                    &[],
+                    SendMode::NonStreaming,
+                    LlmRequestOptions::default(),
+                    &tokio_util::sync::CancellationToken::new(),
+                )
+                .await
+                .expect_err("the provider refuses");
+            // The provider's own answer, retry-after included, every time.
+            assert_eq!(error, limit, "call {call}");
+            assert_eq!(
+                attempts.load(std::sync::atomic::Ordering::SeqCst),
+                call,
+                "one provider request per call, no in-loop retry"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn incompatible_tool_backup_is_never_invoked() {
         let connector = fast_connector();
         let primary_attempts = Arc::new(std::sync::atomic::AtomicU32::new(0));
@@ -3922,6 +4316,60 @@ mod capability_tests {
         }))
         .unwrap();
         assert_eq!(degradation.tier, ToolCallTier::Prompt);
+    }
+
+    #[test]
+    fn an_ordered_schema_keeps_its_property_order_and_knows_whether_it_is_strict() {
+        let text = r#"{"type":"object","properties":{"summary":{"type":"string"},"steps":{"type":"array","minItems":1,"items":{"type":"object","properties":{"title":{"type":"string"},"detail":{"type":"string","maxLength":200}},"required":["title","detail"],"additionalProperties":false}}},"required":["summary","steps"],"additionalProperties":false}"#;
+        let output = StructuredOutput::from_ordered_text("plan", text).unwrap();
+        assert!(output.strict);
+        // Sent as written; `serde_json::Value` alone would sort the keys.
+        assert_eq!(serde_json::to_string(&output.wire_schema()).unwrap(), text);
+        assert_ne!(output.schema.to_string(), text);
+        assert_eq!(
+            output.schema["properties"]["steps"]["minItems"],
+            serde_json::json!(1)
+        );
+
+        // Bounds can be removed for a dialect that rejects them; nothing
+        // else moves, and the count says what was dropped.
+        let (lowered, removed) = output.without_bounds();
+        assert_eq!(removed, 2);
+        assert_eq!(
+            serde_json::to_string(&lowered.wire_schema()).unwrap(),
+            text.replace(r#""minItems":1,"#, "")
+                .replace(r#","maxLength":200"#, "")
+        );
+        assert!(lowered.strict);
+        assert_eq!(lowered.without_bounds().1, 0);
+
+        // An unordered schema is sent sorted, as before, and is not strict
+        // unless it says so.
+        let loose = StructuredOutput::new(
+            "loose",
+            serde_json::json!({"type":"object","properties":{"b":{"type":"string"}}}),
+        );
+        assert!(!loose.strict && loose.ordered.is_none());
+        assert!(!schema_is_strict(&loose.schema));
+        assert!(!schema_is_strict(&serde_json::json!({
+            "type":"object","properties":{"a":{"type":"string"},"b":{"type":"string"}},
+            "required":["a"],"additionalProperties":false
+        })));
+    }
+
+    #[test]
+    fn a_property_named_like_a_bound_keyword_is_not_removed() {
+        let output = StructuredOutput::from_ordered_text(
+            "limits",
+            r#"{"type":"object","properties":{"minimum":{"type":"number","minimum":0},"maxItems":{"type":"integer"}},"required":["minimum","maxItems"],"additionalProperties":false}"#,
+        )
+        .unwrap();
+        let (lowered, removed) = output.without_bounds();
+        assert_eq!(removed, 1);
+        assert_eq!(
+            serde_json::to_string(&lowered.wire_schema()).unwrap(),
+            r#"{"type":"object","properties":{"minimum":{"type":"number"},"maxItems":{"type":"integer"}},"required":["minimum","maxItems"],"additionalProperties":false}"#
+        );
     }
 
     #[test]

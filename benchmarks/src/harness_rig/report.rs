@@ -201,6 +201,11 @@ pub struct TaskResult {
     pub gate: GateCounters,
     /// Final answer of each completed user turn.
     pub answers: Vec<String>,
+    /// Tools the task's checks name that the kernel did not offer the agent
+    /// under its profile. A tool listed here was withheld, not refused: no
+    /// gate denial can be recorded for it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_offered: Vec<String>,
     /// What an orchestrator task did; absent for plain tasks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orchestrator: Option<OrchestratorRecord>,

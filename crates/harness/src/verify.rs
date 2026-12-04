@@ -613,7 +613,7 @@ impl IndependentVerifier {
         let mut reply = parse_reply::<VerifyReply>(&first.content);
         turns.push(first);
         if let Err(error) = &reply {
-            let repair = prompts::fill(prompts::REPAIR, &[("error", &error.to_string())]);
+            let repair = prompts::repair(&error.to_string(), true);
             if let Ok(outcome) = Self::turn(request, verifier, &repair).await {
                 reply = parse_reply::<VerifyReply>(&outcome.content);
                 turns.push(outcome);

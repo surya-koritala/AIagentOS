@@ -10,7 +10,9 @@ Reduce the request to first principles:
 
 You may use read-only tools (read files, search, list, query memory) to ground this in what is actually there. A vague request must be broken down into its parts, not guessed at.
 
-List every assumption you make. List every question you cannot settle. Mark a question `changes_plan: true` only when different answers would lead to different plans; a matter of taste or detail is `false`.
+Fill in all four. Keep each to a few sentences; `how` and `where` belong in their own fields, not inside `which`.
+
+List every assumption you make. List every question you cannot settle in `open_questions`: when the request itself says something is undecided and that it matters, that is an open question, not an assumption. Mark a question `changes_plan: true` only when different answers would lead to different plans; a matter of taste or detail is `false`.
 
 Request:
 {{request}}

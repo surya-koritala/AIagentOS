@@ -206,7 +206,11 @@ impl LocalSession {
         has_tools: bool,
     ) -> Result<LlmResponse, ConnectorError> {
         let resp = self.post_with_template_fallback(&body, has_tools).await?;
+        self.decode(resp).await
+    }
 
+    /// Decode a non-streaming `/api/chat` reply.
+    async fn decode(&self, resp: reqwest::Response) -> Result<LlmResponse, ConnectorError> {
         if !resp.status().is_success() {
             return Err(crate::provider_http_error(&self.provider_id, resp).await);
         }
@@ -294,9 +298,9 @@ impl LocalSession {
             .await
     }
 
-    async fn post_chat(
+    async fn post_chat<B: serde::Serialize + ?Sized>(
         &self,
-        body: &serde_json::Value,
+        body: &B,
     ) -> Result<reqwest::Response, ConnectorError> {
         self.attempts
             .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
@@ -343,13 +347,26 @@ impl LlmSession for LocalSession {
         cancellation: &tokio_util::sync::CancellationToken,
     ) -> Result<LlmResponse, ConnectorError> {
         self.attempts.store(0, std::sync::atomic::Ordering::Release);
-        let mut body = self.body(&messages, &[], options, false);
-        body["format"] = output.schema.clone();
+        // `format` is the schema itself, sent in its declared property
+        // order: the server's grammar emits properties in that order.
+        #[derive(serde::Serialize)]
+        struct WithFormat<'a> {
+            #[serde(flatten)]
+            base: serde_json::Value,
+            format: kernel::connector::WireSchema<'a>,
+        }
+        let body = WithFormat {
+            base: self.body(&messages, &[], options, false),
+            format: output.wire_schema(),
+        };
         crate::streaming::controlled_provider_future(
             &self.provider_id,
             options,
             cancellation,
-            self.complete(body, false),
+            async {
+                let resp = self.post_chat(&body).await?;
+                self.decode(resp).await
+            },
         )
         .await
     }

@@ -53,7 +53,7 @@ impl Endpoint {
         }
     }
 
-    fn chat(&self, body: &serde_json::Value) -> reqwest::RequestBuilder {
+    fn chat<B: serde::Serialize + ?Sized>(&self, body: &B) -> reqwest::RequestBuilder {
         self.authorize(self.client.post(self.url("chat/completions")).json(body))
     }
 
@@ -103,7 +103,7 @@ impl Endpoint {
         crate::openai_chat::read_json(response).await
     }
 
-    async fn complete(&self, body: serde_json::Value) -> Result<LlmResponse, ConnectorError> {
+    async fn complete<B: serde::Serialize>(&self, body: B) -> Result<LlmResponse, ConnectorError> {
         let response = self
             .chat(&body)
             .send()

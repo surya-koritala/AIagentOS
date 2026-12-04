@@ -441,10 +441,7 @@ async fn structured_send_requests_a_json_schema_reply_without_native_tools() {
         json!({"choices":[{"message":{"role":"assistant","content":"{\"final\":\"ok\"}"},"finish_reason":"stop"}]}),
     )
     .await;
-    let output = StructuredOutput {
-        name: "agent_reply".into(),
-        schema: json!({"anyOf":[{"type":"object"}]}),
-    };
+    let output = StructuredOutput::new("agent_reply", json!({"anyOf":[{"type":"object"}]}));
     for adapter in [
         Box::new(OpenAiCompatibleAdapter::new(base(&server), "m")) as Box<dyn LlmProviderAdapter>,
         Box::new(
@@ -826,10 +823,7 @@ async fn ollama_structured_send_puts_the_schema_in_format() {
         })))
         .mount(&server)
         .await;
-    let output = StructuredOutput {
-        name: "agent_reply".into(),
-        schema: json!({"anyOf":[{"type":"object"}]}),
-    };
+    let output = StructuredOutput::new("agent_reply", json!({"anyOf":[{"type":"object"}]}));
     let response = LocalLlmAdapter::new(server.uri(), "m".into())
         .create_session()
         .await
@@ -878,4 +872,131 @@ async fn ollama_tool_calls_accept_objects_strings_and_missing_ids() {
     assert_eq!(response.tool_calls[1].arguments, json!({"path":"b"}));
     assert!(response.tool_calls[2].malformed.is_some());
     assert_ne!(response.tool_calls[0].id, response.tool_calls[2].id);
+}
+
+/// A strict schema whose property order is not alphabetical.
+const ORDERED_SCHEMA: &str = r#"{"type":"object","properties":{"summary":{"type":"string"},"steps":{"type":"array","minItems":1,"items":{"type":"object","properties":{"title":{"type":"string"},"detail":{"type":"string"}},"required":["title","detail"],"additionalProperties":false}}},"required":["summary","steps"],"additionalProperties":false}"#;
+
+#[tokio::test]
+async fn structured_send_keeps_the_declared_property_order_and_sets_strict() {
+    let server = MockServer::start().await;
+    chat(
+        &server,
+        json!({"choices":[{"message":{"role":"assistant","content":"{}"},"finish_reason":"stop"}]}),
+    )
+    .await;
+    Mock::given(method("POST"))
+        .and(path("/api/chat"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "message":{"role":"assistant","content":"{}"},"done":true
+        })))
+        .mount(&server)
+        .await;
+    let output = StructuredOutput::from_ordered_text("plan", ORDERED_SCHEMA).unwrap();
+    assert!(output.strict, "every property required, none additional");
+    for adapter in [
+        Box::new(OpenAiCompatibleAdapter::new(base(&server), "m")) as Box<dyn LlmProviderAdapter>,
+        Box::new(
+            VllmAdapter::new(String::new())
+                .with_base_url(base(&server))
+                .with_model("m".into()),
+        ),
+        Box::new(LocalLlmAdapter::new(server.uri(), "m".into())),
+    ] {
+        adapter
+            .create_session()
+            .await
+            .unwrap()
+            .send_structured(
+                vec![StandardMessage::user("hi")],
+                &output,
+                LlmRequestOptions::default(),
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+    }
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 3);
+    for request in &requests {
+        // The bytes on the wire, not a re-parsed value: order is the point.
+        let text = String::from_utf8(request.body.clone()).unwrap();
+        assert!(
+            text.contains(ORDERED_SCHEMA),
+            "the schema must be sent as written: {text}"
+        );
+        let body: Value = serde_json::from_slice(&request.body).unwrap();
+        if request.url.path().ends_with("/chat/completions") {
+            assert_eq!(body["response_format"]["json_schema"]["strict"], true);
+            assert_eq!(
+                body["response_format"]["json_schema"]["schema"],
+                output.schema
+            );
+            assert_eq!(body["messages"][0]["content"], "hi");
+        } else {
+            assert_eq!(body["format"], output.schema);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_loose_schema_is_not_marked_strict() {
+    let server = MockServer::start().await;
+    chat(
+        &server,
+        json!({"choices":[{"message":{"role":"assistant","content":"{}"},"finish_reason":"stop"}]}),
+    )
+    .await;
+    let output = StructuredOutput::from_ordered_text(
+        "loose",
+        r#"{"type":"object","properties":{"b":{"type":"string"},"a":{"type":"string"}},"required":["b"]}"#,
+    )
+    .unwrap();
+    assert!(!output.strict);
+    OpenAiCompatibleAdapter::new(base(&server), "m")
+        .create_session()
+        .await
+        .unwrap()
+        .send_structured(
+            vec![StandardMessage::user("hi")],
+            &output,
+            LlmRequestOptions::default(),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    let body: Value =
+        serde_json::from_slice(&server.received_requests().await.unwrap()[0].body).unwrap();
+    assert!(body["response_format"]["json_schema"]
+        .get("strict")
+        .is_none());
+}
+
+#[tokio::test]
+async fn payment_required_names_the_registered_provider_and_says_no_credits() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(402).set_body_json(json!({
+            "error": {"message": "This request requires more credits", "code": 402}
+        })))
+        .mount(&server)
+        .await;
+    let error = VllmAdapter::new(String::new())
+        .with_id("gateway-example")
+        .with_base_url(base(&server))
+        .with_model("m".into())
+        .create_session()
+        .await
+        .unwrap()
+        .send(vec![StandardMessage::user("hi")])
+        .await
+        .unwrap_err();
+    let text = error.to_string();
+    assert!(text.contains("provider account has no credits"), "{text}");
+    assert!(
+        matches!(&error, ConnectorError::Authorization(context) if context.provider == "gateway-example"),
+        "{error:?}"
+    );
+    assert!(!kernel::connector::is_transient(&error));
 }

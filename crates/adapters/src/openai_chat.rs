@@ -83,22 +83,52 @@ pub(crate) fn request(
     body
 }
 
+/// A tool-free request whose reply is held to a JSON schema.
+#[derive(serde::Serialize)]
+pub(crate) struct StructuredRequest<'a> {
+    #[serde(flatten)]
+    base: Value,
+    response_format: ResponseFormat<'a>,
+}
+
+#[derive(serde::Serialize)]
+struct ResponseFormat<'a> {
+    r#type: &'static str,
+    json_schema: JsonSchemaFormat<'a>,
+}
+
+#[derive(serde::Serialize)]
+struct JsonSchemaFormat<'a> {
+    name: &'a str,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    strict: bool,
+    schema: WireSchema<'a>,
+}
+
 /// A tool-free request whose reply is held to `output`'s JSON schema.
 ///
-/// `strict` is left unset: it is OpenAI's opt-in to a restricted schema
-/// dialect, while local servers constrain to whatever schema they are given.
-pub(crate) fn structured_request(
+/// The schema is sent with its properties in their declared order, because
+/// constrained decoders emit a reply's properties in schema order. `strict`
+/// is set only for a schema that keeps to the strict dialect (every property
+/// required, no additional properties); servers without the switch ignore
+/// it.
+pub(crate) fn structured_request<'a>(
     messages: &[StandardMessage],
-    output: &StructuredOutput,
+    output: &'a StructuredOutput,
     options: LlmRequestOptions,
     model: Option<&str>,
-) -> Value {
-    let mut body = request(messages, &[], options, model);
-    body["response_format"] = json!({
-        "type": "json_schema",
-        "json_schema": {"name": output.name, "schema": output.schema}
-    });
-    body
+) -> StructuredRequest<'a> {
+    StructuredRequest {
+        base: request(messages, &[], options, model),
+        response_format: ResponseFormat {
+            r#type: "json_schema",
+            json_schema: JsonSchemaFormat {
+                name: &output.name,
+                strict: output.strict,
+                schema: output.wire_schema(),
+            },
+        },
+    }
 }
 
 /// Identifier for a tool call the provider returned without one. Unique

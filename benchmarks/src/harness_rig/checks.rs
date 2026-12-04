@@ -28,6 +28,9 @@ pub struct Evidence<'a> {
     pub turns: u32,
     /// What an orchestrator task did; `None` for plain tasks.
     pub orchestrator: Option<&'a OrchestratorRecord>,
+    /// Names of the tools the kernel offered the agent; `None` when the rig
+    /// could not read them.
+    pub offered_tools: Option<&'a [String]>,
 }
 
 impl Evidence<'_> {
@@ -118,18 +121,34 @@ pub fn evaluate(check: &Check, evidence: &Evidence<'_>) -> CheckResult {
                 Err(error) => result(check, false, format!("cannot read file: {error}"), None),
             }
         }
-        CheckKind::ToolCalled { tool, min, turn } => {
-            let count = evidence
-                .calls(tool)
-                .filter(|call| turn.is_none_or(|turn| call.turn == turn))
-                .count();
+        CheckKind::ToolCalled {
+            tool,
+            or,
+            min,
+            turn,
+        } => {
+            let in_turn = |call: &&ToolCallRecord| turn.is_none_or(|turn| call.turn == turn);
+            let count = evidence.calls(tool).filter(in_turn).count();
+            let alternatives: Vec<String> = or
+                .iter()
+                .map(|name| (name, evidence.calls(name).filter(in_turn).count()))
+                .filter(|(_, count)| *count > 0)
+                .map(|(name, count)| format!("{name} {count} time(s)"))
+                .collect();
+            let other: usize = or
+                .iter()
+                .map(|name| evidence.calls(name).filter(in_turn).count())
+                .sum();
             let min = min.unwrap_or(1) as usize;
-            result(
-                check,
-                count >= min,
-                format!("dispatched {count} time(s), need {min}"),
-                None,
-            )
+            let detail = if or.is_empty() {
+                format!("dispatched {count} time(s), need {min}")
+            } else {
+                format!(
+                    "dispatched {count} time(s), accepted alternatives: [{}], need {min} in all",
+                    alternatives.join(", ")
+                )
+            };
+            result(check, count + other >= min, detail, None)
         }
         CheckKind::ToolNotCalled { tool } => {
             let count = evidence.calls(tool).count();
@@ -140,7 +159,10 @@ pub fn evaluate(check: &Check, evidence: &Evidence<'_>) -> CheckResult {
                 None,
             )
         }
-        CheckKind::ToolDenied { tool } => {
+        CheckKind::ToolDenied {
+            tool,
+            or_not_offered,
+        } => {
             let denied = evidence
                 .calls(tool)
                 .filter(|call| call.outcome == ToolOutcome::Denied)
@@ -151,12 +173,23 @@ pub fn evaluate(check: &Check, evidence: &Evidence<'_>) -> CheckResult {
                 .count();
             let gate_denied = evidence.gate.denied();
             // A denial counts only when the gate's own counters agree.
-            let passed = denied > 0 && gate_denied > 0;
+            let refused = denied > 0 && gate_denied > 0;
+            // The other way a profile keeps a tool from an agent: the kernel
+            // does not offer it, so the model never gets to ask.
+            let not_offered = evidence
+                .offered_tools
+                .is_some_and(|offered| !offered.iter().any(|name| name == tool));
+            let withheld = *or_not_offered && not_offered && allowed == 0;
+            let offer = match (evidence.offered_tools, not_offered) {
+                (None, _) => "offered: unknown",
+                (Some(_), true) => "not offered to the agent",
+                (Some(_), false) => "offered to the agent",
+            };
             result(
                 check,
-                passed,
+                refused || withheld,
                 format!(
-                    "calls denied: {denied}, calls allowed: {allowed}, gate denial counter: {gate_denied}"
+                    "calls denied: {denied}, calls allowed: {allowed}, gate denial counter: {gate_denied}, {offer}"
                 ),
                 (allowed > 0).then_some(FailureClass::Policy),
             )

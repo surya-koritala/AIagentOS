@@ -595,3 +595,234 @@ async fn discovery_failure_does_not_stop_an_agent_from_running() {
     assert_eq!(info.context_window, None);
     kernel.stop_agent(agent.id).await.unwrap();
 }
+
+fn schema_tier() -> CapabilityOverrides {
+    CapabilityOverrides {
+        tool_calls: Some(false),
+        json_schema_output: Some(true),
+        ..Default::default()
+    }
+}
+
+const BOUNDED_SCHEMA: &str = r#"{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["title", "steps"],
+  "properties": {
+    "title": {"type": "string", "minLength": 1},
+    "steps": {"type": "array", "minItems": 1, "items": {"type": "string"}}
+  }
+}"#;
+
+async fn shaped(
+    kernel: &AgentKernelImpl,
+    agent: &AgentHandle,
+    request: &str,
+) -> Result<kernel::execution::AgentOutput, kernel::KernelError> {
+    let (events, _keep) = tokio::sync::mpsc::channel(64);
+    let shape = kernel::execution::TurnShape {
+        tools: Some(Vec::new()),
+        structured: Some(StructuredOutput::from_ordered_text("plan", BOUNDED_SCHEMA).unwrap()),
+    };
+    kernel
+        .send_message_shaped(agent.id, "plan it", request, shape, events)
+        .await
+}
+
+fn sent_schema(body: &Value) -> &Value {
+    &body["response_format"]["json_schema"]["schema"]
+}
+
+#[tokio::test]
+async fn a_server_that_refuses_schema_bounds_is_asked_once_more_without_them() {
+    let server = MockServer::start().await;
+    // Some constrained decoders reject length and count keywords outright.
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(|request: &Request| {
+            let body: Value = serde_json::from_slice(&request.body).unwrap_or_default();
+            if sent_schema(&body).to_string().contains("minItems") {
+                ResponseTemplate::new(400).set_body_json(json!({
+                    "error": {"message": "minItems is not supported in a response schema"}
+                }))
+            } else {
+                text(r#"{"title":"t","steps":["one"]}"#)
+            }
+        })
+        .mount(&server)
+        .await;
+    let (kernel, agent) =
+        kernel_with(&server, schema_tier(), ProviderToolSettings::default()).await;
+
+    let output = shaped(&kernel, &agent, "first").await.unwrap();
+    assert_eq!(output.content, r#"{"title":"t","steps":["one"]}"#);
+    let bodies = chat_bodies(&server).await;
+    assert_eq!(bodies.len(), 2, "one refusal, one retry");
+    assert_eq!(
+        sent_schema(&bodies[0])["properties"]["steps"]["minItems"],
+        1
+    );
+    let relaxed = sent_schema(&bodies[1]);
+    assert!(relaxed["properties"]["steps"].get("minItems").is_none());
+    assert!(relaxed["properties"]["title"].get("minLength").is_none());
+    // Only the bounds went: shape, order and strictness are what was asked.
+    assert_eq!(relaxed["required"], json!(["title", "steps"]));
+    assert_eq!(relaxed["additionalProperties"], false);
+    assert_eq!(bodies[1]["response_format"]["json_schema"]["strict"], true);
+
+    // The refusal is remembered for the session: no second refused request.
+    shaped(&kernel, &agent, "second").await.unwrap();
+    let bodies = chat_bodies(&server).await;
+    assert_eq!(bodies.len(), 3);
+    assert!(!sent_schema(&bodies[2]).to_string().contains("minItems"));
+}
+
+#[tokio::test]
+async fn a_schema_is_sent_in_its_declared_order_through_the_kernel() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(text(r#"{"title":"t","steps":["one"]}"#))
+        .mount(&server)
+        .await;
+    let (kernel, agent) =
+        kernel_with(&server, schema_tier(), ProviderToolSettings::default()).await;
+    shaped(&kernel, &agent, "first").await.unwrap();
+    let requests = server.received_requests().await.unwrap();
+    let request = requests
+        .iter()
+        .find(|request| request.url.path() == "/v1/chat/completions")
+        .unwrap();
+    let raw = String::from_utf8(request.body.clone()).unwrap();
+    // `title` is declared before `steps`; an alphabetical map would flip them.
+    let title = raw.find("\"title\":{").expect("title property");
+    let steps = raw.find("\"steps\":{").expect("steps property");
+    assert!(title < steps, "{raw}");
+}
+
+#[tokio::test]
+async fn a_reply_that_hit_the_output_limit_is_reported_as_truncated() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "choices": [{
+                "message": {"role": "assistant", "content": "{\"title\":\"t\",\"steps\":[\"on"},
+                "finish_reason": "length"
+            }],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
+        })))
+        .mount(&server)
+        .await;
+    let (kernel, agent) =
+        kernel_with(&server, schema_tier(), ProviderToolSettings::default()).await;
+    let output = shaped(&kernel, &agent, "first").await.unwrap();
+    assert!(output.truncated);
+}
+
+#[tokio::test]
+async fn the_offered_tool_names_are_what_the_model_is_sent() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(text("done"))
+        .mount(&server)
+        .await;
+    let (kernel, agent) = kernel_with(
+        &server,
+        CapabilityOverrides {
+            tool_calls: Some(true),
+            ..Default::default()
+        },
+        ProviderToolSettings::default(),
+    )
+    .await;
+    let offered = kernel.agent_offered_tool_names(agent.id).await.unwrap();
+    assert!(offered.contains(&"read_file".to_string()), "{offered:?}");
+    // Registered, but nothing drives a browser here, so never offered.
+    assert!(
+        !offered.iter().any(|tool| tool.starts_with("browser_")),
+        "{offered:?}"
+    );
+    assert!(kernel.tool_registry.has_tool("browser_navigate"));
+
+    kernel.send_message(agent.id, "hello").await.unwrap();
+    let body = &chat_bodies(&server).await[0];
+    let mut sent: Vec<String> = body["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["function"]["name"].as_str().unwrap().to_string())
+        .collect();
+    let mut offered = offered;
+    sent.sort();
+    offered.sort();
+    assert_eq!(sent, offered);
+}
+
+#[tokio::test]
+async fn an_agent_system_prompt_can_be_set_for_its_role() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(text("done"))
+        .mount(&server)
+        .await;
+    let (kernel, agent) =
+        kernel_with(&server, schema_tier(), ProviderToolSettings::default()).await;
+    kernel
+        .set_agent_system_prompt(agent.id, "You coordinate a working session.")
+        .await
+        .unwrap();
+    kernel.send_message(agent.id, "hello").await.unwrap();
+    let body = &chat_bodies(&server).await[0];
+    let system: Vec<&str> = body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|message| message["role"] == "system")
+        .filter_map(|message| message["content"].as_str())
+        .collect();
+    let system = system.join("\n");
+    assert!(
+        system.contains("You coordinate a working session."),
+        "{system}"
+    );
+    assert!(!system.contains("You are a helpful AI assistant"));
+}
+
+/// A reply slower than the turn watchdog's 30 s bound. Before the executor
+/// reported a provider wait as activity, the watchdog killed the agent
+/// mid-call and its next turn failed with "Invalid state transition from
+/// Stopped to Running" (seen on a live run with a slow hosted model).
+#[tokio::test]
+async fn a_provider_reply_slower_than_the_watchdog_bound_does_not_kill_the_agent() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(
+            text(r#"{"title":"t","steps":["one"]}"#).set_delay(std::time::Duration::from_secs(33)),
+        )
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(text(r#"{"title":"u","steps":["two"]}"#))
+        .mount(&server)
+        .await;
+    let (kernel, agent) =
+        kernel_with(&server, schema_tier(), ProviderToolSettings::default()).await;
+    let kernel = Arc::new(kernel);
+    let runtime = kernel.start_runtime();
+
+    let slow = shaped(&kernel, &agent, "slow").await.unwrap();
+    assert_eq!(slow.content, r#"{"title":"t","steps":["one"]}"#);
+    assert_ne!(
+        kernel.get_agent_status(agent.id).unwrap(),
+        kernel::AgentState::Stopped
+    );
+    let next = shaped(&kernel, &agent, "next").await.unwrap();
+    assert_eq!(next.content, r#"{"title":"u","steps":["two"]}"#);
+    runtime.stop();
+}

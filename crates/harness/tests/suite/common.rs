@@ -45,6 +45,8 @@ impl Call {
 pub enum Reply {
     /// Final text.
     Text(String),
+    /// Text cut off at the output-token limit (finish reason `length`).
+    Truncated(String),
     /// One tool call.
     Tool(&'static str, Value),
     /// A reply after a delay.
@@ -230,6 +232,16 @@ impl ScriptedSession {
                 Reply::Costing(cost, inner) => {
                     tokens = cost;
                     reply = *inner;
+                }
+                Reply::Truncated(content) => {
+                    break LlmResponse {
+                        content,
+                        finish_reason: Some("length".into()),
+                        tokens_used: tokens,
+                        usage: LlmUsage::reported(tokens / 2, tokens - tokens / 2, 0),
+                        tool_calls: Vec::new(),
+                        provider_metadata: None,
+                    };
                 }
                 Reply::Text(content) => {
                     let content = if bare {

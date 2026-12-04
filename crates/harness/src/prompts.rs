@@ -21,8 +21,22 @@ pub const REPORT: &str = include_str!("../prompts/report.md");
 pub const VERIFY: &str = include_str!("../prompts/verify.md");
 /// A repair step after a failed verification.
 pub const REPAIR_STEP: &str = include_str!("../prompts/repair_step.md");
-/// Ask for an unreadable reply again.
+/// Ask for an unusable reply again.
 pub const REPAIR: &str = include_str!("../prompts/repair.md");
+/// The orchestrator agent's system prompt.
+pub const SYSTEM: &str = include_str!("../prompts/system.md");
+
+/// The message that asks for an unusable reply again, saying what was wrong
+/// with it. `fenced` asks for the object in a fenced block (the form the
+/// phase prompts use); a schema-constrained reply is the bare object.
+pub fn repair(error: &str, fenced: bool) -> String {
+    let form = if fenced {
+        " in a ```json fenced block"
+    } else {
+        ""
+    };
+    fill(REPAIR, &[("error", error), ("form", form)])
+}
 
 /// Fill `{{name}}` placeholders. Values are inserted verbatim and are not
 /// rescanned, so a value cannot inject another placeholder.
@@ -65,6 +79,24 @@ mod tests {
             fill("a {{x}} b {{y}} c {{z}}", &[("x", "{{y}}"), ("y", "2")]),
             "a {{y}} b 2 c {{z}}"
         );
+    }
+
+    #[test]
+    fn the_repair_message_says_what_was_wrong_and_which_form_to_use() {
+        let fenced = repair("the plan has no steps", true);
+        assert!(fenced.starts_with("[orchestrator phase: repair]"));
+        assert!(fenced.contains("could not be used: the plan has no steps"));
+        assert!(fenced.contains("```json fenced block"));
+        let bare = repair("x", false);
+        assert!(!bare.contains("```"));
+        assert!(!bare.contains("{{"));
+    }
+
+    #[test]
+    fn the_system_prompt_describes_the_orchestrator_role() {
+        assert!(SYSTEM.contains("orchestrator"));
+        assert!(SYSTEM.contains("thinking phases"));
+        assert!(!SYSTEM.contains("helpful AI assistant"));
     }
 
     #[test]

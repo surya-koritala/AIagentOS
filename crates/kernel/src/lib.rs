@@ -5945,7 +5945,7 @@ impl AgentKernelImpl {
         executor.clear_event_channel();
         executor.set_turn_observer(None);
         drop(registration);
-        let result = self.complete_turn(agent_id, &executor, run_result).await;
+        let result = self.complete_turn(agent_id, executor, run_result).await;
         audit.finish(&result);
         result
     }
@@ -5955,7 +5955,7 @@ impl AgentKernelImpl {
     async fn complete_turn(
         &self,
         agent_id: AgentId,
-        executor: &AgentExecutor,
+        mut executor: tokio::sync::MutexGuard<'_, AgentExecutor>,
         run_result: Result<TurnResult, KernelError>,
     ) -> Result<AgentOutput, KernelError> {
         let output = match run_result? {

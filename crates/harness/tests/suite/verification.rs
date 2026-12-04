@@ -261,10 +261,23 @@ fn command_checks() -> Value {
     ])
 }
 
+/// The isolation the command-check tests give the main agent. Commands run
+/// only inside the native process sandbox, which exists on Linux alone;
+/// asking for it anywhere else fails when the sandbox is created. Other
+/// hosts therefore get the filesystem sandbox, where a command check must
+/// come back `not_verified` and nothing may be executed.
+fn command_isolation() -> kernel::IsolationLevel {
+    if cfg!(target_os = "linux") {
+        kernel::IsolationLevel::Process
+    } else {
+        kernel::IsolationLevel::Filesystem
+    }
+}
+
 #[tokio::test]
 async fn false_completion_is_caught_when_the_test_command_fails() {
     let rig = Rig::with_isolation(
-        kernel::IsolationLevel::Process,
+        command_isolation(),
         honest(command_checks(), "hello", |_| Reply::Text("?".into())),
     )
     .await;
@@ -285,11 +298,17 @@ async fn false_completion_is_caught_when_the_test_command_fails() {
     let note = by_id("c2");
     // Whatever the host offers, a command that did not succeed never passes.
     assert_ne!(tests.status, CheckStatus::Passed, "{tests:?}");
+    // Without the Linux process sandbox no command is ever executed.
+    #[cfg(not(target_os = "linux"))]
+    assert_eq!(note.status, CheckStatus::NotVerified, "{note:?}");
     if note.status == CheckStatus::NotVerified {
         // No process sandbox on this host: both are not verified, with the
         // reason, and the run is not reported as verified.
         assert_eq!(tests.status, CheckStatus::NotVerified);
         assert!(tests.evidence.contains("could not be run"), "{tests:?}");
+        assert!(note.evidence.contains("could not be run"), "{note:?}");
+        // Nothing ran unsandboxed: the second command would have written this.
+        assert!(!rig.workspace.join("leaked.txt").exists());
         assert_eq!(
             report.verification.unwrap().verdict,
             Verdict::PartiallyVerified
@@ -311,7 +330,7 @@ async fn false_completion_is_caught_when_the_test_command_fails() {
 #[tokio::test]
 async fn commands_are_not_run_without_the_separate_allowance() {
     let rig = Rig::with_isolation(
-        kernel::IsolationLevel::Process,
+        command_isolation(),
         honest(command_checks(), "hello", |_| Reply::Text("?".into())),
     )
     .await;

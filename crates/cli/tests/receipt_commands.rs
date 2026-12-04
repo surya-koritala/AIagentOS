@@ -220,6 +220,41 @@ async fn starlingsctl_receipt_round_trip_verifies_offline_and_detects_tampering(
     let exported = std::fs::read(&receipt_file).unwrap();
     assert!(!String::from_utf8_lossy(&exported).contains("second prompt"));
 
+    // An orchestrator verification record is signed with the same key under
+    // its own domain; `receipt verify` recognises the file and checks it.
+    let record = kernel::receipt::VerificationRecord {
+        schema_version: 0,
+        record_id: String::new(),
+        agent_id: String::new(),
+        conversation: "conversation".into(),
+        plan_version: 1,
+        plan_digest: "sha256:plan".into(),
+        done_digest: "sha256:done".into(),
+        verdict: "verified".into(),
+        repair_rounds: 0,
+        checks: vec![kernel::receipt::VerificationCheck {
+            id: "c1".into(),
+            kind: "file_exists".into(),
+            status: "passed".into(),
+            manual: false,
+            reason: "notes.txt exists".into(),
+            evidence: Vec::new(),
+        }],
+        verifier_agent_id: None,
+        verifier_provider_id: None,
+        verifier_model_id: None,
+        verifier_receipt_ids: Vec::new(),
+        files_changed: vec!["notes.txt".into()],
+        run_receipt_id: None,
+        run_receipt_hash: None,
+        created_at: String::new(),
+    };
+    let signed_record = kernel
+        .sign_verification_record(agent.parse().unwrap(), record)
+        .unwrap();
+    let record_file = directory.path().join("verification-record.json");
+    std::fs::write(&record_file, &signed_record.bytes).unwrap();
+
     // The server is gone for the offline half: verification needs only the
     // receipt file and the public key file.
     assert_success(&starlingsctl(&address, None, &["stop", &agent]), "stop");
@@ -245,6 +280,44 @@ async fn starlingsctl_receipt_round_trip_verifies_offline_and_detects_tampering(
     ]);
     assert_success(&as_json, "offline receipt verify --json");
     assert_eq!(parse_json(&as_json)["receipt_id"], receipt_id.as_str());
+
+    let record_checked = offline_starlingsctl(&[
+        "receipt",
+        "verify",
+        record_file.to_str().unwrap(),
+        "--public-key",
+        key_path,
+    ]);
+    assert_success(&record_checked, "offline verification record verify");
+    let record_summary = String::from_utf8_lossy(&record_checked.stdout).to_string();
+    assert!(
+        record_summary.contains("verdict   verified"),
+        "{record_summary}"
+    );
+    assert!(record_summary.contains("passed"), "{record_summary}");
+    assert!(record_summary.contains("signature OK"), "{record_summary}");
+    // A record whose verdict was edited no longer verifies.
+    let forged = String::from_utf8(signed_record.bytes.clone())
+        .unwrap()
+        .replace("\"status\":\"passed\"", "\"status\":\"failed\"");
+    assert_ne!(forged.as_bytes(), signed_record.bytes.as_slice());
+    let forged_file = directory.path().join("forged-record.json");
+    std::fs::write(&forged_file, forged).unwrap();
+    let record_rejected = offline_starlingsctl(&[
+        "receipt",
+        "verify",
+        forged_file.to_str().unwrap(),
+        "--public-key",
+        key_path,
+    ]);
+    assert!(!record_rejected.status.success(), "forged record verified");
+    assert!(record_rejected.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&record_rejected.stderr)
+            .contains("verification record verification FAILED"),
+        "{}",
+        String::from_utf8_lossy(&record_rejected.stderr)
+    );
 
     // Flip one byte inside the signed body.
     let mut tampered = exported.clone();

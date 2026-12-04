@@ -935,7 +935,12 @@ impl TurnDriver {
                 let body = ServerRequestBody::ToolApproval {
                     call_id: question.id.clone(),
                     tool: question.target_tool.clone(),
-                    arguments_summary: redacted_preview(&question.arguments),
+                    arguments_summary: approval_summary(
+                        &self.kernel,
+                        self.thread,
+                        &question.target_tool,
+                        &question.arguments,
+                    ),
                     arguments_digest: kernel::conversation::arguments_digest(&question.arguments),
                     action: Some(
                         kernel::syscall_gate::classify_tool(&question.target_tool)
@@ -1305,5 +1310,105 @@ impl TurnDriver {
                 }
             };
         }
+    }
+}
+
+/// Longest element name shown in an approval summary.
+const APPROVAL_TARGET_NAME_CHARS: usize = 80;
+
+/// What an approval request shows for one call: the masked arguments and,
+/// for a browser or desktop action, what the call resolves to right now.
+///
+/// The arguments of such a call are only an element ref (`{"ref":"e2"}`),
+/// which tells the person deciding nothing. The kernel's own preview names
+/// the action class, the deciding rule and the element.
+fn approval_summary(
+    kernel: &AgentKernelImpl,
+    agent: AgentId,
+    tool: &str,
+    arguments: &str,
+) -> String {
+    let summary = redacted_preview(arguments);
+    let Ok(parsed) = serde_json::from_str::<serde_json::Value>(arguments) else {
+        return summary;
+    };
+    let preview = kernel
+        .browser_action_preview(agent, tool, &parsed)
+        .or_else(|_| kernel.desktop_action_preview(agent, tool, &parsed));
+    match preview.ok().as_ref().and_then(describe_action) {
+        Some(target) => format!("{summary}\n  Target: {target}"),
+        None => summary,
+    }
+}
+
+/// One line for a classified browser or desktop action, or `None` when the
+/// preview names no class. Element text comes from a page or a window, so
+/// it is bounded, stripped of control characters and quoted.
+fn describe_action(preview: &serde_json::Value) -> Option<String> {
+    let class = preview.get("class")?.as_str()?;
+    let element = &preview["element"];
+    let text = |key: &str| {
+        element[key]
+            .as_str()
+            .unwrap_or_default()
+            .chars()
+            .filter(|character| !character.is_control())
+            .take(APPROVAL_TARGET_NAME_CHARS)
+            .collect::<String>()
+    };
+    let mut line = format!("{class} action");
+    let (role, name) = (text("role"), text("name"));
+    if !role.is_empty() || !name.is_empty() {
+        line.push_str(&format!(" on {role} {name:?}"));
+    }
+    let place = [text("page_host"), text("app")]
+        .into_iter()
+        .find(|place| !place.is_empty());
+    if let Some(place) = place {
+        line.push_str(&format!(" in {place}"));
+    }
+    if let Some(rule) = preview.get("rule").and_then(|rule| rule.as_str()) {
+        line.push_str(&format!(" (rule {rule})"));
+    }
+    Some(line)
+}
+
+#[cfg(test)]
+mod approval_summary_tests {
+    use super::describe_action;
+
+    #[test]
+    fn a_classified_action_names_its_class_element_and_place() {
+        let preview = serde_json::json!({
+            "class": "delete",
+            "rule": "delete.keyword",
+            "consequential": true,
+            "element": {"role": "button", "name": "Delete account", "page_host": "shop.example:8931"},
+        });
+        assert_eq!(
+            describe_action(&preview).as_deref(),
+            Some("delete action on button \"Delete account\" in shop.example:8931 (rule delete.keyword)")
+        );
+        let desktop = serde_json::json!({
+            "class": "delete",
+            "rule": "desktop.delete.keyword",
+            "element": {"role": "push button", "name": "Delete everything", "app": "kestrel-notes"},
+        });
+        assert_eq!(
+            describe_action(&desktop).as_deref(),
+            Some("delete action on push button \"Delete everything\" in kestrel-notes (rule desktop.delete.keyword)")
+        );
+    }
+
+    #[test]
+    fn element_text_is_bounded_and_cannot_forge_lines() {
+        let preview = serde_json::json!({
+            "class": "unknown",
+            "element": {"role": "button", "name": format!("ok\n  [y]es approved{}", "x".repeat(500))},
+        });
+        let line = describe_action(&preview).expect("a line");
+        assert!(!line.contains('\n'));
+        assert!(line.chars().count() < 140, "{line}");
+        assert_eq!(describe_action(&serde_json::json!({"element": {}})), None);
     }
 }

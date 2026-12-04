@@ -10,6 +10,32 @@ moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
 
+- Cloud deployment. Release tags push the qualified container images to
+  `ghcr.io/<owner>/<repo>` (`:<version>` and `:<version>-sandbox`), with
+  build provenance and the SPDX SBOM attached, and the release notes pin
+  both by digest. Pull requests and qualification runs still build without
+  pushing. New `runtime-sandbox` Dockerfile target with bubblewrap, git and
+  the egress forwarder, process isolation on; docs/SANDBOX.md lists the
+  container security options bwrap needs (not tested under gVisor or Kata).
+  docs/SERVER_QUICKSTART.md has a "Run it in the cloud" section.
+- Managed workspaces live under `[sandbox] workspace_root` (default
+  `<data_dir>/workspaces`, entrypoint `STARLINGS_WORKSPACE_ROOT`) instead of
+  the system temp directory, and an agent is re-attached to its workspace
+  after a restart. Workspaces already recorded under the old temp root are
+  still re-attached.
+- Conversation turns survive a `starlings-server` restart on the same data
+  directory. A turn waiting on a question or a tool approval asks again with
+  the same request id and continues when answered; only the turn's owner may
+  answer. A plan approval is asked again, never honoured from before the
+  restart. A turn that was generating ends `interrupted`.
+- Receipt signing key outside the data directory: `[receipts]
+  signing_key_path` (entrypoint `STARLINGS_RECEIPT_SIGNING_KEY_PATH`) loads
+  an Ed25519 PKCS#8 key and refuses a file others can read, a symlink or a
+  non-regular file. `starlingsctl receipt keygen` creates one. A
+  `ReceiptKeyBackend` trait lets a KMS sign without exposing its key. Every
+  signing key used is recorded, so receipts signed before a rotation still
+  verify.
+
 - `ui_locate` coordinates: the grounding request states the image size and
   one coordinate convention, and replies are converted to pixels in one
   place. New `[desktop.grounding] coordinate_format` (`auto`, the default,

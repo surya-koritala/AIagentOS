@@ -18,7 +18,7 @@ RUSTDOCFLAGS="-D warnings" cargo doc --workspace --exclude tauri-app --no-deps -
 mdbook build docs
 cargo build --workspace --exclude tauri-app --all-features --locked
 cargo test --workspace --exclude tauri-app --locked
-cargo deny check advisories bans licenses sources
+cargo deny --all-features check advisories bans licenses sources
 
 (
   cd crates/tauri-app/ui

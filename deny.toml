@@ -1,31 +1,42 @@
 # cargo-deny policy used by the blocking CI supply-chain gate.
 [advisories]
 yanked = "deny"
-# These are informational "unmaintained" notices in transitive dependencies,
-# not vulnerability advisories. Each has no patched release on its current
-# parent dependency path. Keeping the exact IDs here means a newly introduced
-# maintenance advisory still fails this gate and must be reviewed explicitly.
+# Report unmaintained crates anywhere in the graph, not only direct
+# dependencies. Stated explicitly because the default differs between
+# cargo-deny releases, and CI and a local run should agree.
+unmaintained = "all"
+# CI runs this policy with `--all-features` (the cargo-deny action default), so
+# optional stacks such as the local-inference adapter are checked too. Run
+# `cargo deny --all-features check advisories bans licenses sources` locally.
+#
+# Every entry names one advisory, why it cannot be fixed by an upgrade today,
+# and when to look again. A new advisory still fails the gate.
 ignore = [
-  { id = "RUSTSEC-2024-0413", reason = "Transitive GTK3 dependency of Tauri 2 on Linux; no safe upgrade exists." },
-  { id = "RUSTSEC-2024-0416", reason = "Transitive GTK3 dependency of Tauri 2 on Linux; no safe upgrade exists." },
-  { id = "RUSTSEC-2024-0412", reason = "Transitive GTK3 dependency of Tauri 2 on Linux; no safe upgrade exists." },
-  { id = "RUSTSEC-2024-0418", reason = "Transitive GTK3 dependency of Tauri 2 on Linux; no safe upgrade exists." },
-  { id = "RUSTSEC-2024-0411", reason = "Transitive GTK3 dependency of Tauri 2 on Linux; no safe upgrade exists." },
-  { id = "RUSTSEC-2024-0417", reason = "Transitive GTK3 dependency of Tauri 2 on Linux; no safe upgrade exists." },
-  { id = "RUSTSEC-2024-0414", reason = "Transitive GTK3 dependency of Tauri 2 on Linux; no safe upgrade exists." },
-  { id = "RUSTSEC-2024-0415", reason = "Transitive GTK3 dependency of Tauri 2 on Linux; no safe upgrade exists." },
-  { id = "RUSTSEC-2024-0420", reason = "Transitive GTK3 dependency of Tauri 2 on Linux; no safe upgrade exists." },
-  { id = "RUSTSEC-2024-0419", reason = "Transitive GTK3 dependency of Tauri 2 on Linux; no safe upgrade exists." },
+  # Informational "unmaintained" notices with no patched release.
   { id = "RUSTSEC-2024-0370", reason = "Transitive proc-macro-error dependency of GTK3; no safe upgrade exists." },
   { id = "RUSTSEC-2025-0081", reason = "Transitive URL parsing dependency of Tauri 2; upstream migration is required." },
   { id = "RUSTSEC-2025-0075", reason = "Transitive URL parsing dependency of Tauri 2; upstream migration is required." },
   { id = "RUSTSEC-2025-0080", reason = "Transitive URL parsing dependency of Tauri 2; upstream migration is required." },
   { id = "RUSTSEC-2025-0100", reason = "Transitive URL parsing dependency of Tauri 2; upstream migration is required." },
   { id = "RUSTSEC-2025-0098", reason = "Transitive URL parsing dependency of Tauri 2; upstream migration is required." },
-  { id = "RUSTSEC-2025-0052", reason = "Transitive async-std dependency of the optional Chromium adapter; no patched release exists." },
-  { id = "RUSTSEC-2025-0057", reason = "Transitive fxhash dependency of the optional web-scraping adapter; no patched release exists." },
   { id = "RUSTSEC-2025-0119", reason = "Transitive number_prefix dependency of the optional local-inference stack; no patched release exists." },
   { id = "RUSTSEC-2024-0436", reason = "Transitive paste dependency of the optional local-inference stack; upstream migration is required." },
+  { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained and has no patched release; it is used in 87 source files and by the pinned openraft 0.9, so the move to jiff or time is tracked separately. Review by 2027-03-04." },
+  { id = "RUSTSEC-2026-0370", reason = "zvariant was folded into zbus 6; atspi 0.30 and the keyring secret-service store still require zbus 5 and have no release on zbus 6. Review by 2027-03-04." },
+  { id = "RUSTSEC-2026-0371", reason = "zbus_names was folded into zbus 6; atspi 0.30 and the keyring secret-service store still require zbus 5 and have no release on zbus 6. Review by 2027-03-04." },
+  { id = "RUSTSEC-2026-0372", reason = "zvariant_derive was folded into zbus 6; atspi 0.30 and the keyring secret-service store still require zbus 5 and have no release on zbus 6. Review by 2027-03-04." },
+  # zip 4.6.1 vulnerabilities, fixed only in zip 9. zip 4 is a Windows-only
+  # dependency of tauri-plugin-updater 2.10.1 (pinned by the desktop release
+  # check); the first updater release on zip 9 is 2.14.1, which needs Tauri 2.12.
+  # The updater opens an archive only after the whole download has passed the
+  # embedded minisign key, and releases ship bare installers
+  # (`createUpdaterArtifacts`), not zip archives.
+  { id = "RUSTSEC-2026-0367", reason = "zip 4 via the pinned desktop updater: Unix permission bits only, and zip 4 is built for Windows only; the archive is signature-checked first. Fix is the updater 2.14.1 / Tauri 2.12 upgrade. Review by 2027-03-04." },
+  { id = "RUSTSEC-2026-0368", reason = "zip 4 via the pinned desktop updater: extraction runs only on a payload already verified against the embedded minisign key. Fix is the updater 2.14.1 / Tauri 2.12 upgrade. Review by 2027-03-04." },
+  { id = "RUSTSEC-2026-0369", reason = "zip 4 via the pinned desktop updater: Unix permissions only, and zip 4 is built for Windows only; ZipStreamReader is not used. Fix is the updater 2.14.1 / Tauri 2.12 upgrade. Review by 2027-03-04." },
+  { id = "RUSTSEC-2026-0429", reason = "zip 4 via the pinned desktop updater: extraction runs only on a payload already verified against the embedded minisign key. Fix is the updater 2.14.1 / Tauri 2.12 upgrade. Review by 2027-03-04." },
+  { id = "RUSTSEC-2026-0545", reason = "zip 4 via the pinned desktop updater: the updater builds zip without the aes-crypto feature, so the AES reader is not compiled. Fix is the updater 2.14.1 / Tauri 2.12 upgrade. Review by 2027-03-04." },
+  { id = "RUSTSEC-2026-0548", reason = "zip 4 via the pinned desktop updater: ZipStreamReader is not used; the updater calls ZipArchive::extract only. Fix is the updater 2.14.1 / Tauri 2.12 upgrade. Review by 2027-03-04." },
 ]
 
 [licenses]
@@ -45,6 +56,15 @@ allow = [
   "Unlicense",
   "Zlib",
 ]
+
+# sqlcipher-src carries the SQLCipher amalgamation that libsqlite3-sys builds
+# for `bundled-sqlcipher`. Its expression adds the SQLite blessing (a public
+# domain dedication) and WTFPL (the libtomcrypt sources it ships; they are not
+# compiled here, because `bundled-sqlcipher-vendored-openssl` selects OpenSSL).
+# Allowed for this one crate only, not workspace-wide.
+[[licenses.exceptions]]
+crate = "sqlcipher-src"
+allow = ["blessing", "WTFPL"]
 
 [bans]
 multiple-versions = "warn"

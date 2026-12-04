@@ -1999,16 +1999,19 @@ fn sqlcipher_export_to_file(
     source
         .query_row(export_sql, [], |_| Ok(()))
         .map_err(|error| storage_error(format!("portable SQLCipher export failed: {error}")))?;
-    let attached = rusqlite::DatabaseName::Attached(database_name);
     source
-        .pragma_update(Some(attached), "application_id", metadata.application_id)
+        .pragma_update(
+            Some(database_name),
+            "application_id",
+            metadata.application_id,
+        )
         .map_err(|error| {
             storage_error(format!(
                 "failed to preserve portable storage application id: {error}"
             ))
         })?;
     source
-        .pragma_update(Some(attached), "user_version", metadata.schema_version)
+        .pragma_update(Some(database_name), "user_version", metadata.schema_version)
         .map_err(|error| {
             storage_error(format!(
                 "failed to preserve portable storage schema version: {error}"
@@ -2090,22 +2093,14 @@ fn encrypt_portable_payload(
         )
         .map_err(|error| storage_error(format!("portable SQLCipher import failed: {error}")))?;
     bridge
-        .pragma_update(
-            Some(rusqlite::DatabaseName::Attached("encrypted")),
-            "application_id",
-            metadata.application_id,
-        )
+        .pragma_update(Some("encrypted"), "application_id", metadata.application_id)
         .map_err(|error| {
             storage_error(format!(
                 "failed to preserve imported storage application id: {error}"
             ))
         })?;
     bridge
-        .pragma_update(
-            Some(rusqlite::DatabaseName::Attached("encrypted")),
-            "user_version",
-            metadata.schema_version,
-        )
+        .pragma_update(Some("encrypted"), "user_version", metadata.schema_version)
         .map_err(|error| {
             storage_error(format!(
                 "failed to preserve imported storage schema version: {error}"

@@ -48,6 +48,7 @@ crates/
   kernel/      # The OS kernel — 50+ modules, each maps to a Linux subsystem
   adapters/    # LLM provider adapters (Azure OpenAI, OpenAI, Anthropic, local Ollama)
   resources/   # Resource providers (filesystem, network, application)
+  harness/     # User-space orchestrator (package `starlings-harness`): understand → plan → report → approval
   cli/         # `starlings` binary — headless terminal client
   tauri-app/   # Desktop app (Rust backend + Svelte/Vite frontend)
 tests/         # Property-based + e2e tests (proptest, wiremock); package name `integration-tests`
@@ -75,6 +76,7 @@ When adding a new subsystem, wire it through `AgentKernelImpl::with_context_mana
 
 0. **Declaration check** — the tool must have a validated security declaration; unknown or undeclared tools fail closed.
 1. **Namespace visibility** — if the tool is tagged with a namespace, the calling agent must be a member; `NotInNamespace` otherwise. Untagged tools are global.
+   - **Run mode (lockdown)** — an agent in research mode (see Harness below) may only call tools whose declaration is read-only until its plan is approved; `ChangeRequiresPlanApproval` otherwise. Agents with no run mode are unaffected. This stage runs before the capability check, so no capability lifts it.
 2. **Capability check** — the validated declaration supplies the required capabilities (for example, `http_get` requires `CAP_NET_ACCESS`); `MissingCapability` otherwise.
 3. **MAC check** — `MacEngine::check(pid, action, resource)`; `MacDeny` if the policy returns Deny.
 4. **Approval check** — tools with a non-`None` approval policy require an exact, single-use grant.
@@ -87,6 +89,15 @@ Tool authorization does **not** charge provider tokens: its payload estimate is 
 The gate maintains a translation table from kernel `Uuid` agent IDs to `agent_struct::AgentId` (u64 "PIDs") so the older OS-style subsystems (which use u64) can talk to the newer kernel orchestrator (which uses Uuid) without either side changing. Capabilities are derived from the `permission_profile` string at agent creation via `caps_for_profile` in `lib.rs`. The contract is locked by the `tests/src/os_enforcement.rs` and `tests/src/gate_adversarial_props.rs` suites (declaration/namespace/capability/MAC/approval/membership ordering, namespace isolation for both tools and IPC, provider-quota separation, and scheduler `pick_next` honoring nice values) — if those tests fail, the OS framing is broken.
 
 When adding a new tool, **classify it in `syscall_gate::classify_tool`** so it inherits the right action label and capability requirement. Don't bypass the gate from new code paths.
+
+### Harness (user-space orchestrator)
+
+`crates/harness` drives one request through Triage → Understand → DefineDone → Plan → Research → Report → AwaitApproval → Execute → Verify → Final (see `docs/HARNESS.md`). It is user space: it talks to the kernel only through `harness::KernelPort`, and it must stay out of the kernel crate. The rule it exists for, **research runs, changes wait for approval**, is enforced by the gate's run-mode stage (`crates/kernel/src/syscall_gate/run_mode.rs`), not by prompts: approvals are bound to `(conversation, plan_version, digest)` and never survive a plan change or a restart. Sub-agents are created with `AgentKernelImpl::spawn_supervised_agent` (`crates/kernel/src/supervisor.rs`), which attenuates capabilities and gives each its own cgroup. Session documents (`brief.md`, `done.md`, `plan.md`, `findings.md`, `decisions.md`, `log.md`) live in the agent's KV data under `session:<conversation>:` and are mirrored to `<workspace>/.starlings/session/`. Prompts are files in `crates/harness/prompts/`. Tests use a scripted in-process model (`crates/harness/tests/suite/common.rs`); nothing has been run against a live model.
+
+```bash
+cargo test --package starlings-harness
+cargo run --package starlings-cli -- --orchestrate
+```
 
 ### Linux → Starlings mapping (load-bearing convention)
 

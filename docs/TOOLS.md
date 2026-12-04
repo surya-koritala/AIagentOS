@@ -33,6 +33,7 @@ UPDATE_TOOL_DOCS=1 cargo test -p starlings-kernel --lib tool_reference_doc
 | Tool | Purpose | Action | Capability | Approval | Read-only | Core |
 |---|---|---|---|---|---|---|
 | `apply_patch` | Change several files at once; if any operation fails nothing is changed | write | CAP_FILE_WRITE | none | no | yes |
+| `ask_parent` | Ask the agent that gave you this task one question when you cannot proceed without it | ipc | none | none | yes | no |
 | `ask_user` | Ask the user one question when you cannot proceed without their decision | ipc | none | none | yes | yes |
 | `browse_url` | Fetch a URL and extract readable text content (HTML stripped) | net | CAP_NET_ACCESS | none | yes | no |
 | `check_inbox` | Receive the next pending message from your agent inbox (empty if none) | ipc | none | none | no | yes |
@@ -65,6 +66,7 @@ UPDATE_TOOL_DOCS=1 cargo test -p starlings-kernel --lib tool_reference_doc
 | `run_command` | Run a program in the sandbox | exec | CAP_EXEC | user | no | yes |
 | `search_files` | Search for files matching a pattern recursively in a directory | exec | CAP_EXEC | none | no | no |
 | `send_agent_message` | Send a JSON message to another agent by its agent id | ipc | none | none | no | yes |
+| `spawn_agent` | Delegate one self-contained task to a sub-agent and get its result | ipc | none | none | yes | no |
 | `stat_path` | Read bounded file or directory metadata inside your workspace | read | none | none | yes | no |
 | `todo_read` | Read your todo list | read | none | none | yes | yes |
 | `todo_write` | Replace your todo list (your working plan) | write | CAP_FILE_WRITE | none | no | yes |
@@ -160,6 +162,16 @@ agent's sandbox network allowlist, as for `http_get`. Results carry
 is stored in the agent's durable KV data, so it survives a kernel restart and a
 resumed session. It is one list per agent, not per conversation. The key is
 reserved: `kv_put` and `kv_get` cannot touch it.
+
+## Asking the parent and delegating
+
+`ask_parent { question, context }` and `spawn_agent { task, role, read_only }`
+are for agents that run under the orchestrator (`docs/HARNESS.md`). For a
+supervised agent the turn pauses at the call and the orchestrator supplies the
+result: the parent's answer, or the sub-agent's report. For any other agent
+they return at once with a result saying nobody is supervising, and change
+nothing. `spawn_agent` is subject to the orchestrator's depth and fan-out
+limits; a refused request tells the model to do the task itself.
 
 ## Asking the user
 

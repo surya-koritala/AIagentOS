@@ -384,6 +384,10 @@ fn classify_result(r: &Result<u64, GateDenial>) -> Expected {
             // The oracle's cases never place the agent in research mode.
             panic!("unexpected run-mode denial for an agent with no run mode");
         }
+        Err(GateDenial::OutsideSkillDeclaration { .. }) => {
+            // The oracle's cases never load a skill.
+            panic!("unexpected skill restriction for an agent that loaded no skill");
+        }
     }
 }
 

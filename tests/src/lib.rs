@@ -131,3 +131,6 @@ mod client_conformance;
 
 #[cfg(test)]
 mod client_metrics_parity;
+
+#[cfg(test)]
+mod skills;

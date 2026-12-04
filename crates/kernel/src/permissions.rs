@@ -445,6 +445,10 @@ impl PermissionManager {
             (ResourceType::Network, "fetch" | "search") => "get",
             (ResourceType::Memory, "todo_read") => "kv_get",
             (ResourceType::Memory, "todo_write") => "kv_put",
+            // Reading a skill is a memory read and proposing one is a memory
+            // write; no profile gets skills that it could not get memory for.
+            (ResourceType::Memory, "skill_load" | "skill_file") => "query",
+            (ResourceType::Memory, "skill_propose") => "store",
             _ => operation,
         };
         for rule in &profile.rules {

@@ -80,6 +80,9 @@ UPDATE_TOOL_DOCS=1 cargo test -p starlings-kernel --lib tool_reference_doc
 | `run_command` | Run a program in the sandbox | exec | CAP_EXEC | user | no | yes |
 | `search_files` | Search for files matching a pattern recursively in a directory | exec | CAP_EXEC | none | no | no |
 | `send_agent_message` | Send a JSON message to another agent by its agent id | ipc | none | none | no | yes |
+| `skill` | Read a skill (a reusable procedure) by name | read | none | none | yes | no |
+| `skill_propose` | Draft a skill from a procedure that worked | write | CAP_FILE_WRITE | none | no | no |
+| `skill_read` | Read one bundled reference file of a skill | read | none | none | yes | no |
 | `spawn_agent` | Delegate one self-contained task to a sub-agent and get its result | ipc | none | none | yes | no |
 | `stat_path` | Read bounded file or directory metadata inside your workspace | read | none | none | yes | no |
 | `todo_read` | Read your todo list | read | none | none | yes | yes |
@@ -186,6 +189,18 @@ result: the parent's answer, or the sub-agent's report. For any other agent
 they return at once with a result saying nobody is supervising, and change
 nothing. `spawn_agent` is subject to the orchestrator's depth and fan-out
 limits; a refused request tells the model to do the task itself.
+
+## Skills
+
+`skill { name }` returns the body of an installed skill and
+`skill_read { name, path, offset }` returns one of its files. Both are
+read-only and return data with a provenance header; untrusted content is
+wrapped in `<<<UNVERIFIED_SKILL_CONTENT` markers. They are offered only when
+the agent can see an enabled skill. `skill_propose { name, description, body }`
+stores a disabled, untrusted proposal and is offered only with
+`[skills] offer_propose = true`. Loading a skill grants nothing and, for an
+untrusted skill, narrows the rest of the turn to read-only tools plus the
+tools the skill declared. See `docs/SKILLS.md`.
 
 ## Asking the user
 

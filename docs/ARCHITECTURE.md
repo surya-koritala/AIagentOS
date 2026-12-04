@@ -134,6 +134,7 @@ which CI verifies against every public kernel module.
 | SDK-backed `crates/cli/src/bin/starlingsctl.rs`, `agentps`, `procfs`, `observability`, `event_loop`, `sysctl` | typed control, audit, events, tunables | `operator-control` |
 | `syscall_server`, `mcp`, `mcp_server`; experimental `syscall_interface` | Versioned JSON/TLS ABI and MCP; numbered prototype outside v1 | `syscall-vfs`, `wire-protocol` |
 | `agentpkg`, `package`, `agent_package`, `marketplace`, `agent_hub`, `tool_registry_share` | apt-like packages and registry | `package-trust` |
+| `skills` | Loadable modules with module signing: signed procedures that load as data and can only narrow a turn (`docs/SKILLS.md`) | `orchestrator-harness` |
 | `execution` | resumable think→act→observe loop | `turn-checkpoints` |
 | `browser` | Device class with a pluggable low-level driver (as `drivers/input`): per-agent browser sessions, action classifier, egress proxy. The DevTools driver lives in `resources::cdp`. See [COMPUTER_CONTROL.md](COMPUTER_CONTROL.md) | `tool-governance` |
 | `connector`, `memory_manager`, `models` | LLM/model/retrieval backends | `llm-memory-backends` |

@@ -22,6 +22,8 @@ pub mod providers;
 pub mod questions;
 /// The interactive session's `/checkpoints`, `/rewind` and `/undo` commands.
 pub mod rewind;
+/// `starlingsctl skill ...`: pack, sign, verify, install and manage skills.
+pub mod skill_commands;
 
 /// An authenticated (or deliberately unauthenticated) `starlingsctl` session.
 ///

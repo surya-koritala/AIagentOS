@@ -1146,6 +1146,10 @@ pub struct Config {
     /// stored automatically (off by default). See `docs/MEMORY.md`.
     #[serde(default)]
     pub memory: crate::context::MemoryConfig,
+    /// Skills: the prompt's skill list and whether loading a skill restricts
+    /// the turn to the tools it declared. See `docs/SKILLS.md`.
+    #[serde(default)]
+    pub skills: crate::skills::SkillConfig,
     /// Mandatory Access Control: when true (the production default), the
     /// syscall gate's MAC stage enforces `mac_rules` (default-deny on no match).
     /// Setting this false is an explicit local-operator escape hatch and emits
@@ -1509,6 +1513,7 @@ impl Default for Config {
             permission_profile: default_permission_profile(),
             budgets: BudgetConfig::default(),
             memory: crate::context::MemoryConfig::default(),
+            skills: crate::skills::SkillConfig::default(),
             mac_enforcing: default_mac_enforcing(),
             mac_rules: default_mac_rules(),
             policy_file: None,

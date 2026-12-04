@@ -97,6 +97,12 @@ pub enum PackageFileKind {
     Prompt,
     Asset,
     Policy,
+    /// A file of an Agent Skill (`SKILL.md`, its optional `skill.toml`, and
+    /// bundled `scripts/`, `references/` and `assets/` files). A package whose
+    /// files include a `SKILL.md` of this kind is a skill package; see
+    /// [`crate::skills`]. Appended last so archives written before the kind
+    /// existed keep their canonical file order.
+    Skill,
 }
 
 /// One archive entry. Paths are relative canonical slash-separated paths.
@@ -220,6 +226,22 @@ impl PackageSigningKey {
         use ring::signature::KeyPair;
         self.key_pair.public_key().as_ref().to_vec()
     }
+}
+
+/// The content of an archive whose envelope, digest, canonical form and
+/// payload rules were checked but whose **signature was not**, because no
+/// trust root for its key is known. Nothing in it is authenticated: the signer
+/// fields are only what the archive claims.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnverifiedPackage {
+    /// The decoded payload.
+    pub payload: PackagePayload,
+    /// SHA-256 of the payload bytes, hex.
+    pub digest: String,
+    /// Key id the archive claims to be signed with.
+    pub claimed_key_id: String,
+    /// Publisher the archive claims.
+    pub claimed_publisher: String,
 }
 
 /// A package that has passed envelope, digest, signature, schema, and content
@@ -373,6 +395,40 @@ impl PackageArchive {
             digest: hex_encode(actual.as_ref()),
             key_id: envelope.key_id.to_string(),
             publisher: envelope.publisher.to_string(),
+        })
+    }
+
+    /// Decode an archive **without verifying its signature**. The envelope,
+    /// the payload digest, the canonical form and every payload rule are
+    /// checked, so a truncated or bit-flipped archive is still refused, but
+    /// the result says nothing about who made it. Callers must treat the
+    /// content as untrusted; the registry never uses this path.
+    pub fn inspect_unverified(archive: &[u8]) -> Result<UnverifiedPackage, PackageError> {
+        let envelope = parse_envelope(archive)?;
+        let actual = digest::digest(&digest::SHA256, envelope.payload);
+        if !constant_time_equal(actual.as_ref(), envelope.checksum) {
+            return Err(PackageError::Integrity);
+        }
+        let payload: PackagePayload = serde_json::from_slice(envelope.payload)
+            .map_err(|error| PackageError::Invalid(error.to_string()))?;
+        let mut canonical = payload.clone();
+        normalize_payload(&mut canonical);
+        if canonical != payload {
+            return Err(PackageError::Invalid(
+                "package payload is not canonical".into(),
+            ));
+        }
+        validate_payload(&payload)?;
+        if payload.package.publisher != envelope.publisher {
+            return Err(PackageError::Invalid(
+                "claimed publisher does not match payload publisher".into(),
+            ));
+        }
+        Ok(UnverifiedPackage {
+            payload,
+            digest: hex_encode(actual.as_ref()),
+            claimed_key_id: envelope.key_id.to_string(),
+            claimed_publisher: envelope.publisher.to_string(),
         })
     }
 
@@ -585,7 +641,7 @@ fn validate_payload(payload: &PackagePayload) -> Result<(), PackageError> {
     Ok(())
 }
 
-fn validate_archive_path(path: &str) -> Result<(), PackageError> {
+pub(crate) fn validate_archive_path(path: &str) -> Result<(), PackageError> {
     if path.is_empty()
         || path.len() > 512
         || path.starts_with('/')
@@ -605,7 +661,7 @@ fn validate_archive_path(path: &str) -> Result<(), PackageError> {
     Ok(())
 }
 
-fn validate_identity(label: &str, value: &str) -> Result<(), PackageError> {
+pub(crate) fn validate_identity(label: &str, value: &str) -> Result<(), PackageError> {
     if value.is_empty()
         || value.len() > 128
         || value
@@ -621,7 +677,7 @@ fn validate_package_name(value: &str) -> Result<(), PackageError> {
     validate_identity("package name", value)
 }
 
-fn validate_capability(value: &str) -> Result<(), PackageError> {
+pub(crate) fn validate_capability(value: &str) -> Result<(), PackageError> {
     if value.is_empty()
         || value.len() > 128
         || value.chars().any(|character| {
@@ -657,7 +713,7 @@ fn constant_time_equal(left: &[u8], right: &[u8]) -> bool {
         == 0
 }
 
-fn hex_encode(bytes: &[u8]) -> String {
+pub(crate) fn hex_encode(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut encoded = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
@@ -924,6 +980,26 @@ impl PackageRegistry {
             Some(&input.key_id),
         )?;
         transaction.commit().map_err(persistence)
+    }
+
+    /// The stored trust record for `key_id`, whatever its status, or `None`
+    /// when the tenant has never been told about the key.
+    pub fn trusted_key(
+        &self,
+        tenant_id: &str,
+        key_id: &str,
+    ) -> Result<Option<PackageTrustKey>, PackageError> {
+        validate_identity("tenant id", tenant_id)?;
+        let conn = self
+            .store
+            .conn
+            .lock()
+            .map_err(|_| PackageError::Persistence("database lock poisoned".into()))?;
+        match read_trust_key(&conn, tenant_id, key_id) {
+            Ok(key) => Ok(Some(key)),
+            Err(PackageError::Untrusted) => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     pub fn revoke_key(
@@ -1693,7 +1769,7 @@ fn validate_scope(tenant_id: &str, actor: &str) -> Result<(), PackageError> {
     validate_identity("actor", actor)
 }
 
-fn read_trust_key(
+pub(crate) fn read_trust_key(
     connection: &rusqlite::Connection,
     tenant_id: &str,
     key_id: &str,
@@ -1819,7 +1895,7 @@ fn append_transparency(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn write_audit(
+pub(crate) fn write_audit(
     transaction: &Transaction<'_>,
     tenant_id: &str,
     actor: &str,
@@ -2033,7 +2109,7 @@ fn installed_from_row(
     })
 }
 
-fn persistence(error: rusqlite::Error) -> PackageError {
+pub(crate) fn persistence(error: rusqlite::Error) -> PackageError {
     PackageError::Persistence(error.to_string())
 }
 

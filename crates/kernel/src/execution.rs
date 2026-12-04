@@ -1467,6 +1467,8 @@ impl AgentExecutor {
         // A new user message starts a clean turn: nothing untrusted has
         // entered the context yet.
         self.set_turn_taint(None);
+        // A skill restriction lasts for one turn; a new user message lifts it.
+        self.syscall_gate.clear_skill_scope(self.agent_id);
         // Add the relevant long-term memory as a labelled, bounded block:
         // trusted entries first, everything else inside a delimited data block
         // that says it is unverified and not instructions.
@@ -1485,6 +1487,14 @@ impl AgentExecutor {
                     self.messages.push(StandardMessage::system(block));
                 }
             }
+        }
+
+        // List the agent's enabled skills by name and description only; the
+        // body is read on demand with the `skill` tool.
+        if let Some(block) = crate::skills::SkillStore::from_store(self.context_manager.clone())
+            .prompt_block(self.agent_id)
+        {
+            self.messages.push(StandardMessage::system(block));
         }
 
         // Inject applicable correction rules
@@ -1518,8 +1528,55 @@ impl AgentExecutor {
     /// turn-boundary granularity across local and hosted backends.
     pub async fn run_resumable(&mut self, user_message: &str) -> Result<TurnResult, KernelError> {
         self.prepare_turn(user_message).await;
-        self.drive_loop(user_message.to_string(), 0, 0, UsageTelemetry::default())
-            .await
+        let result = self
+            .drive_loop(user_message.to_string(), 0, 0, UsageTelemetry::default())
+            .await;
+        self.end_skill_scope(&result);
+        result
+    }
+
+    /// Lift the turn's skill restriction when the turn is over. A paused turn
+    /// keeps it: the same turn continues on resume.
+    fn end_skill_scope(&self, result: &Result<TurnResult, KernelError>) {
+        if !matches!(result, Ok(TurnResult::Paused(_))) {
+            self.syscall_gate.clear_skill_scope(self.agent_id);
+        }
+    }
+
+    /// After a successful `skill` call, narrow the rest of the turn when the
+    /// skill (or the configuration) asks for it. This can only take tools
+    /// away; see `SyscallGate::restrict_to_skill_tools`.
+    fn apply_skill_scope(&self, skill: &str) {
+        let store = crate::skills::SkillStore::from_store(self.context_manager.clone());
+        if let Some(tools) = store.turn_restriction(self.agent_id, skill) {
+            self.syscall_gate
+                .restrict_to_skill_tools(self.agent_id, skill, tools);
+        }
+    }
+
+    /// Re-install the skill restriction of a resumed turn from its messages:
+    /// every `skill` call the model made since the last user message.
+    fn restore_skill_scope(&self) {
+        self.syscall_gate.clear_skill_scope(self.agent_id);
+        let start = self
+            .messages
+            .iter()
+            .rposition(|message| message.role == "user")
+            .map_or(0, |index| index + 1);
+        let loaded: Vec<String> = self.messages[start..]
+            .iter()
+            .flat_map(|message| message.tool_calls.iter().flatten())
+            .filter(|call| self.tool_registry.is_skill_load_tool(&call.name))
+            .filter_map(|call| {
+                call.arguments
+                    .get("name")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_string)
+            })
+            .collect();
+        for skill in loaded {
+            self.apply_skill_scope(&skill);
+        }
     }
 
     /// Resume a turn from a checkpoint and drive it to completion (it can itself
@@ -1548,6 +1605,7 @@ impl AgentExecutor {
                 checkpoint.user_message.as_bytes(),
             ));
         }
+        self.restore_skill_scope();
         // If a streaming backend paused mid-token, the partial assistant text is
         // re-seeded as context so the continuation can build on it. Hosted APIs
         // never populate this (see GenerationCheckpoint docs), so this is a
@@ -1556,13 +1614,16 @@ impl AgentExecutor {
             self.messages
                 .push(StandardMessage::assistant(&checkpoint.partial_content));
         }
-        self.drive_loop(
-            checkpoint.user_message,
-            checkpoint.tool_calls_made,
-            checkpoint.tokens_used,
-            checkpoint.usage,
-        )
-        .await
+        let result = self
+            .drive_loop(
+                checkpoint.user_message,
+                checkpoint.tool_calls_made,
+                checkpoint.tokens_used,
+                checkpoint.usage,
+            )
+            .await;
+        self.end_skill_scope(&result);
+        result
     }
 
     /// The core think→act→observe loop, shared by the fresh and resume paths.
@@ -1591,6 +1652,22 @@ impl AgentExecutor {
             .tool_registry
             .offered_definitions_for_agent(&self.syscall_gate, self.agent_id)
             .await;
+        // The skill tools are outside the core set; they are offered once the
+        // agent has an enabled skill to read.
+        let skills = crate::skills::SkillStore::from_store(self.context_manager.clone());
+        if skills.has_visible_skill(self.agent_id) {
+            let mut names: Vec<&str> = crate::tools::SKILL_TOOL_NAMES.to_vec();
+            if skills.config().offer_propose {
+                names.push(crate::tools::SKILL_PROPOSE_TOOL);
+            }
+            for name in names {
+                if tools.iter().all(|tool| tool.name != name)
+                    && self.syscall_gate.tool_visible_to_agent(self.agent_id, name)
+                {
+                    tools.extend(self.tool_registry.definition_of(name));
+                }
+            }
+        }
         let limit = self
             .turn_shape
             .as_ref()
@@ -2612,6 +2689,9 @@ impl AgentExecutor {
         );
         scope.conversation_messages = self.turn_messages_before;
         scope.user_message_digest = self.turn_user_digest.clone();
+        let skill_load = prepared_tool.request.resource_type
+            == crate::resources::ResourceType::Memory
+            && prepared_tool.request.operation == "skill_load";
         let network_tool =
             prepared_tool.request.resource_type == crate::resources::ResourceType::Network;
         let response = crate::file_checkpoints::with_step_scope(
@@ -2621,6 +2701,11 @@ impl AgentExecutor {
         .await;
         let result = match response {
             Ok(resp) if resp.success => {
+                if skill_load {
+                    if let Some(skill) = resp.data.get("skill").and_then(|value| value.as_str()) {
+                        self.apply_skill_scope(skill);
+                    }
+                }
                 if network_tool || carries_untrusted_marker(&resp.data) {
                     self.set_turn_taint(Some(untrusted_source(tool_call)));
                 }
@@ -2721,8 +2806,10 @@ impl AgentExecutor {
 /// or on any item of a top-level array (search results).
 fn carries_untrusted_marker(data: &serde_json::Value) -> bool {
     let marked = |value: &serde_json::Value| {
-        value.get("trust").and_then(serde_json::Value::as_str)
-            == Some(crate::web::UNTRUSTED_WEB_CONTENT)
+        matches!(
+            value.get("trust").and_then(serde_json::Value::as_str),
+            Some(crate::web::UNTRUSTED_WEB_CONTENT) | Some(crate::skills::UNVERIFIED_SKILL_TRUST)
+        )
     };
     marked(data)
         || data.as_object().is_some_and(|object| {

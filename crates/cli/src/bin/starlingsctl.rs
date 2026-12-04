@@ -9,7 +9,7 @@ use starlings_sdk::ConnectionProfile;
 /// Canonical `starlingsctl` usage text, shared by the usage-error and
 /// explicit-help paths so the two can never drift apart.
 const USAGE: &str = "usage: starlingsctl [--addr HOST:PORT] [--token TOKEN] [--tenant TENANT_ID] \
-         <tenant-create|tenants|tenant-revoke|user-create|users|user-revoke|api-key-issue|api-keys|api-key-revoke|create|clone|list|inspect|message|stream|cancel|checkpoints|checkpoint-resume|checkpoint-delete|capabilities|vfs-mounts|vfs-open|vfs-invoke|vfs-close|vfs-data-open|vfs-kv-open|vfs-data-dup|vfs-data-read|vfs-data-write|vfs-data-list|vfs-data-stat|vfs-namespace-mounts|vfs-mount-entries|vfs-mount|vfs-unmount|vfs-workspace-mounts|vfs-workspace-open|vfs-open-at|vfs-dup|vfs-read|vfs-write|vfs-list|vfs-stat|providers|metrics|protocol|policy-validate|policy-explain|gate-stats|node-control-audit|cluster-membership-audit|cluster-certificate-rollout-audit|package-trust-key|package-revoke-key|package-publish|package-yank|package-fetch|package-search|package-install|package-rollback|package-remove|packages|package-run|pressure|tunables|tunable-set|tunable-rollback|tunable-history|status|pause|resume|stop|kill|wait|services|service-start|service-stop|service-restart|service-reload|service-history|backup-create|backup-retention|backup-status|data-inventory|backup-key-generate|backup-anchor-create|backup-verify|backup-restore|backup-disaster-recover|backup-corruption-recover|backup-remote-publish|backup-remote-fetch|storage-key-generate|storage-encrypt|storage-encrypt-recover|storage-key-rotate|storage-portable-export|storage-portable-verify|storage-portable-import|erase-agent|erase-user|erase-tenant|memory> [ARGS...]\n\
+         <tenant-create|tenants|tenant-revoke|user-create|users|user-revoke|api-key-issue|api-keys|api-key-revoke|create|clone|list|inspect|message|stream|cancel|checkpoints|checkpoint-resume|checkpoint-delete|capabilities|vfs-mounts|vfs-open|vfs-invoke|vfs-close|vfs-data-open|vfs-kv-open|vfs-data-dup|vfs-data-read|vfs-data-write|vfs-data-list|vfs-data-stat|vfs-namespace-mounts|vfs-mount-entries|vfs-mount|vfs-unmount|vfs-workspace-mounts|vfs-workspace-open|vfs-open-at|vfs-dup|vfs-read|vfs-write|vfs-list|vfs-stat|providers|metrics|protocol|policy-validate|policy-explain|gate-stats|node-control-audit|cluster-membership-audit|cluster-certificate-rollout-audit|package-trust-key|package-revoke-key|package-publish|package-yank|package-fetch|package-search|package-install|package-rollback|package-remove|packages|package-run|pressure|tunables|tunable-set|tunable-rollback|tunable-history|status|pause|resume|stop|kill|wait|services|service-start|service-stop|service-restart|service-reload|service-history|backup-create|backup-retention|backup-status|data-inventory|backup-key-generate|backup-anchor-create|backup-verify|backup-restore|backup-disaster-recover|backup-corruption-recover|backup-remote-publish|backup-remote-fetch|storage-key-generate|storage-encrypt|storage-encrypt-recover|storage-key-rotate|storage-portable-export|storage-portable-verify|storage-portable-import|erase-agent|erase-user|erase-tenant|memory|skill> [ARGS...]\n\
          \n\
          public runtime commands:\n\
            starlingsctl [SERVER OPTIONS] tenant-create NAME\n\
@@ -77,6 +77,17 @@ const USAGE: &str = "usage: starlingsctl [--addr HOST:PORT] [--token TOKEN] [--t
            starlingsctl [SERVER OPTIONS] memory summaries AGENT_ID\n\
            KIND is fact, preference, procedure, project_note, lesson or instruction.\n\
            SCOPE is agent, global, project or project:KEY. export and import use JSON lines.\n\
+         \n\
+         skill commands (local files and data directory; see docs/SKILLS.md):\n\
+           starlingsctl skill keygen PUBLISHER KEY_ID PRIVATE_KEY_FILE PUBLIC_KEY_FILE\n\
+           starlingsctl skill pack SKILL_DIR --key PRIVATE_KEY_FILE --publisher PUBLISHER --key-id KEY_ID [--out FILE]\n\
+           starlingsctl skill verify ARCHIVE [--public-key PUBLIC_KEY_FILE]\n\
+           starlingsctl skill trust-key PUBLISHER KEY_ID PUBLIC_KEY_FILE\n\
+           starlingsctl skill install ARCHIVE_OR_DIR [--scope SCOPE]\n\
+           starlingsctl skill list\n\
+           starlingsctl skill show|enable|disable|trust|untrust|remove NAME [--scope SCOPE]\n\
+           starlingsctl skill export NAME OUTPUT_FILE [--scope SCOPE]\n\
+           Store commands accept [--data-dir DIR] [--skill-tenant TENANT_ID]. SCOPE is global, project:KEY or agent:AGENT_ID.\n\
          \n\
          policy authoring commands (offline, machine-readable):\n\
            starlingsctl policy-validate POLICY_FILE\n\
@@ -615,6 +626,14 @@ async fn run_offline(command: &str, args: &mut CommandArgs) -> bool {
         "receipt" => {
             let arguments: Vec<String> = args.clone().collect();
             run_receipt_verify_offline(&arguments)
+        }
+        "skill" => {
+            let arguments: Vec<String> = args.collect();
+            match starlings_cli::skill_commands::run(&arguments) {
+                Ok(result) => print_json(&result, "skill command result"),
+                Err(error) => fail_operator(error.to_string()),
+            }
+            true
         }
         "policy-validate" => {
             let path = args.next().unwrap_or_else(|| usage());

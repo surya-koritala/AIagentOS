@@ -113,7 +113,10 @@ pub fn render_event(event: &OrchestratorEvent) -> Option<String> {
             if *automatic { " by configuration" } else { "" }
         ),
         OrchestratorEvent::Waiting { reason, until } => {
-            format!("  … rate limited, waiting until {until}: {reason}")
+            format!(
+                "  … {}",
+                kernel::conversation::describe_wait_now(reason, until)
+            )
         }
         OrchestratorEvent::VerifierStarted { round, .. } => {
             if *round == 0 {

@@ -101,7 +101,7 @@ pub enum Entry {
     },
     /// A server request and, once resolved, how.
     Request {
-        request: ServerRequest,
+        request: Box<ServerRequest>,
         resolution: Option<String>,
     },
     /// The orchestrator's report: what was found and what is proposed.
@@ -352,7 +352,7 @@ impl ConversationView {
                 self.answering = false;
                 self.pending = Some(request.clone());
                 self.push(Entry::Request {
-                    request,
+                    request: Box::new(request),
                     resolution: None,
                 });
                 return;
@@ -399,6 +399,7 @@ impl ConversationView {
                 reason,
                 duration_ms,
                 result_preview,
+                error,
                 ..
             } => {
                 for entry in self.entries.iter_mut().rev() {
@@ -410,7 +411,10 @@ impl ConversationView {
                     } = entry
                     {
                         if *id == call_id {
-                            if decision == "allowed" {
+                            if let (true, Some(error)) = (decision == "allowed", &error) {
+                                *status = ToolStatus::Refused;
+                                *detail = format!("failed: {error}");
+                            } else if decision == "allowed" {
                                 *status = ToolStatus::Done;
                                 *detail = format!("{duration_ms} ms · {result_preview}");
                             } else {
@@ -520,7 +524,7 @@ impl ConversationView {
                 if automatic { " by configuration" } else { "" }
             )),
             TurnItem::Waiting { reason, until } => {
-                self.note(format!("rate limited, waiting until {until}: {reason}"))
+                self.note(starlings_sdk::describe_wait_now(&reason, &until))
             }
             TurnItem::VerifierStarted { round, .. } => self.note(if round == 0 {
                 "independent verifier started".to_string()
@@ -814,9 +818,14 @@ impl ConversationView {
                             tool,
                             arguments_summary,
                             policy,
+                            origin,
                             ..
                         } => lines.push(format!(
-                            "? approve {tool} {arguments_summary} ({policy} approval, runs once)"
+                            "? approve {tool} {arguments_summary}{} ({policy} approval, runs once)",
+                            origin
+                                .as_ref()
+                                .map(|origin| format!(" for {}", origin.label()))
+                                .unwrap_or_default()
                         )),
                         ServerRequestBody::PlanApproval {
                             plan_version,
@@ -916,6 +925,7 @@ mod tests {
                 arguments_digest: "sha256:1".into(),
                 action: None,
                 policy: "user".into(),
+                origin: None,
             },
         )
     }
@@ -1015,6 +1025,7 @@ mod tests {
             result_preview: "a.txt".into(),
             arguments_digest: "x".into(),
             result_digest: "y".into(),
+            error: None,
         }));
         let lines = view.lines();
         assert!(lines.contains(&"  ✓ list_directory (read-only) {\"path\":\".\"}".to_string()));
@@ -1035,10 +1046,33 @@ mod tests {
             result_preview: String::new(),
             arguments_digest: "x".into(),
             result_digest: "y".into(),
+            error: None,
         }));
         let lines = view.lines();
         assert!(lines.contains(&"  ✗ delete_file (changes state) {}".to_string()));
         assert!(lines.contains(&"      denied: approval required".to_string()));
+
+        // Admitted by the gate, refused by the sandbox: not a tick.
+        view.apply(TurnEvent::Item(TurnItem::ToolCallStarted {
+            call_id: "c3".into(),
+            name: "run_command".into(),
+            arguments: "{}".into(),
+            read_only: Some(false),
+        }));
+        view.apply(TurnEvent::Item(TurnItem::ToolCallCompleted {
+            call_id: "c3".into(),
+            name: "run_command".into(),
+            decision: "allowed".into(),
+            reason: None,
+            duration_ms: 3,
+            result_preview: String::new(),
+            arguments_digest: "x".into(),
+            result_digest: "y".into(),
+            error: Some("network access denied".into()),
+        }));
+        let lines = view.lines();
+        assert!(lines.contains(&"  ✗ run_command (changes state) {}".to_string()));
+        assert!(lines.contains(&"      failed: network access denied".to_string()));
 
         view.apply(completed(StopReason::Completed));
         assert!(!view.in_turn());

@@ -10,6 +10,54 @@ moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
 
+- `ui_locate` coordinates: the grounding request states the image size and
+  one coordinate convention, and replies are converted to pixels in one
+  place. New `[desktop.grounding] coordinate_format` (`auto`, the default,
+  or `normalized_1000`, `normalized_1`, `pixels`); `auto` uses the reply's
+  stated `units`, otherwise detects 0–1 fractions, 0–1000 integers and
+  pixels, and rejects values that fit none. Boxes outside the image are
+  dropped. Mixed pixel and 0–1000 replies previously produced clicks in the
+  wrong place.
+- Done-contract check kind `file_unchanged`: the orchestrator records the
+  file's digest when the contract is written, and the verifier compares
+  against it. "README.md is not changed" was previously written as
+  `file_absent` and failed with "README.md exists" (live acceptance 4b).
+- `starlings "prompt"` without a pipe is answered as a one-shot prompt, and
+  `-c` no longer waits for a non-terminal standard input that is never
+  written to or closed.
+- Using the start directory as the workspace no longer changes its
+  permissions to 0700; only directories the sandbox creates are made
+  owner-only.
+- The `json-schema` tool tier works on strict schema endpoints (live
+  acceptance fault 2). The reply schema is now one flat envelope
+  `{"action", "tool", "arguments", "final"}` with every field required,
+  nullable fields written as `anyOf` with null, and `additionalProperties:
+  false`, instead of a top-level `anyOf` with one branch per tool (refused by
+  the Anthropic-family endpoints, and always answered with the `final`
+  branch by the qwen upstreams). Arguments are checked against the chosen
+  tool's schema after decoding; a mismatch goes through the malformed-call
+  recovery. An endpoint that silently closes the open `arguments` object is
+  switched by the router to a strict dialect that carries the arguments as a
+  JSON string.
+- Default token budgets raised to 300,000 tokens a minute per agent and
+  900,000 provider-wide (were 50,000 and 100,000), sized from the live
+  acceptance transcripts; a rate-limit wait now reads `waiting N s for the
+  token budget`.
+- A tool call the gate admitted but the sandbox or resource policy refused
+  is no longer shown with a tick: the receipt and the `tool_call_completed`
+  item carry its `error`, and the CLI, TUI and ACP show it as failed.
+- Sub-agent tool approvals reach the user (live acceptance fault 1). In an
+  orchestrated run a worker's or step verifier's call that needs approval
+  (for example `run_command`) used to be refused even in an interactive
+  session. The sub-agent's turn now pauses in the kernel, the orchestrator
+  passes the request to the surface (`harness::ToolApprover`,
+  `Orchestrator::set_tool_approver`), and the answer becomes the kernel's
+  exact, single-use grant for that one call through the same
+  `answer_tool_approval` path a direct turn uses. The hub raises it as the
+  usual `tool_approval` server request with a new optional `origin
+  {agent_id, step_id, role}`; the CLI prompt, TUI and ACP permission request
+  name the asking sub-agent and the action class. Headless clients are never
+  asked and the call is still refused.
 - `STARLINGS_CONFIG` names the configuration file to use instead of
   `config.toml` in the platform configuration directory. It must be an
   absolute path; the CLI refuses a relative one. The one-shot CLI test uses it,

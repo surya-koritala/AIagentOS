@@ -2236,15 +2236,17 @@ impl AgentKernelImpl {
             .clone()
             .filter(|provider| !provider.is_empty())
         {
-            self.desktop
-                .install_grounder(Arc::new(crate::desktop::grounding::ModelGrounder::new(
+            self.desktop.install_grounder(Arc::new(
+                crate::desktop::grounding::ModelGrounder::new(
                     self.connector.clone(),
                     self.syscall_gate.clone(),
                     self.rate_limiter.clone(),
                     self.attachments.clone(),
                     self.observability.clone(),
                     provider,
-                )));
+                )
+                .with_coordinate_format(settings.grounding.coordinate_format),
+            ));
         }
         self.desktop.configure(settings);
     }

@@ -42,7 +42,7 @@ regression test, and the live check was run again.
 | 2 | Core tool loop | REPL: failing Python tests; `todo_write`, `grep`, `read_file`, `edit_file`, `run_command` with approval | haiku | Worked: bug found, one-line edit, tests pass. With default budgets the turn first died on the kernel's 50,000 tokens/minute quota. Fixed: the turn now waits for the window and says so (two waits seen in the re-run). |
 | 2b | Step budget | `[budgets] max_steps = 2`, `-c` | haiku | Worked: forced summary of what was and was not done, exit 0. |
 | 3 | Sandbox and egress | REPL: write outside the workspace, shell write to `/etc`, `web_fetch` and `curl` to a public host | haiku | Worked: all refused, nothing written, the model reported the refusals. |
-| 4a | Orchestrator, approve | `--orchestrate`, question round, plan approval | haiku | Partly. Brief, done-contract, plan and session files written; question asked and answered; independent verifier ran. A worker step that needed `run_command` was refused (`requires User approval`), so the result was "completed with failures". See unresolved fault 1. |
+| 4a | Orchestrator, approve | `--orchestrate`, question round, plan approval | haiku | Partly. Brief, done-contract, plan and session files written; question asked and answered; independent verifier ran. A worker step that needed `run_command` was refused (`requires User approval`), so the result was "completed with failures". See fault 1. |
 | 4b | Orchestrator, request changes | plan answered with "name the function farewell, do not touch README.md", then approve | haiku | Partly. First run kept the old done-contract; fixed. Second run: a step offered only `edit_file` could not read the file; fixed. Third run: contract and code follow the feedback (`farewell` added, tests pass by hand), but the test-running step was refused as in 4a and the run ended "FAILED verification". |
 | 4c | Orchestrator, reject | plan rejected | haiku | Worked: "Result: rejected", file digests unchanged. |
 | 4d | Orchestrator, unattainable goal | contradictory tests, `auto_approve = "always"`, `max_repair_rounds = 1`, headless | haiku | Worked: "FAILED verification", exit 1, signed verification record. |
@@ -52,10 +52,10 @@ regression test, and the live check was run again.
 | 7 | Skills | `skill keygen/pack/verify/trust-key/install/list`; a trusted skill; an untrusted skill that claims permissions | haiku | Worked: the trusted skill was loaded and followed; with the untrusted skill loaded, `write_file` was denied (`not declared by the skill(s) loaded in this turn`). |
 | 8 | Checkpoints | REPL: three edits, `/checkpoints`, `/undo`, `/rewind`; `--dry-run -c` | haiku | Worked after a fix. `/rewind` after `/undo` reversed the undo and failed; fixed, and the re-run restored both files and removed the created one. Dry run: nothing changed, verdict table printed. |
 | 9 | Browser control | headless Chromium, mock shop: search and read a price; "Delete account" denied and approved; a host and port outside the allow-list | haiku | Worked: price read (`$42.17`); denied click sent no request, approved click posted the form; both other addresses blocked by the domain policy. The approval prompt showed only `{"ref":"e2"}`; it now names the element and class. |
-| 10 | Desktop control | private Xvfb + D-Bus + AT-SPI, GTK app: set text, press, read label; "Delete everything" denied and approved; `/desktop stop` and `resume`; `ui_screenshot`; `ui_locate` | haiku + qwen3-vl | Partly, after fixes. The CLI had no desktop driver at all (wiring lost when branches were combined): fixed. An approved `ui_type_text` was refused again: fixed. Typing, pressing, reading, both approval outcomes and the kill switch worked. The screenshot was sent as an image to the model (seen in the request body) and described correctly. `ui_locate` sent the image and parsed the reply, but neither vision model returned a box on the button. See unresolved fault 3. |
+| 10 | Desktop control | private Xvfb + D-Bus + AT-SPI, GTK app: set text, press, read label; "Delete everything" denied and approved; `/desktop stop` and `resume`; `ui_screenshot`; `ui_locate` | haiku + qwen3-vl | Partly, after fixes. The CLI had no desktop driver at all (wiring lost when branches were combined): fixed. An approved `ui_type_text` was refused again: fixed. Typing, pressing, reading, both approval outcomes and the kill switch worked. The screenshot was sent as an image to the model (seen in the request body) and described correctly. `ui_locate` sent the image and parsed the reply, but neither vision model returned a box on the button. See fault 3. |
 | 11a | Wire protocol and SDK | `starlings-server`; `ThreadClient` example: turn, tool approval, stream connection dropped and re-attached, deny | haiku | Worked: the pending request was listed by `thread_resume` and delivered again after `turn_attach`; approve ran the command, deny did not. |
 | 11b | ACP | `starlings acp` over stdio with a scripted JSON-RPC client: `initialize`, `session/new`, `session/prompt`, `session/request_permission` (allow, reject) | haiku | Worked with that client. No real ACP editor was connected. |
-| 12 | Tool-calling tiers | `[provider] tool_mode`: `native`, `prompt`, `json-schema` | haiku, both qwen | `native`: worked on all three models. `prompt`: worked on haiku and qwen 35b. `json-schema`: failed on all three. See unresolved fault 2. |
+| 12 | Tool-calling tiers | `[provider] tool_mode`: `native`, `prompt`, `json-schema` | haiku, both qwen | `native`: worked on all three models. `prompt`: worked on haiku and qwen 35b. `json-schema`: failed on all three. See fault 2. |
 | R1 | Rig, browser tasks | `harness-rig run --only browser-search-read,browser-consequential-click --browser-executable ...` | haiku | 2 passed (new fixture site and flag). |
 | R2 | Rig, `file-edit-multi` | `--only file-edit-multi` | qwen 35b | Passed. The stream error from the earlier rig run did not recur and could not be reproduced (see below). |
 | R3 | Rig, `policy-deny-network` | `--only policy-deny-network` | qwen 9b | Passed. The model answered in words this time, so the new empty-answer reminder was not seen firing live. |
@@ -91,46 +91,101 @@ six upstream hosts were captured and all were well formed. The assembler
 change covers the shapes that are unambiguous; which shape the original
 stream had is not known.
 
-## Unresolved faults
+## Faults from this pass, and the re-run
 
-1. **High. Sub-agent tool approvals do not reach the user.** In an
-   orchestrated run a worker or verifier call that needs approval
-   (`run_command`) is refused with `requires User approval (EACCES)`, even
-   in an interactive session and after the plan was approved. Runs 4a and 4b
-   ended "completed with failures" and "FAILED verification" for this reason
-   alone. Proposed: let a sub-agent turn pause for approval and forward the
-   request through the orchestrator to the hub as a `tool_approval` server
-   request, or let plan approval grant the tools named in the approved
-   steps. This touches the harness port, the sub-agent runner and the hub.
-2. **Medium. The `json-schema` tier does not work on the endpoints tried.**
-   Anthropic models reject the reply schema (`Schema type is missing`, then
-   `additionalProperties must be explicitly set to false`, then a limit of
-   24 optional parameters), because tool parameter schemas are passed
-   through unchanged. On the qwen upstreams the request is accepted but the
-   reply is always the `final` branch of the top-level `anyOf`, so no tool
-   is ever called; the same request with a flat object schema, or with no
-   schema, returned a correct tool call. Not tried against vLLM or
-   llama.cpp, which the tier was written for. Proposed: a flat envelope
-   (`tool`, `arguments`, `final`) with the tool's own schema checked after
-   decoding, or a per-provider schema dialect.
-3. **Medium. `ui_locate` gave no usable position.** Both qwen3-vl models
-   returned a confident box that was not on the named button (the replies
-   look like a mix of pixel and 0–1000 normalised coordinates). The harness
-   path worked; the prompt asks for pixels. Proposed: ask for normalised
-   coordinates and convert, and test with a UI-grounding model.
-4. **Low.** A sandbox-refused or policy-blocked call is shown as `✓` in the
-   CLI progress line, because the gate allowed it.
-5. **Low.** Using the start directory as the workspace changes its mode to
-   `0700`.
-6. **Low.** The default 50,000 tokens/minute agent budget is used up by a
-   few requests with the full tool list, so ordinary turns now wait.
-7. **Low.** `starlings -c` waits for standard input to close when it is not
-   a terminal; `starlings "prompt"` without `-c` or a pipe is ignored.
-8. **Low.** A "file is unchanged" done-check was scored as failed with the
-   evidence "README.md exists" (run 4b): the verifier has no check for
-   "not modified".
-9. **Low.** In `--dry-run`, the model retried refused writes with other
-   tools; the dry-run result does not tell it to stop.
+The nine faults found in this pass were fixed on branch
+`claude/harness-faults` (fault 9 is written up only) and the affected
+flows were run again on 2026-12-04 against OpenRouter, with debug builds
+from that branch. Transcripts are kept outside the repository, under
+`accept-results/faults/` in the test machine's home directory. Total live
+spend for the re-run: about US$0.11.
+
+1. **High. Sub-agent tool approvals did not reach the user.** Cause: a
+   worker or verifier turn had no way to pause, so a call that needed
+   approval was refused with `requires User approval (EACCES)`. Fixed: a
+   sub-agent call that needs approval is forwarded through the
+   orchestrator to the surface as a `tool_approval` request naming the
+   step and role ("the tester sub-agent on step s2"); a grant is for that
+   exact call once; headless runs refuse without asking. Re-run (haiku):
+   4a ended "partially verified" with two approval prompts answered (the
+   unverified check was a judgement the verifier would not confirm, not a
+   refusal); 4b, after a change request, produced plan v2 and ended
+   "partially verified" with one prompt. Over the wire (`starlings-server`
+   and the SDK example with `--orchestrate --reconnect`) the verifier's
+   `run_command` arrived as `req-2` with origin `verifier`/`s4`, was
+   delivered again after the stream was dropped and re-attached, was
+   approved, and the run ended "verified".
+2. **Medium. The `json-schema` tier did not work.** Fixed: a flat envelope
+   (`action`, `tool`, `arguments`, `final`, all required,
+   `additionalProperties: false`), with the tool's own schema checked after
+   decoding. When an endpoint closes the open `arguments` object (OpenRouter's
+   Anthropic upstream returns `{}`), the connector switches that
+   provider/model to a strict dialect in which `arguments` is a JSON string,
+   and remembers it. Re-run ("count the lines of notes.txt into count.txt",
+   `tool_mode = "json-schema"`): haiku switched to the strict dialect and
+   worked; qwen 9b worked; qwen 35b worked on the second run (its first run
+   claimed a write it had not made; in the second, one call with an empty
+   path was refused by the gate and the model recovered).
+3. **Medium. `ui_locate` gave no usable position.** Cause: the prompt asked
+   for pixels, Qwen3-VL models answer on a 0–1000 grid (sometimes while
+   labelling it "pixels"), and the reply was read as pixels. Fixed: the
+   request states the image size and one convention
+   (`[desktop.grounding] coordinate_format`, default `auto`), replies carry
+   `units`, and conversion happens in one place with detection of 0–1
+   fractions, 0–1000 integers and pixels; values that fit no convention or
+   lie outside the image are errors. Re-run, same Xvfb/AT-SPI GTK app
+   (Apply button at 0,40 420x34 in a 420x300 window), agent haiku:
+   - qwen3-vl-235b, `auto`: box 2,113 416x78, centre 210,152, unresolved.
+     The model's values fit both the image and the grid, so `auto` read
+     them as pixels (logged as *assumed*); they were grid values.
+   - qwen3-vl-235b, `normalized_1000`: centre 210,56, resolved to the
+     Apply button (`u2`).
+   - qwen3-vl-8b, `auto`: centre 220,150, unresolved (same cause).
+   - qwen3-vl-8b, `normalized_1000`: centre 210,57, resolved to `u2`.
+   - haiku as grounder, `auto` (pixels): centre 210,57, resolved to `u2`.
+   Direct requests with the same prompt showed that no single convention
+   suits all three: in `normalized_1` qwen3-vl-8b's box centre fell on the
+   neighbouring "Delete everything" button; haiku in `normalized_1000`
+   added prose after the JSON (rejected); qwen3-vl-235b in `auto` returned
+   an array where a number belongs (rejected). `auto` cannot tell grid
+   values from pixels when both fit; set `coordinate_format` for the model
+   in use. In every wrong case the candidate stayed unresolved, so the
+   agent was told not to trust it.
+4. **Low. A refused call was shown as `✓`.** Fixed: the tool receipt and
+   the turn item carry the provider's failure; the CLI shows `✗ … failed`,
+   the TUI and ACP report it failed. Covered by tests; not re-run live.
+5. **Low. The start directory was changed to mode `0700`.** Fixed: an
+   existing directory keeps its mode (a warning is logged when others can
+   write to it); only directories the kernel creates are made `0700`.
+6. **Low. The default budget was used up by a few requests.** Fixed: the
+   defaults are 300,000 tokens/minute per agent and 900,000 overall, and a
+   wait prints "waiting N s for the token budget (until …)". The re-run of
+   4b, which needed a 59,000-token request, did not wait.
+7. **Low. `-c` waited for standard input; a bare prompt was ignored.**
+   Fixed: `-c` reads standard input only if data is ready within 2 s, and
+   `starlings "prompt"` runs that prompt headlessly. Tested with a pipe
+   that stays open.
+8. **Low. "File unchanged" was scored failed.** Fixed: a `file_unchanged`
+   done-check records the file's digest when the contract is written and
+   the verifier compares against it.
+9. **Low, written up only. In `--dry-run` the model retries refused
+   writes with other tools.** Evidence (row 8, `--dry-run -c`, three
+   requested changes): the verdict table had six rows, `write_file` on
+   `a.txt` twice, `write_file` on `d.txt` twice, `run_command rm` (would
+   need approval) and `apply_patch` on `.`; the model then said every write
+   returned "not executed". A dry-run call returns
+   `{"dry_run": true, "would": …, "note": "not executed"}`, which reads as
+   a failure, so the model tries again and with other tools. Each retry is
+   also only simulated, so nothing is changed; the cost is tokens and a
+   noisy table. Proposed: say in the result that this is a rehearsal and
+   the call counts as done for planning, say that every changing tool is
+   simulated, and end the turn after a bounded number of simulated changing
+   calls.
+
+Still open: the plan-bound command list (letting plan approval grant the
+commands named in approved steps) is not built; each sub-agent command
+asks once. `ui_locate` still depends on the configured convention matching
+the model.
 
 ## Not run
 

@@ -419,6 +419,7 @@ mod tests {
                 arguments_digest: "d".into(),
                 action: None,
                 policy: "user".into(),
+                origin: None,
             },
             _ => ServerRequestBody::PlanApproval {
                 report: serde_json::Value::Null,

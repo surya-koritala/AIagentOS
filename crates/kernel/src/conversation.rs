@@ -194,6 +194,11 @@ pub enum TurnItem {
         arguments_digest: String,
         /// Opaque digest of the full result, as in the run receipt.
         result_digest: String,
+        /// Set when the gate allowed the call (`decision` is `allowed`) but
+        /// the tool, or the sandbox or resource policy behind it, refused or
+        /// failed it: the error, secret-masked and bounded.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
     },
     /// The prompt was compacted; omitted messages were spilled durably.
     ContextPressure {
@@ -460,6 +465,10 @@ pub enum ServerRequestBody {
         /// Approval level the tool's declaration requires: `user` or
         /// `administrator`.
         policy: String,
+        /// Set when the call was made by a sub-agent of an orchestrated run
+        /// rather than by the thread's own agent: who is asking.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        origin: Option<ApprovalOrigin>,
     },
     /// The orchestrator's plan needs a decision.
     PlanApproval {
@@ -481,6 +490,39 @@ impl ServerRequestBody {
             Self::UserQuestion { .. } => "user_question",
             Self::ToolApproval { .. } => "tool_approval",
             Self::PlanApproval { .. } => "plan_approval",
+        }
+    }
+}
+
+/// The agent of an orchestrated run whose tool call a `tool_approval`
+/// request is about: a sub-agent, or the run's main agent working a step.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApprovalOrigin {
+    /// The sub-agent. An approval is granted to this agent's call only.
+    pub agent_id: String,
+    /// The plan step it is working on.
+    pub step_id: String,
+    /// Its role in the run (`implementer`, `verifier`, ...).
+    pub role: String,
+}
+
+impl ApprovalOrigin {
+    /// Who is asking, in words: `the verifier sub-agent on step s4`, or `the
+    /// orchestrator on step s4` when the run's main agent works the step.
+    pub fn label(&self) -> String {
+        let clean = |text: &str| {
+            text.chars()
+                .filter(|character| !character.is_control())
+                .take(64)
+                .collect::<String>()
+        };
+        let role = clean(&self.role);
+        let step = clean(&self.step_id);
+        if role == "orchestrator" {
+            // The run's main agent working a step itself.
+            format!("the orchestrator on step {step}")
+        } else {
+            format!("the {role} sub-agent on step {step}")
         }
     }
 }
@@ -713,6 +755,30 @@ pub fn authorize_answer(
 /// `arguments_digest` of that call's receipt and `tool_call_completed` item.
 pub fn arguments_digest(arguments: &str) -> String {
     crate::resources::opaque_identity(arguments.as_bytes())
+}
+
+/// One line telling a person that a turn is waiting out a rate limit, for a
+/// `waiting` item: `waiting 42 s for the token budget (until …): reason`.
+/// `until` is the RFC 3339 retry time; `now` is passed in so the line can be
+/// tested.
+pub fn describe_wait(reason: &str, until: &str, now: chrono::DateTime<chrono::Utc>) -> String {
+    let what = if reason.contains("(tokens)") || reason.contains("TPM") {
+        "the token budget"
+    } else {
+        "the rate limit"
+    };
+    match chrono::DateTime::parse_from_rfc3339(until) {
+        Ok(at) => {
+            let seconds = (at.with_timezone(&chrono::Utc) - now).num_seconds().max(0);
+            format!("waiting {seconds} s for {what} (until {until}): {reason}")
+        }
+        Err(_) => format!("waiting for {what} (until {until}): {reason}"),
+    }
+}
+
+/// [`describe_wait`] as of now.
+pub fn describe_wait_now(reason: &str, until: &str) -> String {
+    describe_wait(reason, until, chrono::Utc::now())
 }
 
 /// The wire name of an approval level.
@@ -1195,7 +1261,47 @@ mod tests {
             arguments_digest: "d".into(),
             action: None,
             policy: policy.into(),
+            origin: None,
         }
+    }
+
+    #[test]
+    fn an_approval_origin_names_who_asks() {
+        let origin = |role: &str| ApprovalOrigin {
+            agent_id: "a".into(),
+            step_id: "s4\u{1b}[2J".into(),
+            role: role.into(),
+        };
+        assert_eq!(
+            origin("verifier").label(),
+            "the verifier sub-agent on step s4[2J"
+        );
+        assert_eq!(
+            origin("orchestrator").label(),
+            "the orchestrator on step s4[2J"
+        );
+    }
+
+    #[test]
+    fn a_wait_line_says_how_long_and_for_what() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-04T19:54:18Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let line = describe_wait(
+            "cgroup quota exhausted for scope \"a\" (tokens): used 1, limit 2",
+            "2026-12-04T19:55:00Z",
+            now,
+        );
+        assert!(
+            line.starts_with(
+                "waiting 42 s for the token budget (until 2026-12-04T19:55:00Z): cgroup"
+            ),
+            "{line}"
+        );
+        let line = describe_wait("HTTP 429", "2026-12-04T19:54:00Z", now);
+        assert!(line.starts_with("waiting 0 s for the rate limit"), "{line}");
+        let line = describe_wait("HTTP 429", "soon", now);
+        assert_eq!(line, "waiting for the rate limit (until soon): HTTP 429");
     }
 
     #[test]

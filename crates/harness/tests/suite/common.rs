@@ -468,7 +468,13 @@ impl Rig {
         structured: bool,
         script: impl Fn(&Call) -> Reply + Send + Sync + 'static,
     ) -> Self {
-        Self::build(structured, kernel::IsolationLevel::Filesystem, script).await
+        Self::build(
+            structured,
+            kernel::IsolationLevel::Filesystem,
+            "standard",
+            script,
+        )
+        .await
     }
 
     /// Like [`Rig::new`], with the main agent's sandbox at `isolation`.
@@ -476,12 +482,24 @@ impl Rig {
         isolation: kernel::IsolationLevel,
         script: impl Fn(&Call) -> Reply + Send + Sync + 'static,
     ) -> Self {
-        Self::build(false, isolation, script).await
+        Self::build(false, isolation, "standard", script).await
+    }
+
+    /// Like [`Rig::with_isolation`], with the main agent on permission
+    /// profile `profile` (`elevated` holds the capability `delete_file`
+    /// needs, so the call reaches the approval stage).
+    pub async fn with_profile(
+        profile: &str,
+        isolation: kernel::IsolationLevel,
+        script: impl Fn(&Call) -> Reply + Send + Sync + 'static,
+    ) -> Self {
+        Self::build(false, isolation, profile, script).await
     }
 
     async fn build(
         structured: bool,
         isolation: kernel::IsolationLevel,
+        profile: &str,
         script: impl Fn(&Call) -> Reply + Send + Sync + 'static,
     ) -> Self {
         let dir = tempfile::tempdir().unwrap();
@@ -492,6 +510,7 @@ impl Rig {
         let agent = kernel
             .create_agent_full(AgentConfig {
                 sandbox_config: Some(sandbox_with(workspace.clone(), isolation)),
+                permission_profile: profile.into(),
                 ..main_config(workspace.clone())
             })
             .await

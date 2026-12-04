@@ -291,7 +291,7 @@ impl PhaseReply for DoneReply {
           "id": {"type": "string"},
           "kind": {
             "type": "string",
-            "enum": ["command_succeeds", "tests_pass", "file_exists", "file_contains", "file_absent", "state_assertion"]
+            "enum": ["command_succeeds", "tests_pass", "file_exists", "file_contains", "file_absent", "file_unchanged", "state_assertion"]
           },
           "description": {"type": "string"},
           "path": {"type": "string"},
@@ -339,7 +339,7 @@ impl PhaseReply for DoneReply {
                 CheckKind::CommandSucceeds | CheckKind::TestsPass => {
                     blank(&check.command).then_some("`command`")
                 }
-                CheckKind::FileExists | CheckKind::FileAbsent => {
+                CheckKind::FileExists | CheckKind::FileAbsent | CheckKind::FileUnchanged => {
                     blank(&check.path).then_some("`path`")
                 }
                 CheckKind::FileContains => match (blank(&check.path), blank(&check.pattern)) {
@@ -501,6 +501,18 @@ impl Orchestrator {
         };
         orchestrator.restore()?;
         Ok(orchestrator)
+    }
+
+    /// Attach (or, with `None`, detach) whoever decides tool calls that
+    /// need approval. While one is attached, such a call by the main agent
+    /// or one of its sub-agents pauses and is put to it; the answer becomes
+    /// the kernel's exact, single-use approval of that call. With none
+    /// attached the kernel refuses those calls, as in a headless run.
+    pub fn set_tool_approver(&self, approver: Option<Arc<dyn crate::ToolApprover>>) {
+        self.shared
+            .port
+            .set_tool_approvals(self.shared.agent, approver.is_some());
+        self.shared.set_approver(approver);
     }
 
     /// Replace the done-contract verifier.
@@ -1134,6 +1146,7 @@ impl Orchestrator {
                 path: raw.path.filter(|text| !text.trim().is_empty()),
                 pattern: raw.pattern.filter(|text| !text.is_empty()),
                 regex: raw.regex,
+                baseline: None,
                 status: CheckStatus::Pending,
                 evidence: None,
             };
@@ -1145,8 +1158,48 @@ impl Orchestrator {
             }
             checks.push(check);
         }
+        self.record_baselines(&mut checks).await?;
         self.write(&DoneContract { checks }).await?;
         self.go(Phase::Plan).await
+    }
+
+    /// Record what each `file_unchanged` check compares against: the file
+    /// as it is now, before any step has run. A revised contract keeps the
+    /// baseline an earlier version recorded for the same path, so a revision
+    /// after work started cannot move it. A file that cannot be read leaves
+    /// the check without a baseline, and the verifier then reports it as not
+    /// verified.
+    async fn record_baselines(&self, checks: &mut [Check]) -> Result<(), OrchestratorError> {
+        let previous = self.shared.workspace.read::<DoneContract>()?;
+        for check in checks
+            .iter_mut()
+            .filter(|check| check.kind == CheckKind::FileUnchanged)
+        {
+            let Some(path) = check.path.clone() else {
+                continue;
+            };
+            let kept = previous.as_ref().and_then(|previous| {
+                previous
+                    .checks
+                    .iter()
+                    .find(|earlier| {
+                        earlier.kind == CheckKind::FileUnchanged
+                            && earlier.path.as_deref() == Some(path.as_str())
+                    })
+                    .and_then(|earlier| earlier.baseline.clone())
+            });
+            check.baseline = match kept {
+                Some(baseline) => Some(baseline),
+                None => crate::verify::file_fingerprint(
+                    self.shared.port.as_ref(),
+                    self.shared.agent,
+                    &path,
+                )
+                .await
+                .ok(),
+            };
+        }
+        Ok(())
     }
 
     // ─── Plan ────────────────────────────────────────────────────────────────

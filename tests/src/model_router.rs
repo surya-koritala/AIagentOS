@@ -116,6 +116,25 @@ fn write_call() -> Value {
     json!({"tool": "write_file", "arguments": {"path": "proof.txt", "content": "owned proof"}})
 }
 
+/// A tool call in the flat envelope of the JSON-schema tier.
+fn envelope_call(arguments: Value) -> Value {
+    json!({"action": "tool", "tool": "write_file", "arguments": arguments, "final": null})
+}
+
+fn envelope_final(answer: &str) -> Value {
+    json!({"action": "final", "tool": null, "arguments": null, "final": answer})
+}
+
+/// The `type` the request's envelope gives `arguments`: `object` (open
+/// dialect) or `string` (strict dialect).
+fn arguments_type(request: &Request) -> String {
+    let body: Value = serde_json::from_slice(&request.body).unwrap_or_default();
+    body["response_format"]["json_schema"]["schema"]["properties"]["arguments"]["anyOf"][0]["type"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string()
+}
+
 fn actions(kernel: &AgentKernelImpl, agent: &AgentHandle, action_type: &str) -> Vec<Value> {
     kernel
         .observability
@@ -131,8 +150,8 @@ async fn json_schema_tier_round_trips_one_tool_call_through_the_gate() {
     let server = MockServer::start().await;
     script(
         &server,
-        text(&write_call().to_string()),
-        text("{\"final\":\"finished\"}"),
+        text(&envelope_call(json!({"path": "proof.txt", "content": "owned proof"})).to_string()),
+        text(&envelope_final("finished").to_string()),
     )
     .await;
     let (kernel, agent) = kernel_with(
@@ -172,13 +191,23 @@ async fn json_schema_tier_round_trips_one_tool_call_through_the_gate() {
     for body in &bodies {
         assert!(body.get("tools").is_none(), "no native definitions");
         assert_eq!(body["response_format"]["type"], "json_schema");
-        let branches = body["response_format"]["json_schema"]["schema"]["anyOf"]
+        // One flat object: no top-level branches, every field required.
+        let schema = &body["response_format"]["json_schema"]["schema"];
+        assert!(schema.get("anyOf").is_none(), "{schema}");
+        assert_eq!(schema["type"], "object");
+        assert_eq!(schema["additionalProperties"], false);
+        assert_eq!(
+            schema["required"],
+            json!(["action", "tool", "arguments", "final"])
+        );
+        assert!(schema["properties"]["tool"]["anyOf"][0]["enum"]
             .as_array()
-            .unwrap();
-        assert_eq!(branches[0]["required"], json!(["final"]));
-        assert!(branches
-            .iter()
-            .any(|branch| branch["properties"]["tool"]["enum"] == json!(["write_file"])));
+            .unwrap()
+            .contains(&json!("write_file")));
+        assert_eq!(
+            schema["properties"]["arguments"]["anyOf"][0]["type"],
+            "object"
+        );
         assert!(body["messages"][0]["content"]
             .as_str()
             .unwrap()
@@ -825,4 +854,97 @@ async fn a_provider_reply_slower_than_the_watchdog_bound_does_not_kill_the_agent
     let next = shaped(&kernel, &agent, "next").await.unwrap();
     assert_eq!(next.content, r#"{"title":"u","steps":["two"]}"#);
     runtime.stop();
+}
+
+/// An endpoint that silently closes the open `arguments` object (the model
+/// can only send `{}`) is switched to the strict dialect, where the
+/// arguments travel as a JSON string, and stays on it.
+#[tokio::test]
+async fn json_schema_tier_switches_to_string_arguments_when_objects_come_back_closed() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(move |request: &Request| {
+            if has_tool_result(request) {
+                return text(&envelope_final("finished").to_string());
+            }
+            match arguments_type(request).as_str() {
+                "object" => text(&envelope_call(json!({})).to_string()),
+                _ => text(
+                    &envelope_call(json!(
+                        json!({"path": "proof.txt", "content": "owned proof"}).to_string()
+                    ))
+                    .to_string(),
+                ),
+            }
+        })
+        .mount(&server)
+        .await;
+    let (kernel, agent) =
+        kernel_with(&server, schema_tier(), ProviderToolSettings::default()).await;
+    let output = kernel
+        .send_message(agent.id, "write owned proof")
+        .await
+        .unwrap();
+    assert_eq!(output.content, "finished");
+    assert_eq!(output.tool_calls_made, 1);
+    assert_eq!(output.usage.malformed_tool_calls, 0);
+    assert_eq!(
+        std::fs::read_to_string(proof_path(&kernel, &agent)).unwrap(),
+        "owned proof"
+    );
+    let requests = server.received_requests().await.unwrap();
+    let kinds: Vec<String> = requests
+        .iter()
+        .filter(|request| request.url.path() == "/v1/chat/completions")
+        .map(arguments_type)
+        .collect();
+    assert_eq!(kinds, ["object", "string", "string"], "and it stays strict");
+    let bodies = chat_bodies(&server).await;
+    assert!(bodies[1]["messages"][0]["content"]
+        .as_str()
+        .unwrap()
+        .contains("encoded as a JSON string"));
+    kernel.stop_agent(agent.id).await.unwrap();
+}
+
+/// Arguments that do not fit the chosen tool are not executed: the model is
+/// told what is wrong through the malformed-call recovery and tries again.
+#[tokio::test]
+async fn json_schema_tier_checks_arguments_against_the_tools_schema() {
+    let server = MockServer::start().await;
+    let seen = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(move |request: &Request| {
+            let body = String::from_utf8_lossy(&request.body).to_string();
+            let round = seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            match round {
+                0 => text(&envelope_call(json!({"path": "proof.txt"})).to_string()),
+                1 => {
+                    assert!(body.contains("missing required argument"), "{body}");
+                    text(
+                        &envelope_call(json!({"path": "proof.txt", "content": "owned proof"}))
+                            .to_string(),
+                    )
+                }
+                _ => text(&envelope_final("finished").to_string()),
+            }
+        })
+        .mount(&server)
+        .await;
+    let (kernel, agent) =
+        kernel_with(&server, schema_tier(), ProviderToolSettings::default()).await;
+    let output = kernel
+        .send_message(agent.id, "write owned proof")
+        .await
+        .unwrap();
+    assert_eq!(output.content, "finished");
+    assert_eq!(output.usage.malformed_tool_calls, 1);
+    assert_eq!(output.tool_calls_made, 1);
+    assert_eq!(
+        std::fs::read_to_string(proof_path(&kernel, &agent)).unwrap(),
+        "owned proof"
+    );
+    kernel.stop_agent(agent.id).await.unwrap();
 }

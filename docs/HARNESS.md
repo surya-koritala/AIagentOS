@@ -190,6 +190,31 @@ believing them.
   restart (the lockdown is).
 - Per-tool approvals (the gate's own approval stage) still apply after a plan
   is approved: plan approval lifts the lockdown, it grants nothing else.
+- A per-tool approval needed by a sub-agent (a worker's or step verifier's
+  `run_command`, `delete_file`, ...) travels up: the sub-agent's turn pauses
+  in the kernel, the orchestrator passes the request to the
+  `harness::ToolApprover` its surface attached
+  (`Orchestrator::set_tool_approver`), and the decision goes back down
+  through `KernelPort::answer_approval`, which the kernel turns into the
+  exact, single-use grant for that one call of that one agent
+  (`AgentKernelImpl::answer_tool_approval`, the same path a direct turn
+  uses). The request names the agent, step and role, the tool, the arguments
+  as observers see them and the policy. The hub's approver raises it as the
+  ordinary `tool_approval` server request with an `origin` (see
+  `docs/PROTOCOL.md`), so the CLI prompt, the TUI, ACP permission requests
+  and wire clients all show it, and it is redelivered after a reconnect.
+  Nothing a model can call resolves an approval. With no approver attached
+  (a headless client) the sub-agent's turn does not pause and the kernel
+  refuses the call; the step's report and the final report list the
+  refusal. Unattended runs are pre-authorised only by policy configuration
+  (a tool's declared approval policy), never by plan text. Tests:
+  `crates/harness/tests/suite/approvals.rs`,
+  `crates/harness-server/tests/wire.rs`
+  (`a_sub_agents_tool_approval_is_a_server_request_and_survives_a_reconnect`,
+  `a_headless_orchestrated_turn_refuses_a_sub_agents_call_without_asking`).
+- Not built: a plan-bound list of exact commands approved together with the
+  plan (as `PlanGate::VerifyCommands` does for the done-contract verifier).
+  Each worker command is asked for one at a time instead.
 
 Tests: `tests/src/os_enforcement.rs` (`research_mode_denies_changing_tools_regardless_of_capabilities`,
 `run_mode_sits_between_namespace_and_capability`,
@@ -241,6 +266,7 @@ real state. A step that says "done" proves nothing: only the check does.
 | Check kind | Checked by | Passes when |
 |---|---|---|
 | `file_exists`, `file_absent` | harness code (`stat_path`) | the file is / is not there |
+| `file_unchanged` | harness code (`stat_path`, `read_file`) | the file has the digest recorded when the contract was written, before any step ran (or is still absent); a check without a recorded baseline is not verified |
 | `file_contains` (literal, or `regex = true`) | harness code (`read_file`) | the content matches |
 | `command_succeeds`, `tests_pass` | harness code, by running `run_command` **as the verifier** | exit status 0 (see the conditions below) |
 | `state_assertion` | the verifier agent | it says so **and** cites evidence that validates |
@@ -446,11 +472,14 @@ is asked again.
 An orchestrated request makes many model requests: at least six for the main
 agent, plus each sub-agent's. The kernel charges every request at least the
 size of the offered tool definitions (about 20k tokens at the time of
-writing), and the defaults are 50k tokens a minute per agent and 100k
-provider-wide. The phases that only think are now sent without tool
-definitions and a rate limit is waited out (see Model requests), so a run no
-longer stops after a few requests; a large request can still need
-`[budgets] agent_tokens_per_min` and `tpm` raised.
+writing). In the live acceptance runs one orchestrated request was charged
+17k to 70k estimated tokens and an agent asked for up to about 260k a
+minute, so the defaults are 300k tokens a minute per agent and 900k
+provider-wide (they were 50k and 100k, which admitted about
+one request a minute and refused a single large one outright). The phases
+that only think are sent without tool definitions, and a rate limit is
+waited out and shown as `waiting N s for the token budget` (see Model
+requests); `[budgets] agent_tokens_per_min` and `tpm` still bound a run.
 
 ## What has not been tried
 

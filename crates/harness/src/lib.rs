@@ -8,6 +8,7 @@
 //! changes state. The waiting is not a convention: while a plan is unapproved
 //! the kernel's syscall gate refuses every tool that is not read-only.
 //!
+//! - [`approval`] — passing a sub-agent's tool approval to the surface.
 //! - [`port`] — the small kernel surface the orchestrator runs against.
 //! - [`docs`], [`workspace`] — the session workspace documents.
 //! - [`state`] — the state machine, commands and events.
@@ -18,6 +19,7 @@
 //!
 //! See `docs/HARNESS.md`.
 
+pub mod approval;
 pub mod config;
 pub mod docs;
 pub mod orchestrator;
@@ -32,9 +34,10 @@ pub mod verify;
 pub mod wait;
 pub mod workspace;
 
+pub use approval::{ToolApprovalRequest, ToolApprover};
 pub use config::{AutoApprove, ChildBudget, HarnessConfig};
 pub use orchestrator::{Orchestrator, OrchestratorError};
-pub use port::{AgentId, InProcessKernel, KernelPort};
+pub use port::{AgentId, ApprovalDecision, InProcessKernel, KernelPort};
 pub use state::{
     ApprovalRequest, CheckResult, EvidenceKind, EvidenceRef, FinalReport, Mode,
     OrchestratorCommand, OrchestratorEvent, Outcome, Phase, Report, RunResult, SubagentResult,

@@ -231,6 +231,10 @@ pub enum CheckKind {
     FileContains,
     /// A file does not exist.
     FileAbsent,
+    /// A file is the same as when the done-contract was written (or still
+    /// absent if it was absent then). The orchestrator records the file's
+    /// digest as the check's `baseline` before any step runs.
+    FileUnchanged,
     /// A test command passes.
     TestsPass,
     /// A statement about the resulting state, for a verifier to judge.
@@ -282,6 +286,11 @@ pub struct Check {
     /// Treat `pattern` as a regular expression instead of a literal.
     #[serde(default)]
     pub regex: bool,
+    /// `file_unchanged`: the file's digest when the contract was written,
+    /// or [`ABSENT_BASELINE`] if it did not exist. Recorded by the
+    /// orchestrator, never by the model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline: Option<String>,
     /// Current status.
     #[serde(default)]
     pub status: CheckStatus,
@@ -300,7 +309,9 @@ impl Check {
             |value: &Option<String>| value.as_deref().is_some_and(|v| !v.trim().is_empty());
         match self.kind {
             CheckKind::CommandSucceeds | CheckKind::TestsPass => present(&self.command),
-            CheckKind::FileExists | CheckKind::FileAbsent => present(&self.path),
+            CheckKind::FileExists | CheckKind::FileAbsent | CheckKind::FileUnchanged => {
+                present(&self.path)
+            }
             CheckKind::FileContains => present(&self.path) && present(&self.pattern),
             CheckKind::StateAssertion => false,
         }
@@ -325,6 +336,10 @@ impl Check {
             .unwrap_or_default()
     }
 }
+
+/// The `baseline` of a `file_unchanged` check whose file did not exist when
+/// the contract was written.
+pub const ABSENT_BASELINE: &str = "absent";
 
 /// `done.md`: what "done" means, as checks.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]

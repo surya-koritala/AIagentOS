@@ -51,7 +51,7 @@ pub use action::{
     app_policy, classify, ActionClass, AppDenial, Classification, DesktopActionContext,
     DesktopVerb, ValueKind,
 };
-pub use grounding::{Candidate, Grounder, Screenshot, ScriptedGrounder};
+pub use grounding::{Candidate, CoordinateFormat, Grounder, Screenshot, ScriptedGrounder};
 
 use crate::browser::outline::bounded_label;
 use crate::connector::ImagePart;
@@ -195,6 +195,9 @@ pub struct GroundingSettings {
     pub base_url: Option<String>,
     /// Grounding calls allowed per minute, across all agents.
     pub max_calls_per_minute: u32,
+    /// The coordinate convention the grounding model is asked for and
+    /// read in (`auto`, `normalized_1000`, `normalized_1`, `pixels`).
+    pub coordinate_format: grounding::CoordinateFormat,
 }
 
 impl Default for GroundingSettings {
@@ -204,6 +207,7 @@ impl Default for GroundingSettings {
             model: None,
             base_url: None,
             max_calls_per_minute: 10,
+            coordinate_format: grounding::CoordinateFormat::Auto,
         }
     }
 }

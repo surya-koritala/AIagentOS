@@ -411,8 +411,9 @@ and one item, tagged by `type`:
 
 - every turn: `turn_started`, `agent_message_delta`, `agent_message`,
   `tool_call_started`, `tool_call_completed` (with argument and result
-  digests and the gate decision), `context_pressure`, `steering_applied`,
-  `server_request`, `server_request_resolved`, `error`, `turn_completed`
+  digests, the gate decision and, when the gate allowed the call but the
+  tool, sandbox or resource policy refused or failed it, an `error`),
+  `context_pressure`, `steering_applied`, `server_request`, `server_request_resolved`, `error`, `turn_completed`
   (always last: stop reason, content, usage, receipt id);
 - orchestrated turns also: `mode_chosen`, `phase_changed`, `brief_updated`,
   `plan_updated`, `file_updated`, `subagent_started`, `subagent_finished`,
@@ -453,6 +454,21 @@ A tool approval grants the gate's exact, single-use approval for that call
 (agent, tool, argument digest) and the call then goes through
 `ToolRegistry::authorize_and_acquire_call` like any other. An identical call
 later in the turn asks again.
+
+The `tool_approval` body carries `call_id`, `tool`, `arguments_summary` (the
+arguments with the values the kernel masks replaced by digests),
+`arguments_digest`, `action` (the gate's action class) and `policy`. In an
+orchestrated turn the calls of the run's sub-agents (workers, step
+verifiers) that need approval are raised as the same `tool_approval`
+request, with one more field, `origin {agent_id, step_id, role}`, naming the
+sub-agent and the plan step that ask (role `orchestrator` when the run's main
+agent asks while working a step). The answer is authorized by the rule
+below and becomes the exact, single-use grant for that sub-agent's call
+only: it cannot be used by the thread's own agent, a sibling sub-agent or a
+later identical call. Sub-agents that run side by side ask one at a time. A
+client that did not declare `tool_approvals` is never asked; the kernel
+refuses those calls and the run's report lists them. Approving the plan
+grants no tool approvals.
 
 A pending request survives a lost connection: `thread_resume` lists it, and
 `turn_attach` delivers the `server_request` item again. It does not survive a

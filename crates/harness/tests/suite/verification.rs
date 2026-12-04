@@ -1080,3 +1080,108 @@ async fn the_verification_record_verifies_and_tampering_is_detected() {
     assert!(rig.port.sign_verification(rig.agent, forged).is_err());
     let _ = <DoneContract as SessionDoc>::FILE;
 }
+
+// ─── "Left unchanged" ────────────────────────────────────────────────────────
+
+/// Live acceptance 4b: "README.md is not changed" was written as a
+/// `file_absent` check and failed with "README.md exists". `file_unchanged`
+/// compares the file against the digest recorded before any step ran.
+fn unchanged_checks() -> Value {
+    json!([
+        {"id": "c1", "description": "the note exists", "kind": "file_exists",
+         "verify": "stat notes.txt", "path": "notes.txt"},
+        {"id": "c2", "description": "README.md is not changed", "kind": "file_unchanged",
+         "verify": "compare README.md", "path": "README.md"},
+        {"id": "c3", "description": "no stray file appears", "kind": "file_unchanged",
+         "verify": "stat stray.txt", "path": "stray.txt"},
+    ])
+}
+
+fn check<'a>(report: &'a FinalReport, id: &str) -> &'a CheckResult {
+    report
+        .verified
+        .iter()
+        .chain(&report.failed)
+        .chain(&report.not_verified)
+        .find(|check| check.id == id)
+        .unwrap_or_else(|| panic!("no check {id}: {report:#?}"))
+}
+
+#[tokio::test]
+async fn a_file_left_alone_passes_a_file_unchanged_check() {
+    let rig = Rig::new(honest(unchanged_checks(), "hello", |_| {
+        Reply::Text("?".into())
+    }))
+    .await;
+    std::fs::write(rig.workspace.join("README.md"), "# readme\n").unwrap();
+    let (mut orchestrator, _events) = rig.orchestrator(no_repair()).await;
+    orchestrator.handle_request("add a note").await.unwrap();
+    // The baseline was recorded with the contract, before approval.
+    let done = orchestrator
+        .workspace()
+        .read::<DoneContract>()
+        .unwrap()
+        .unwrap();
+    let readme = done.checks.iter().find(|check| check.id == "c2").unwrap();
+    assert_eq!(readme.kind, CheckKind::FileUnchanged);
+    assert!(
+        readme
+            .baseline
+            .as_deref()
+            .is_some_and(|b| b.starts_with("sha256:")),
+        "{readme:?}"
+    );
+    let stray = done.checks.iter().find(|check| check.id == "c3").unwrap();
+    assert_eq!(
+        stray.baseline.as_deref(),
+        Some(harness::docs::ABSENT_BASELINE)
+    );
+    let report = finished(
+        orchestrator
+            .handle(OrchestratorCommand::Approve)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(report.result, RunResult::Completed, "{report:#?}");
+    assert!(check(&report, "c2")
+        .evidence
+        .contains("README.md is unchanged"));
+    assert_eq!(
+        check(&report, "c3").evidence,
+        "stray.txt still does not exist"
+    );
+}
+
+#[tokio::test]
+async fn a_changed_file_fails_a_file_unchanged_check() {
+    let checks = unchanged_checks();
+    let rig = Rig::new(move |call: &Call| {
+        if let Some(reply) = main_reply(call, &checks) {
+            return reply;
+        }
+        match (call.phase.as_str(), call.round()) {
+            ("step s1", _) => step_done("the workspace is empty"),
+            ("step s2", 0) => Reply::Tool(
+                "write_file",
+                json!({"path": "notes.txt", "content": "hello"}),
+            ),
+            ("step s2", 1) => Reply::Tool(
+                "write_file",
+                json!({"path": "README.md", "content": "# rewritten\n"}),
+            ),
+            ("step s2", _) => step_done("wrote the note"),
+            _ => Reply::Text("?".into()),
+        }
+    })
+    .await;
+    std::fs::write(rig.workspace.join("README.md"), "# readme\n").unwrap();
+    let (report, _) = run(&rig, no_repair()).await;
+    assert_eq!(report.result, RunResult::Failed, "{report:#?}");
+    let readme = check(&report, "c2");
+    assert_eq!(readme.status, CheckStatus::Failed);
+    assert!(
+        readme.evidence.starts_with("README.md changed"),
+        "{readme:?}"
+    );
+    assert_eq!(check(&report, "c3").status, CheckStatus::Passed);
+}

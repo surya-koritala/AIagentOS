@@ -217,18 +217,41 @@ server's context, or use a narrower permission profile.
 | Tier | Used when (`tool_mode = "auto"`) | What is sent | How calls come back |
 |---|---|---|---|
 | `native` | the model reports `tool_calls` | native tool definitions | structured `tool_calls` |
-| `json-schema` | no native tools, but `json_schema_output` | no native definitions; a system message listing the tools; `response_format: {"type": "json_schema", ...}` (Ollama: `format`) holding the reply to "a final answer, or one call to one of these tools" | `{"final": "..."}` becomes the answer; `{"tool": "...", "arguments": {...}}` becomes one ordinary tool call |
+| `json-schema` | no native tools, but `json_schema_output` | no native definitions; a system message listing the tools; `response_format: {"type": "json_schema", ...}` (Ollama: `format`) holding the reply to one flat envelope (see below) | `{"action": "final", ..., "final": "..."}` becomes the answer; `{"action": "tool", "tool": "...", "arguments": {...}}` becomes one ordinary tool call |
 | `prompt` | neither | no native definitions; a system message describing the plaintext call form | fenced or bare JSON recovered from the reply text |
 
 `tool_mode` forces a tier (`native`, `json-schema`, `prompt`). Whatever the
 tier, every call goes through the same syscall gate; a tier changes how a call
 is written, never what an agent may do. In the `json-schema` tier each reply
-carries at most one call, arguments are held to that tool's own parameter
-schema, and earlier calls and results are replayed to the model as plain text
+carries at most one call, and earlier calls and results are replayed to the model as plain text
 because such a model has no tool roles in its chat template. Replies in
 this tier are not streamed token by token: the decoded answer is published
 once. If a server ignores the schema and returns ordinary text, the text is
 treated as the answer and plaintext recovery still applies.
+
+The `json-schema` envelope is one object with four required fields and
+`additionalProperties: false`, and no top-level `anyOf`, so strict schema
+validators accept it and no tool's optional parameters count against their
+limits:
+
+```json
+{"action": "tool" | "final", "tool": "<one of the offered names>" | null,
+ "arguments": {...} | null, "final": "<answer>" | null}
+```
+
+Nullable fields are written as `anyOf: [<type>, {"type": "null"}]`. After
+decoding, the arguments are checked against the chosen tool's parameter
+schema (required properties, unknown properties when the tool forbids them,
+property types and enums); a call that does not fit is not run and the model
+is told what was wrong through the malformed-call recovery. Some endpoints
+silently close every open object in a reply schema, so the model can only
+send `"arguments": {}`. When a reply calls a tool that has required
+parameters with empty arguments, the router asks once more in the strict
+dialect, where `arguments` is a string holding the JSON object, and keeps
+that dialect for the provider and model. Observed in the live re-run
+(`docs/LIVE_ACCEPTANCE.md`): the Anthropic-family upstreams on OpenRouter
+need the strict dialect; the qwen upstreams fill the open object and leave
+the string empty.
 
 `provider_routing.<id>.tool_incompatible_primary = "reject"` still refuses a
 primary without native tools before any request. Failover backups must

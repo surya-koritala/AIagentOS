@@ -45,6 +45,7 @@ allowed_ports = []               # empty: 80 and 443
 readonly_paths = []              # extra host directories, bound read-only
 # bwrap_path = "/usr/bin/bwrap"  # default: searched on PATH
 # forwarder_path = "/usr/libexec/starlings-sandbox-forwarder"
+# workspace_root = "/data/workspaces"  # default: <data_dir>/workspaces
 
 [sandbox.escalation]
 writable_roots = []              # extra writable paths granted without approval
@@ -57,6 +58,27 @@ is located and probed when a command runs; when it is absent, or the host
 forbids unprivileged user namespaces, the command fails with
 `process sandbox unavailable: …` and nothing is executed. `run_command` still
 requires its own exact, single-use approval at the syscall gate.
+
+## Where workspaces live
+
+An agent created without an explicit `workspace_dir` gets a managed
+workspace: a private (`0700`) directory named after a UUID under
+`workspace_root`. A kernel started from a configuration file puts that root at
+`<data_dir>/workspaces` unless `[sandbox] workspace_root` names another
+directory, so workspaces sit on the same durable volume as the database. After
+a restart each agent is re-attached to the workspace recorded for it; files
+written before the restart are still there. A workspace whose agent no longer
+exists is removed when the kernel boots, and stopping an agent removes its
+workspace.
+
+Workspaces created by earlier builds under
+`<system temporary directory>/starlings-workspaces` keep being used where they
+are; only new agents get the new root. That legacy directory is not swept on
+boot once another root is configured, because other processes may share it.
+An in-memory kernel (`AgentKernelImpl::new`) still uses the legacy directory.
+
+Workspace files are plain files: they are not covered by SQLCipher storage
+encryption. Put `workspace_root` on an encrypted volume if that matters.
 
 ## What a command sees (Linux process sandbox)
 

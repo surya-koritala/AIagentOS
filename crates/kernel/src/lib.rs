@@ -1441,6 +1441,14 @@ impl AgentKernelImpl {
             Arc::new(crate::quota_clock::SystemQuotaClock::new()),
             Some(storage_lease),
         )?;
+        // Managed workspaces live beside the database, so they survive a
+        // restart together with the agents that own them.
+        if let Some(directory) = db_path.parent() {
+            kernel
+                .sandbox_manager
+                .set_workspace_root(&directory.join(crate::process_sandbox::DEFAULT_WORKSPACE_DIR))
+                .map_err(KernelError::Sandbox)?;
+        }
         // Bring back any agents persisted by a previous run on this DB so a
         // restart restores the full registry (and re-arms enforcement).
         kernel.rehydrate_agents_blocking();
@@ -1568,6 +1576,10 @@ impl AgentKernelImpl {
         kernel
             .sandbox_manager
             .configure_process_sandbox(config.sandbox.resolved(&config.data_dir));
+        kernel
+            .sandbox_manager
+            .set_workspace_root(&config.sandbox.workspace_root_for(&config.data_dir))
+            .map_err(KernelError::Sandbox)?;
         kernel.turn_audit.configure(config);
         for (provider, policy) in &config.provider_routing {
             kernel
@@ -1955,7 +1967,7 @@ impl AgentKernelImpl {
                 "managed application bootstrap requires an isolated backend".into(),
             ));
         }
-        sandbox.workspace_dir = SandboxManagerImpl::default_config().workspace_dir;
+        sandbox.workspace_dir = self.sandbox_manager.new_managed_workspace_path();
         config.sandbox_config = Some(sandbox);
         self.create_agent_grouped_owned(config, None, crate::context::DEFAULT_TENANT, None, true)
             .await
@@ -2906,7 +2918,7 @@ impl AgentKernelImpl {
             })
             .filter_map(|record| record.sandbox_config_json.as_deref())
             .filter_map(|serialized| serde_json::from_str::<SandboxConfig>(serialized).ok())
-            .filter(SandboxManagerImpl::is_managed_config)
+            .filter(|config| self.sandbox_manager.is_managed_workspace(config))
             .map(|config| config.workspace_dir)
             .collect::<std::collections::HashSet<_>>();
         self.sandbox_manager
@@ -2994,7 +3006,7 @@ impl AgentKernelImpl {
                     continue;
                 }
             };
-            let sandbox_result = if SandboxManagerImpl::is_managed_config(&sandbox_config) {
+            let sandbox_result = if self.sandbox_manager.is_managed_workspace(&sandbox_config) {
                 self.sandbox_manager
                     .create_managed_sandbox(p.id, &sandbox_config)
             } else {

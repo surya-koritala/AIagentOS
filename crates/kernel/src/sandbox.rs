@@ -191,6 +191,10 @@ pub struct SandboxManagerImpl {
     agent_sandboxes: DashMap<AgentId, SandboxId>,
     /// Operator settings for the native process sandbox.
     process_settings: std::sync::RwLock<crate::process_sandbox::ProcessSandboxSettings>,
+    /// Directory that holds this kernel's managed workspaces. `None` keeps
+    /// the legacy location under the system temporary directory
+    /// ([`Self::managed_root`]).
+    workspace_root: std::sync::RwLock<Option<PathBuf>>,
     /// Syscall gate (escalation approvals, PID lookup) and audit sink.
     gate: std::sync::OnceLock<(
         Arc<crate::syscall_gate::SyscallGate>,
@@ -234,6 +238,7 @@ impl SandboxManagerImpl {
             sandboxes: DashMap::new(),
             agent_sandboxes: DashMap::new(),
             process_settings: Default::default(),
+            workspace_root: std::sync::RwLock::new(None),
             gate: std::sync::OnceLock::new(),
             #[cfg(test)]
             fail_next_destroy: AtomicBool::new(false),
@@ -322,6 +327,7 @@ impl SandboxManagerImpl {
     pub fn default_agent_config(&self) -> SandboxConfig {
         let settings = self.process_settings();
         let mut config = Self::default_config();
+        config.workspace_dir = self.new_managed_workspace_path();
         if cfg!(target_os = "linux")
             && settings.isolation == crate::process_sandbox::DefaultIsolation::Process
         {
@@ -347,8 +353,62 @@ impl SandboxManagerImpl {
         }
     }
 
+    /// The legacy location of managed workspaces:
+    /// `<system temporary directory>/starlings-workspaces`. A kernel built
+    /// from a configuration keeps its workspaces under
+    /// [`Self::workspace_root`] instead; workspaces already recorded under
+    /// this directory are still recognised and re-attached.
     pub fn managed_root() -> PathBuf {
         std::env::temp_dir().join("starlings-workspaces")
+    }
+
+    /// Keep this kernel's managed workspaces under `root` (the
+    /// `[sandbox] workspace_root` setting; `<data_dir>/workspaces` by
+    /// default). A relative path is made absolute against the current
+    /// directory. Call before agents are created or restored.
+    pub fn set_workspace_root(&self, root: &Path) -> Result<(), SandboxError> {
+        let root = std::path::absolute(root)
+            .map_err(|error| SandboxError::CreationFailed(error.to_string()))?;
+        Self::ensure_managed_root_at(&root)?;
+        if let Ok(mut current) = self.workspace_root.write() {
+            *current = Some(root);
+        }
+        Ok(())
+    }
+
+    /// Directory this kernel creates managed workspaces in.
+    pub fn workspace_root(&self) -> PathBuf {
+        self.workspace_root
+            .read()
+            .ok()
+            .and_then(|root| root.clone())
+            .unwrap_or_else(Self::managed_root)
+    }
+
+    /// A fresh managed workspace path: a UUID leaf of
+    /// [`Self::workspace_root`]. Nothing is created until a sandbox is.
+    pub fn new_managed_workspace_path(&self) -> PathBuf {
+        self.workspace_root()
+            .join(uuid::Uuid::new_v4().to_string())
+    }
+
+    /// Roots whose UUID leaves are managed workspaces: the configured root
+    /// and, for workspaces recorded before it existed, the legacy one.
+    fn managed_roots(&self) -> Vec<PathBuf> {
+        let mut roots = vec![self.workspace_root()];
+        let legacy = Self::managed_root();
+        if !roots.contains(&legacy) {
+            roots.push(legacy);
+        }
+        roots
+    }
+
+    /// Whether `config` names a managed workspace of this kernel (under the
+    /// configured root or the legacy one). See [`Self::is_managed_config`].
+    pub fn is_managed_workspace(&self, config: &SandboxConfig) -> bool {
+        self.managed_roots()
+            .iter()
+            .any(|root| Self::is_managed_under(root, config))
     }
 
     fn live_managed_workspaces() -> &'static Mutex<HashSet<PathBuf>> {
@@ -356,8 +416,15 @@ impl SandboxManagerImpl {
         LIVE.get_or_init(|| Mutex::new(HashSet::new()))
     }
 
+    /// Whether `config` names a managed workspace under the legacy root
+    /// ([`Self::managed_root`]). Prefer [`Self::is_managed_workspace`], which
+    /// also knows the configured root.
     pub fn is_managed_config(config: &SandboxConfig) -> bool {
-        let reserved_root = std::fs::canonicalize(Self::managed_root()).ok();
+        Self::is_managed_under(&Self::managed_root(), config)
+    }
+
+    fn is_managed_under(root: &Path, config: &SandboxConfig) -> bool {
+        let reserved_root = std::fs::canonicalize(root).ok();
         let parent = config
             .workspace_dir
             .parent()
@@ -397,17 +464,16 @@ impl SandboxManagerImpl {
         }
     }
 
-    fn ensure_managed_root() -> Result<PathBuf, SandboxError> {
-        let root = Self::managed_root();
-        std::fs::create_dir_all(&root)
+    fn ensure_managed_root_at(root: &Path) -> Result<PathBuf, SandboxError> {
+        std::fs::create_dir_all(root)
             .map_err(|error| SandboxError::CreationFailed(error.to_string()))?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
-            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700))
+            std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700))
                 .map_err(|error| SandboxError::CreationFailed(error.to_string()))?;
-            let metadata = std::fs::metadata(&root)
+            let metadata = std::fs::metadata(root)
                 .map_err(|error| SandboxError::CreationFailed(error.to_string()))?;
             if metadata.uid() != unsafe { libc::geteuid() } || metadata.mode() & 0o077 != 0 {
                 return Err(SandboxError::CreationFailed(
@@ -431,7 +497,10 @@ impl SandboxManagerImpl {
         let live = Self::live_managed_workspaces().lock().map_err(|_| {
             SandboxError::DestructionFailed("managed workspace registry unavailable".into())
         })?;
-        let root = Self::ensure_managed_root()?;
+        // Only this kernel's own root is swept. The legacy root under the
+        // system temporary directory may be shared with other processes once
+        // a separate root is configured, so it is left alone then.
+        let root = Self::ensure_managed_root_at(&self.workspace_root())?;
         let mut active = active_workspaces
             .iter()
             .filter_map(|path| std::fs::canonicalize(path).ok())
@@ -540,10 +609,17 @@ impl SandboxManagerImpl {
             None
         };
         let managed_root = if managed_workspace {
-            let root = Self::ensure_managed_root()?;
             let parent = config.workspace_dir.parent().ok_or_else(|| {
                 SandboxError::CreationFailed("managed workspace path is invalid".into())
             })?;
+            // The configured root always exists; the legacy one is created
+            // only for a workspace that was recorded under it.
+            let configured = Self::ensure_managed_root_at(&self.workspace_root())?;
+            let mut roots = vec![configured];
+            let legacy = Self::managed_root();
+            if parent == legacy {
+                roots.push(Self::ensure_managed_root_at(&legacy)?);
+            }
             let parent = std::fs::canonicalize(parent)
                 .map_err(|error| SandboxError::CreationFailed(error.to_string()))?;
             let valid_leaf = config
@@ -551,11 +627,12 @@ impl SandboxManagerImpl {
                 .file_name()
                 .and_then(|leaf| leaf.to_str())
                 .is_some_and(|leaf| uuid::Uuid::parse_str(leaf).is_ok());
-            if parent != root || !valid_leaf {
+            let root = roots.into_iter().find(|root| *root == parent);
+            let Some(root) = root.filter(|_| valid_leaf) else {
                 return Err(SandboxError::CreationFailed(
                     "managed workspace must be a UUID leaf of the private managed root".into(),
                 ));
-            }
+            };
             Some(root)
         } else {
             None
@@ -4039,7 +4116,7 @@ mod tests {
         let target =
             std::env::temp_dir().join(format!("starlings-symlink-target-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&target).unwrap();
-        SandboxManagerImpl::ensure_managed_root().unwrap();
+        SandboxManagerImpl::ensure_managed_root_at(&SandboxManagerImpl::managed_root()).unwrap();
         std::os::unix::fs::symlink(&target, &config.workspace_dir).unwrap();
 
         let result = mgr.create_managed_sandbox(uuid::Uuid::new_v4(), &config);
@@ -4048,5 +4125,126 @@ mod tests {
 
         std::fs::remove_file(config.workspace_dir).unwrap();
         std::fs::remove_dir_all(target).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod durable_workspace_tests {
+    use super::*;
+    use crate::{AgentConfig, AgentKernelImpl, Priority};
+
+    fn agent_config() -> AgentConfig {
+        AgentConfig {
+            name: "durable-workspace".into(),
+            task: "keep files across a restart".into(),
+            llm_provider: "none".into(),
+            permission_profile: "standard".into(),
+            priority: Priority::default(),
+            sandbox_config: None,
+        }
+    }
+
+    fn config(data_dir: &Path) -> crate::config::Config {
+        crate::config::Config {
+            data_dir: data_dir.to_path_buf(),
+            ..crate::config::Config::default()
+        }
+    }
+
+    fn workspace_of(kernel: &AgentKernelImpl, agent: AgentId) -> PathBuf {
+        let sandbox = kernel
+            .sandbox_manager
+            .get_sandbox_for_agent(agent)
+            .expect("the agent has a sandbox");
+        kernel
+            .sandbox_manager
+            .sandbox_config(sandbox)
+            .expect("the sandbox has a configuration")
+            .workspace_dir
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_managed_workspace_lives_under_the_data_dir_and_is_reattached_after_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let (agent, workspace) = {
+            let kernel = AgentKernelImpl::from_config(&config(&data_dir)).unwrap();
+            let agent = kernel.create_agent_full(agent_config()).await.unwrap().id;
+            let workspace = workspace_of(&kernel, agent);
+            let root = std::fs::canonicalize(data_dir.join("workspaces")).unwrap();
+            assert_eq!(workspace.parent(), Some(root.as_path()));
+            std::fs::write(workspace.join("notes.txt"), "kept").unwrap();
+            (agent, workspace)
+        };
+
+        // A new process on the same data directory.
+        let kernel = AgentKernelImpl::from_config(&config(&data_dir)).unwrap();
+        assert_eq!(workspace_of(&kernel, agent), workspace);
+        assert_eq!(
+            std::fs::read_to_string(workspace.join("notes.txt")).unwrap(),
+            "kept"
+        );
+        // An orphan beside it is still reconciled away on the next boot.
+        let orphan = workspace
+            .parent()
+            .unwrap()
+            .join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir_all(&orphan).unwrap();
+        drop(kernel);
+        let kernel = AgentKernelImpl::from_config(&config(&data_dir)).unwrap();
+        assert!(!orphan.exists());
+        assert!(workspace.join("notes.txt").exists());
+        // Stopping the agent removes its managed workspace.
+        kernel.stop_agent(agent).await.unwrap();
+        assert!(!workspace.exists());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_configured_workspace_root_is_used_and_survives_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let root = dir.path().join("volume").join("workspaces");
+        let mut settings = config(&data_dir);
+        settings.sandbox.workspace_root = Some(root.clone());
+        let (agent, workspace) = {
+            let kernel = AgentKernelImpl::from_config(&settings).unwrap();
+            let agent = kernel.create_agent_full(agent_config()).await.unwrap().id;
+            let workspace = workspace_of(&kernel, agent);
+            assert_eq!(
+                workspace.parent(),
+                Some(std::fs::canonicalize(&root).unwrap().as_path())
+            );
+            std::fs::write(workspace.join("a.txt"), "1").unwrap();
+            (agent, workspace)
+        };
+        assert!(!data_dir.join("workspaces").exists());
+        let kernel = AgentKernelImpl::from_config(&settings).unwrap();
+        assert_eq!(workspace_of(&kernel, agent), workspace);
+        assert!(workspace.join("a.txt").exists());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_workspace_recorded_under_the_legacy_root_is_still_reattached() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        // A build that kept workspaces under the temporary directory.
+        let mut legacy = config(&data_dir);
+        legacy.sandbox.workspace_root = Some(SandboxManagerImpl::managed_root());
+        let (agent, workspace) = {
+            let kernel = AgentKernelImpl::from_config(&legacy).unwrap();
+            let agent = kernel.create_agent_full(agent_config()).await.unwrap().id;
+            let workspace = workspace_of(&kernel, agent);
+            std::fs::write(workspace.join("old.txt"), "old").unwrap();
+            (agent, workspace)
+        };
+        // Upgraded: the default root is now under the data directory.
+        let kernel = AgentKernelImpl::from_config(&config(&data_dir)).unwrap();
+        assert_eq!(workspace_of(&kernel, agent), workspace);
+        assert!(workspace.join("old.txt").exists());
+        // New agents get the new root.
+        let fresh = kernel.create_agent_full(agent_config()).await.unwrap().id;
+        assert!(workspace_of(&kernel, fresh).starts_with(std::fs::canonicalize(&data_dir).unwrap()));
+        kernel.stop_agent(agent).await.unwrap();
+        assert!(!workspace.exists());
     }
 }

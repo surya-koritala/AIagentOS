@@ -60,6 +60,10 @@ pub enum DefaultIsolation {
     Process,
 }
 
+/// Directory under the data directory that holds managed workspaces when
+/// `[sandbox] workspace_root` is unset.
+pub const DEFAULT_WORKSPACE_DIR: &str = "workspaces";
+
 /// Policy that pre-authorizes some escalations without operator approval.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -96,6 +100,10 @@ pub struct ProcessSandboxSettings {
     pub forwarder_path: Option<PathBuf>,
     /// Escalations granted without approval.
     pub escalation: EscalationPolicy,
+    /// Directory that holds managed agent workspaces. Unset means
+    /// `<data_dir>/workspaces`, so workspaces live on the same durable volume
+    /// as the database and are re-attached after a restart.
+    pub workspace_root: Option<PathBuf>,
     /// Host paths (the Starlings data directory, for example) that no
     /// escalation may make writable. Populated by the kernel, not by the
     /// configuration file.
@@ -199,6 +207,14 @@ impl ProcessSandboxSettings {
         settings.protected_host_paths =
             vec![std::fs::canonicalize(data_dir).unwrap_or_else(|_| data_dir.to_path_buf())];
         settings
+    }
+
+    /// Where managed workspaces live for a kernel on `data_dir`:
+    /// [`Self::workspace_root`], or `<data_dir>/workspaces` when unset.
+    pub fn workspace_root_for(&self, data_dir: &Path) -> PathBuf {
+        self.workspace_root
+            .clone()
+            .unwrap_or_else(|| data_dir.join(DEFAULT_WORKSPACE_DIR))
     }
 
     /// Evaluate a request. Hard denials come first and cannot be approved;

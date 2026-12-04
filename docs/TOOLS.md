@@ -32,8 +32,8 @@ UPDATE_TOOL_DOCS=1 cargo test -p starlings-kernel --lib tool_reference_doc
 <!-- BEGIN GENERATED TOOL TABLE -->
 | Tool | Purpose | Action | Capability | Approval | Read-only | Core |
 |---|---|---|---|---|---|---|
-| `apply_patch` | Change several files in one all-or-nothing step | write | CAP_FILE_WRITE | none | no | yes |
-| `ask_user` | Ask the user one question and wait for the answer, optionally offering choices | ipc | none | none | yes | yes |
+| `apply_patch` | Change several files at once; if any operation fails nothing is changed | write | CAP_FILE_WRITE | none | no | yes |
+| `ask_user` | Ask the user one question when you cannot proceed without their decision | ipc | none | none | yes | yes |
 | `browse_url` | Fetch a URL and extract readable text content (HTML stripped) | net | CAP_NET_ACCESS | none | yes | no |
 | `check_inbox` | Receive the next pending message from your agent inbox (empty if none) | ipc | none | none | no | yes |
 | `complete_delegation` | Mark a task delegated to you (by its task_id) as completed | ipc | none | none | no | yes |
@@ -47,8 +47,8 @@ UPDATE_TOOL_DOCS=1 cargo test -p starlings-kernel --lib tool_reference_doc
 | `git_commit` | Commit tracked changes with the given message (git commit -a -m) | exec | CAP_EXEC, CAP_FILE_WRITE | user | no | yes |
 | `git_diff` | Show the current git diff (unstaged changes) | exec | CAP_EXEC | none | no | yes |
 | `git_status` | Get the git status of a repository | exec | CAP_EXEC | none | no | yes |
-| `glob` | Find files in your workspace by glob pattern, most recently modified first | read | none | none | yes | yes |
-| `grep` | Search file contents in your workspace with a regular expression | read | none | none | yes | yes |
+| `glob` | Find files under `path` ("." = workspace) by glob, newest first | read | none | none | yes | yes |
+| `grep` | Search file contents under `path` ("." = workspace) with a regular expression | read | none | none | yes | yes |
 | `http_get` | Make an HTTP GET request to a URL | net | CAP_NET_ACCESS | none | yes | no |
 | `ipc_stat` | Inspect your local mailbox depth and capacity | ipc | none | none | yes | no |
 | `kv_directory_stat` | Access your agent-owned persistent data using kv_dir_stat | read | none | none | yes | no |
@@ -60,16 +60,16 @@ UPDATE_TOOL_DOCS=1 cargo test -p starlings-kernel --lib tool_reference_doc
 | `memory_query` | Access your agent-owned persistent data using query | read | none | none | yes | yes |
 | `memory_stat` | Access your agent-owned persistent data using stat | read | none | none | yes | no |
 | `memory_store` | Access your agent-owned persistent data using store | write | CAP_FILE_WRITE | none | no | yes |
-| `read_file` | Read a UTF-8 text file | read | none | none | yes | yes |
+| `read_file` | Read a text file | read | none | none | yes | yes |
 | `read_file_bytes` | Read a bounded binary file chunk inside your workspace | read | none | none | yes | no |
-| `run_command` | Run a program in the sandbox (no shell: pass the program in `command` and its arguments in `args`) | exec | CAP_EXEC | user | no | yes |
+| `run_command` | Run a program in the sandbox | exec | CAP_EXEC | user | no | yes |
 | `search_files` | Search for files matching a pattern recursively in a directory | exec | CAP_EXEC | none | no | no |
 | `send_agent_message` | Send a JSON message to another agent by its agent id | ipc | none | none | no | yes |
 | `stat_path` | Read bounded file or directory metadata inside your workspace | read | none | none | yes | no |
-| `todo_read` | Read your current todo list | read | none | none | yes | yes |
-| `todo_write` | Replace your todo list (your working plan) with the given items | write | CAP_FILE_WRITE | none | no | yes |
-| `web_fetch` | Fetch a web page or document over HTTP(S) | net | CAP_NET_ACCESS | none | yes | yes |
-| `web_search` | Search the web through the operator-configured search endpoint | net | CAP_NET_ACCESS | none | yes | yes |
+| `todo_read` | Read your todo list | read | none | none | yes | yes |
+| `todo_write` | Replace your todo list (your working plan) | write | CAP_FILE_WRITE | none | no | yes |
+| `web_fetch` | Fetch a URL | net | CAP_NET_ACCESS | none | yes | yes |
+| `web_search` | Search the web | net | CAP_NET_ACCESS | none | yes | yes |
 | `write_file` | Write content to a file at the given path | write | CAP_FILE_WRITE | none | no | yes |
 | `write_file_bytes` | Atomically replace a workspace file with bounded base64-encoded bytes | write | CAP_FILE_WRITE | none | no | no |
 <!-- END GENERATED TOOL TABLE -->

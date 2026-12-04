@@ -812,13 +812,36 @@ proptest! {
     ) {
         let rt = Runtime::new().unwrap();
         let built = case.build();
+        // The property is about the static-denial filter, so every built-in
+        // tool is a candidate here; the default core-only narrowing is
+        // checked separately below.
         let registry = ToolRegistry::new();
+        registry.set_offer_all_builtin_tools(true);
         let catalog = registry.security_catalog();
         rt.block_on(async {
             if let MacPosture::EnforcingDenyAction(_) = case.mac {
                 let pid = built.gate.pid_of(built.kid).expect("registered");
                 built.gate.label_mac_agent(pid, "subject".into()).await;
             }
+            // By default only core tools are offered, and never one the
+            // filter would hide.
+            let default_registry = ToolRegistry::new();
+            let core: std::collections::HashSet<String> =
+                default_registry.core_tool_names().into_iter().collect();
+            let before_default = built.gate.stats();
+            for tool in default_registry
+                .offered_definitions_for_agent(&built.gate, built.kid)
+                .await
+            {
+                prop_assert!(core.contains(&tool.name), "{} is not a core tool", tool.name);
+                let security = &catalog[&tool.name];
+                prop_assert!(built
+                    .gate
+                    .static_tool_denial(built.kid, &tool.name, security)
+                    .await
+                    .is_none());
+            }
+            prop_assert_eq!(built.gate.stats(), before_default);
             let before = built.gate.stats();
             let offered: std::collections::HashSet<String> = registry
                 .offered_definitions_for_agent(&built.gate, built.kid)

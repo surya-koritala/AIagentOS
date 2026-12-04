@@ -243,14 +243,14 @@ impl EditFs for HostFs {
 pub fn register_edit_tools(registry: &ToolRegistry) {
     registry.register(ToolBinding {
         name: "edit_file".into(),
-        description: "Replace exact text in a file. `search` must match the file exactly and exactly once; if it matches several times the edit fails unless `replace_all` is true. Returns {edited, replacements, diff} where diff is a unified diff of the change.".into(),
+        description: "Replace exact text in a file. `search` must match exactly once unless `replace_all` is true. Returns a diff.".into(),
         parameters_schema: serde_json::json!({
             "type": "object",
             "properties": {
-                "path": {"type": "string", "description": "File path"},
-                "search": {"type": "string", "description": "Exact text to find (must match exactly)"},
-                "replace": {"type": "string", "description": "Text to replace it with"},
-                "replace_all": {"type": "boolean", "description": "Replace every occurrence instead of requiring a unique match"}
+                "path": {"type": "string"},
+                "search": {"type": "string", "description": "Exact text to find"},
+                "replace": {"type": "string"},
+                "replace_all": {"type": "boolean"}
             },
             "required": ["path", "search", "replace"]
         }),

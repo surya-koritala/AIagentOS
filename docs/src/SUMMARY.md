@@ -32,6 +32,7 @@
   - [Agent Service Supervisor](./services.md)
   - [Secondary Capability Disposition](./secondary-capabilities.md)
   - [Sandbox Qualification](./sandbox-qualification.md)
+  - [Command Sandbox](./sandbox.md)
   - [Resource Provider Matrix](./provider-matrix.md)
   - [LLM Provider Support](./providers.md)
   - [The Syscall Gate](./syscall-gate.md)

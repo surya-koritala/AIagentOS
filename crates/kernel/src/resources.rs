@@ -991,7 +991,7 @@ impl ResourceBrokerImpl {
             _ => None,
         };
         let isolated_process = match sandbox {
-            Some((sandbox_id, IsolationLevel::Container))
+            Some((sandbox_id, IsolationLevel::Container | IsolationLevel::Process))
                 if request.resource_type == ResourceType::Application =>
             {
                 Some(sandbox_id)

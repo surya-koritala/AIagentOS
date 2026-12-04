@@ -686,7 +686,12 @@ async fn a_new_request_starts_a_new_plan_and_cannot_reuse_an_old_approval() {
             .await
             .unwrap(),
     );
-    assert_eq!(report.plan_version, 1);
+    assert_eq!(report.plan_version, 2, "plan versions are not reused");
+    assert_eq!(
+        report.findings.len(),
+        1,
+        "the first request's findings are gone"
+    );
     assert!(!rig.workspace.join("notes.txt").exists());
     assert!(!rig.kernel.run_mode(rig.agent).unwrap().approved);
 }

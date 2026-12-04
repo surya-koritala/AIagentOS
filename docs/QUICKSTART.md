@@ -77,10 +77,12 @@ records it for `--uninstall`. Either way you get `starlings`,
 
 ### What the binaries need at run time
 
-The release binaries are dynamically linked against glibc (2.35 or newer) and
-nothing else outside the base system: SQLite/SQLCipher, OpenSSL and the TLS
-stack are compiled in, and CA certificates are bundled. A fully static (musl)
-build is not produced; see [SUPPORTED_PLATFORMS.md](SUPPORTED_PLATFORMS.md).
+The release binaries are dynamically linked against glibc (2.35 or newer:
+`libc`, `libm`, `libgcc_s`) and no other shared library; SQLCipher and OpenSSL
+are compiled in. HTTPS endpoints are verified against the system certificate
+store, so the `ca-certificates` package must be installed. A fully static
+(musl) build is not produced; see
+[SUPPORTED_PLATFORMS.md](SUPPORTED_PLATFORMS.md).
 
 **Running commands needs bubblewrap.** Out of the box
 (`[sandbox] isolation = "filesystem"`) an agent can read and edit files in its

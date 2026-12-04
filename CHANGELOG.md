@@ -630,6 +630,8 @@ moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
   servers are not launched in this sandbox. The mode is not part of the
   qualified sandbox contract. See `docs/SANDBOX.md`.
 
+- Updated the desktop UI's `vite` to a patched release so the front-end
+  vulnerability gate (`npm audit --audit-level=high`) passes again.
 - **Breaking:** renamed the project from AI Agent OS to Starlings end to end.
   Binaries are now `starlings`, `starlingsctl`, `starlings-server`,
   `starlings-tui` and `starlings-code`; `AGENT_SERVER_*`, `AGENT_LOG_FORMAT`

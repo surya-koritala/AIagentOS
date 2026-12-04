@@ -259,17 +259,22 @@ pub mod gemini;
 pub mod groq;
 pub mod huggingface;
 pub mod local;
+mod model_discovery;
 /// In-process, pure-Rust GGUF inference. Heavy; only compiled with `--features
 /// candle`. The on-device counterpart to [`local`].
 #[cfg(feature = "candle")]
 pub mod on_device;
 pub mod openai;
 mod openai_chat;
+pub mod openai_compatible;
 pub mod streaming;
 pub mod vllm;
 
 #[cfg(test)]
 mod openai_tests;
+
+#[cfg(test)]
+mod openai_compatible_tests;
 
 #[cfg(test)]
 mod anthropic_tests;

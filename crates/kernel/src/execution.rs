@@ -308,6 +308,15 @@ pub struct UsageTelemetry {
     /// being executed. Older checkpoints deserialize this as zero.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub malformed_tool_calls: u32,
+    /// Provider calls whose tools were sent as native tool definitions.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub native_tool_requests: u32,
+    /// Provider calls served by the JSON-schema constrained-output tier.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub json_schema_tool_requests: u32,
+    /// Provider calls served by the plaintext prompt tier.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub prompt_tool_requests: u32,
 }
 
 fn is_zero(value: &u32) -> bool {
@@ -316,6 +325,17 @@ fn is_zero(value: &u32) -> bool {
 
 impl UsageTelemetry {
     fn record(&mut self, call: &ProviderCall) {
+        let tier_counter = match call.tool_tier {
+            Some(crate::connector::ToolCallTier::Native) => Some(&mut self.native_tool_requests),
+            Some(crate::connector::ToolCallTier::JsonSchema) => {
+                Some(&mut self.json_schema_tool_requests)
+            }
+            Some(crate::connector::ToolCallTier::Prompt) => Some(&mut self.prompt_tool_requests),
+            None => None,
+        };
+        if let Some(counter) = tier_counter {
+            *counter = counter.saturating_add(1);
+        }
         if let Some(record) = &call.tool_degradation {
             self.degraded_requests = self.degraded_requests.saturating_add(1);
             self.dropped_native_tool_definitions = self
@@ -345,6 +365,7 @@ struct ProviderCall {
     retries: u32,
     latency_ms: u64,
     tool_degradation: Option<crate::connector::ProviderToolDegradation>,
+    tool_tier: Option<crate::connector::ToolCallTier>,
 }
 
 /// The agent executor — drives the think→act→observe loop.
@@ -633,6 +654,15 @@ impl AgentExecutor {
         bytes
     }
 
+    /// Tokens the tool definitions will cost on the wire: the definitions
+    /// the session will actually offer (a soft limit may trim them) plus
+    /// whatever its tool-calling tier adds to the prompt.
+    fn accounted_tool_tokens(&self, tools: &[crate::connector::ToolDefinition]) -> u32 {
+        let offered = self.session.offered_tool_definitions(tools);
+        Self::conservative_tool_tokens(offered.as_deref().unwrap_or(tools))
+            .saturating_add(self.session.tool_prompt_overhead(tools))
+    }
+
     fn conservative_tool_tokens(tools: &[crate::connector::ToolDefinition]) -> u32 {
         if tools.is_empty() {
             0
@@ -656,8 +686,7 @@ impl AgentExecutor {
         if budget == 0 {
             return Ok(());
         }
-        let tool_tokens = Self::conservative_tool_tokens(tools);
-        let tool_tokens = tool_tokens.saturating_add(self.session.tool_prompt_overhead(tools));
+        let tool_tokens = self.accounted_tool_tokens(tools);
         let original_message_tokens = self.estimate_prompt_tokens(&self.messages);
         let original_tokens = original_message_tokens.saturating_add(tool_tokens);
         if original_tokens <= budget {
@@ -1169,7 +1198,11 @@ impl AgentExecutor {
             // remains text, including examples that resemble shim syntax.
             let mut tool_calls = response.tool_calls.clone();
             if tool_calls.is_empty() && response.provider_metadata.is_none() {
-                tool_calls = crate::function_calling::parse_tool_calls(&response.content);
+                // Calls written inside a reasoning block are scratch work,
+                // not requests: only text after the block is scanned.
+                tool_calls = crate::function_calling::parse_tool_calls(
+                    &crate::function_calling::strip_thinking(&response.content),
+                );
                 turn.usage.shim_recovered_tool_calls = turn
                     .usage
                     .shim_recovered_tool_calls
@@ -1570,8 +1603,7 @@ impl AgentExecutor {
         let clean_messages = self.clean_messages();
         let estimated_input_tokens = self
             .estimate_prompt_tokens(&clean_messages)
-            .saturating_add(Self::conservative_tool_tokens(tools))
-            .saturating_add(self.session.tool_prompt_overhead(tools));
+            .saturating_add(self.accounted_tool_tokens(tools));
         let estimated_admission_tokens =
             estimated_input_tokens.saturating_add(self.max_output_tokens_per_request);
         let provider_attempt_budget = self.session.max_provider_attempts().max(1);
@@ -1857,6 +1889,7 @@ impl AgentExecutor {
                         retries: attempts.saturating_sub(1),
                         latency_ms: provider_latency_ms,
                         tool_degradation: self.session.last_tool_degradation(),
+                        tool_tier: self.session.last_tool_tier(),
                     });
                 }
                 Err(e) => {

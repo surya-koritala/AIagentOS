@@ -5286,6 +5286,7 @@ impl AgentKernelImpl {
             .connect_resilient(agent_id, &provider_id)
             .await
             .map_err(KernelError::Connector)?;
+        let model_info = session.model_info();
         let mut executor = AgentExecutor::new(
             agent_id,
             session,
@@ -5300,7 +5301,15 @@ impl AgentKernelImpl {
         }
         executor.set_budget_enforcer(self.budget_enforcer.clone());
         executor.set_rate_limiter(self.rate_limiter.clone());
-        executor.set_context_budget(self.context_budget_tokens);
+        // A model with a smaller window than the configured budget is paged
+        // by the executor instead of being truncated by its server.
+        executor.set_context_budget(self.connector.fit_context_budget(
+            agent_id,
+            &provider_id,
+            self.context_budget_tokens,
+            model_info.as_ref(),
+            self.max_output_tokens_per_request,
+        ));
         let tenant_id = self
             .context_manager
             .agent_tenant(agent_id)?
@@ -5382,6 +5391,18 @@ impl AgentKernelImpl {
                 .usage
                 .malformed_tool_calls
                 .saturating_sub(baseline_usage.malformed_tool_calls),
+            native_tool_requests: output
+                .usage
+                .native_tool_requests
+                .saturating_sub(baseline_usage.native_tool_requests),
+            json_schema_tool_requests: output
+                .usage
+                .json_schema_tool_requests
+                .saturating_sub(baseline_usage.json_schema_tool_requests),
+            prompt_tool_requests: output
+                .usage
+                .prompt_tool_requests
+                .saturating_sub(baseline_usage.prompt_tool_requests),
         };
         self.agent_manager.record_activity(agent_id);
         ObservabilityEngine::record_metrics(

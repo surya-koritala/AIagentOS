@@ -114,7 +114,12 @@ pub enum ProviderType {
 
 /// Provider features that have an adapter implementation and qualification
 /// evidence. Defaults are deliberately conservative for third-party adapters.
+///
+/// The value an adapter returns from
+/// [`LlmProviderAdapter::capabilities`] describes the model that adapter is
+/// configured to serve; [`ModelInfo`] carries the same structure per model.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ProviderCapabilities {
     pub native_streaming: bool,
     pub tool_calls: bool,
@@ -128,6 +133,27 @@ pub struct ProviderCapabilities {
     /// Regions in which the adapter guarantees processing. Empty means no
     /// data-residency guarantee is being made.
     pub data_regions: Vec<String>,
+    /// Total tokens (prompt plus completion) the model accepts, when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u32>,
+    /// Largest completion the model can produce, when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<u32>,
+    /// The provider can be told to call a specific tool (`tool_choice`).
+    #[serde(skip_serializing_if = "is_false")]
+    pub forced_tool_choice: bool,
+    /// The provider can hold a reply to a caller-supplied JSON schema
+    /// (structured or constrained output).
+    #[serde(skip_serializing_if = "is_false")]
+    pub json_schema_output: bool,
+    /// The model may emit reasoning, either in a separate `reasoning_content`
+    /// field or inline as `<think>` blocks.
+    #[serde(skip_serializing_if = "is_false")]
+    pub reasoning_content: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl Default for ProviderCapabilities {
@@ -142,8 +168,284 @@ impl Default for ProviderCapabilities {
             model_discovery: false,
             api_family: "custom".into(),
             data_regions: Vec::new(),
+            context_window: None,
+            max_output_tokens: None,
+            forced_tool_choice: false,
+            json_schema_output: false,
+            reasoning_content: false,
         }
     }
+}
+
+/// Where a [`ModelInfo`] came from, in decreasing order of authority for the
+/// values an operator did not set: configuration always wins over discovery,
+/// and discovery over adapter defaults.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ModelSource {
+    /// Reported by the provider's model-listing endpoint.
+    Discovered,
+    /// At least one value was set explicitly by the operator.
+    Configured,
+    /// Nothing was discovered or configured; adapter defaults apply.
+    #[default]
+    Default,
+}
+
+/// Capabilities of one model as served by one provider.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelInfo {
+    /// Model identifier as the provider names it.
+    pub id: String,
+    /// Total tokens the model accepts, when known. Mirrors
+    /// `capabilities.context_window`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u32>,
+    /// Effective capabilities of this model.
+    #[serde(default)]
+    pub capabilities: ProviderCapabilities,
+    /// Origin of the values above.
+    #[serde(default)]
+    pub source: ModelSource,
+}
+
+impl ModelInfo {
+    /// Build model information from a capability set.
+    pub fn new(
+        id: impl Into<String>,
+        capabilities: ProviderCapabilities,
+        source: ModelSource,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            context_window: capabilities.context_window,
+            capabilities,
+            source,
+        }
+    }
+
+    /// Record a context window on both the model and its capability set.
+    pub fn set_context_window(&mut self, context_window: Option<u32>) {
+        self.context_window = context_window;
+        self.capabilities.context_window = context_window;
+    }
+}
+
+/// Operator-supplied capability values for the configured model.
+///
+/// Every field is optional; a field that is set replaces whatever the adapter
+/// assumed or discovered. Use these when a server misreports a model or does
+/// not expose a model listing.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CapabilityOverrides {
+    /// Total tokens the model accepts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u32>,
+    /// Largest completion the model can produce.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<u32>,
+    /// Whether the model emits native tool calls.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_calls: Option<bool>,
+    /// Whether the server can hold replies to a JSON schema.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub json_schema_output: Option<bool>,
+    /// Whether a specific tool call can be forced.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forced_tool_choice: Option<bool>,
+    /// Whether the model reads images.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vision: Option<bool>,
+    /// Whether the model emits reasoning content.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_content: Option<bool>,
+}
+
+impl CapabilityOverrides {
+    /// True when no value is overridden.
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Reject values that cannot describe a real model.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.context_window == Some(0) {
+            return Err("context_window must be greater than zero when set".into());
+        }
+        if self.max_output_tokens == Some(0) {
+            return Err("max_output_tokens must be greater than zero when set".into());
+        }
+        Ok(())
+    }
+
+    /// Apply the overrides to `info`. Set fields always replace the existing
+    /// value, and the model is then marked [`ModelSource::Configured`].
+    pub fn apply(&self, info: &mut ModelInfo) {
+        if self.is_empty() {
+            return;
+        }
+        if let Some(context_window) = self.context_window {
+            info.set_context_window(Some(context_window));
+        }
+        if let Some(max_output_tokens) = self.max_output_tokens {
+            info.capabilities.max_output_tokens = Some(max_output_tokens);
+        }
+        if let Some(tool_calls) = self.tool_calls {
+            info.capabilities.tool_calls = tool_calls;
+            if !tool_calls {
+                info.capabilities.parallel_tool_calls = false;
+                info.capabilities.forced_tool_choice = false;
+            }
+        }
+        if let Some(json_schema_output) = self.json_schema_output {
+            info.capabilities.json_schema_output = json_schema_output;
+        }
+        if let Some(forced_tool_choice) = self.forced_tool_choice {
+            info.capabilities.forced_tool_choice = forced_tool_choice;
+        }
+        if let Some(vision) = self.vision {
+            info.capabilities.vision = vision;
+        }
+        if let Some(reasoning_content) = self.reasoning_content {
+            info.capabilities.reasoning_content = reasoning_content;
+        }
+        info.source = ModelSource::Configured;
+    }
+}
+
+/// How tool definitions reach the model.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ToolMode {
+    /// Choose from the model's capabilities: native tool calls when
+    /// supported, otherwise constrained JSON output when supported, otherwise
+    /// the plaintext prompt.
+    #[default]
+    Auto,
+    /// Always send native tool definitions.
+    Native,
+    /// Always request a JSON-schema-constrained reply.
+    JsonSchema,
+    /// Always describe the tools in the prompt and parse plaintext calls.
+    Prompt,
+}
+
+/// The mechanism that carried tool definitions for one provider call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ToolCallTier {
+    /// Native structured tool calls.
+    Native,
+    /// A reply constrained to a JSON schema of "final answer or one tool call".
+    JsonSchema,
+    /// Tools described in the prompt; calls recovered from plaintext.
+    Prompt,
+}
+
+impl ToolCallTier {
+    /// Pick the tier for a model under an operator's [`ToolMode`].
+    pub fn select(mode: ToolMode, capabilities: &ProviderCapabilities) -> Self {
+        match mode {
+            ToolMode::Native => Self::Native,
+            ToolMode::JsonSchema => Self::JsonSchema,
+            ToolMode::Prompt => Self::Prompt,
+            ToolMode::Auto if capabilities.tool_calls => Self::Native,
+            ToolMode::Auto if capabilities.json_schema_output => Self::JsonSchema,
+            ToolMode::Auto => Self::Prompt,
+        }
+    }
+
+    fn degraded_default() -> Self {
+        Self::Prompt
+    }
+}
+
+/// Default assumed average bytes per token when a model's context window is
+/// converted into the kernel's byte-based context budget.
+pub const DEFAULT_CONTEXT_BYTES_PER_TOKEN: u32 = 3;
+
+/// Per-provider settings for how a request is shaped for the model: how
+/// tools are offered and how its context window is budgeted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProviderToolSettings {
+    /// Tool-calling tier selection.
+    pub tool_mode: ToolMode,
+    /// Soft limit on tool definitions sent per request; 0 means no limit.
+    pub max_offered_tools: usize,
+    /// Tools kept first when the limit applies.
+    pub core_tools: Vec<String>,
+    /// Assumed average bytes per token, used to express a model's context
+    /// window (tokens) in the unit the executor budgets in (serialized
+    /// bytes, an upper bound of one token per byte). 1 can never overrun the
+    /// window but leaves most of it unused; 0 is treated as 1.
+    pub context_bytes_per_token: u32,
+}
+
+impl Default for ProviderToolSettings {
+    fn default() -> Self {
+        Self {
+            tool_mode: ToolMode::default(),
+            max_offered_tools: 0,
+            core_tools: Vec::new(),
+            context_bytes_per_token: DEFAULT_CONTEXT_BYTES_PER_TOKEN,
+        }
+    }
+}
+
+/// A JSON schema the provider is asked to hold a reply to.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StructuredOutput {
+    /// Schema name sent to the provider.
+    pub name: String,
+    /// The JSON schema itself.
+    pub schema: serde_json::Value,
+}
+
+/// Result of fitting a configured context budget to a model's window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContextBudgetClamp {
+    /// The budget to use, in the executor's budget unit.
+    pub budget: u32,
+    /// The budget that was configured (0 means unbounded).
+    pub configured: u32,
+    /// The model's context window, in tokens.
+    pub context_window: u32,
+    /// Tokens of the window left for the prompt after the completion
+    /// allowance.
+    pub prompt_tokens: u32,
+}
+
+/// Fit a configured prompt budget inside a model's context window.
+///
+/// `configured` is the agent's context budget (0 = unbounded). The executor
+/// measures prompts by serialized bytes, counting each byte as one token, so
+/// the budget is in that unit. `output_reserve` is the completion allowance,
+/// in tokens, that must also fit in the window; at most half the window is
+/// reserved so a small model keeps a usable prompt. `bytes_per_token`
+/// converts the remaining prompt tokens into the budget unit (0 is treated
+/// as 1). Returns `None` when the window is unknown or the configured budget
+/// already fits, and the clamped budget otherwise.
+pub fn clamp_context_budget(
+    configured: u32,
+    context_window: Option<u32>,
+    output_reserve: u32,
+    bytes_per_token: u32,
+) -> Option<ContextBudgetClamp> {
+    let context_window = context_window.filter(|window| *window > 0)?;
+    let reserve = output_reserve.min(context_window / 2);
+    let prompt_tokens = context_window.saturating_sub(reserve).max(1);
+    let usable = prompt_tokens.saturating_mul(bytes_per_token.max(1));
+    if configured != 0 && configured <= usable {
+        return None;
+    }
+    Some(ContextBudgetClamp {
+        budget: usable,
+        configured,
+        context_window,
+        prompt_tokens,
+    })
 }
 
 /// Fail-closed routing controls for provider failover.
@@ -162,6 +464,10 @@ pub struct ProviderToolDegradation {
     pub provider_id: ProviderId,
     pub model_id: String,
     pub dropped_tool_count: u32,
+    /// Which fallback carried the tools. Records written before tiers existed
+    /// were always the plaintext prompt.
+    #[serde(default = "ToolCallTier::degraded_default")]
+    pub tier: ToolCallTier,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -486,6 +792,7 @@ pub enum ProviderStreamEvent {
 pub struct ProviderEventSink {
     sender: tokio::sync::mpsc::Sender<ProviderStreamEvent>,
     emitted: Arc<std::sync::atomic::AtomicBool>,
+    thinking_filter: Option<Arc<std::sync::Mutex<crate::function_calling::ThinkingStreamFilter>>>,
 }
 
 impl ProviderEventSink {
@@ -493,10 +800,51 @@ impl ProviderEventSink {
         Self {
             sender,
             emitted: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            thinking_filter: None,
         }
     }
 
+    /// Withhold leading `<think>` blocks from forwarded text deltas. Call
+    /// [`finish`](Self::finish) once the stream ends to release held text.
+    pub fn with_thinking_filter(mut self) -> Self {
+        self.thinking_filter = Some(Arc::new(std::sync::Mutex::new(
+            crate::function_calling::ThinkingStreamFilter::new(),
+        )));
+        self
+    }
+
     pub async fn emit(&self, event: ProviderStreamEvent) {
+        let event = match (&self.thinking_filter, event) {
+            (Some(filter), ProviderStreamEvent::TextDelta(text)) => {
+                let visible = filter
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(&text);
+                if visible.is_empty() {
+                    return;
+                }
+                ProviderStreamEvent::TextDelta(visible)
+            }
+            (_, event) => event,
+        };
+        self.forward(event).await;
+    }
+
+    /// Forward text the thinking filter was still holding at end of stream.
+    pub async fn finish(&self) {
+        let Some(filter) = &self.thinking_filter else {
+            return;
+        };
+        let held = filter
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .finish();
+        if !held.is_empty() {
+            self.forward(ProviderStreamEvent::TextDelta(held)).await;
+        }
+    }
+
+    async fn forward(&self, event: ProviderStreamEvent) {
         if self.sender.send(event).await.is_ok() {
             self.emitted
                 .store(true, std::sync::atomic::Ordering::Release);
@@ -636,6 +984,48 @@ pub trait LlmSession: Send + Sync {
         None
     }
 
+    /// Which tool-calling tier carried the tools of the latest successful
+    /// send. `None` when no tools were offered or the session does not track
+    /// it.
+    fn last_tool_tier(&self) -> Option<ToolCallTier> {
+        None
+    }
+
+    /// Effective capabilities of the model this session talks to, after
+    /// discovery and operator overrides. `None` when the session has no
+    /// per-model information.
+    fn model_info(&self) -> Option<ModelInfo> {
+        None
+    }
+
+    /// Send a tool-free request whose reply must conform to `output`.
+    ///
+    /// Adapters that report
+    /// [`json_schema_output`](ProviderCapabilities::json_schema_output) must
+    /// override this. The default refuses, so a misconfigured tier fails
+    /// visibly instead of sending an unconstrained request.
+    async fn send_structured(
+        &self,
+        _messages: Vec<StandardMessage>,
+        _output: &StructuredOutput,
+        _options: LlmRequestOptions,
+        _cancellation: &tokio_util::sync::CancellationToken,
+    ) -> Result<LlmResponse, ConnectorError> {
+        Err(ConnectorError::invalid_request(
+            self.provider_id().clone(),
+            "adapter does not implement JSON-schema constrained output",
+            None,
+        ))
+    }
+
+    /// The tool definitions this session will actually send out of `tools`,
+    /// when a soft limit trims them (see
+    /// [`ProviderToolSettings::max_offered_tools`]). `None` means all of
+    /// them. The executor budgets context for the offered set only.
+    fn offered_tool_definitions(&self, _tools: &[ToolDefinition]) -> Option<Vec<ToolDefinition>> {
+        None
+    }
+
     /// Additional serialized input introduced by the configured tool policy.
     /// The executor charges this before context/token admission.
     fn tool_prompt_overhead(&self, _tools: &[ToolDefinition]) -> u32 {
@@ -762,6 +1152,33 @@ pub trait LlmProviderAdapter: Send + Sync {
     fn capabilities(&self) -> ProviderCapabilities {
         ProviderCapabilities::default()
     }
+    /// Models the provider reports, with whatever capabilities it exposes.
+    ///
+    /// The default is an empty list for adapters without a discovery
+    /// endpoint. An error means discovery was attempted and failed; callers
+    /// treat that as non-fatal and fall back to configured or default values.
+    async fn list_models(&self) -> Result<Vec<ModelInfo>, ConnectorError> {
+        Ok(Vec::new())
+    }
+    /// Operator-facing explanation of why the provider cannot be reached,
+    /// when the adapter can tell (for example, a local server that is not
+    /// running and how to start it). `None` when there is nothing to add.
+    async fn unavailability_hint(&self) -> Option<String> {
+        None
+    }
+    /// Effective information for `model_id`. Never fails: a model that was
+    /// not discovered is described by the adapter's own capabilities.
+    async fn model_info(&self, model_id: &str) -> ModelInfo {
+        let capabilities = self.capabilities();
+        if capabilities.model_discovery {
+            if let Ok(models) = self.list_models().await {
+                if let Some(model) = models.into_iter().find(|model| model.id == model_id) {
+                    return model;
+                }
+            }
+        }
+        ModelInfo::new(model_id, capabilities, ModelSource::Default)
+    }
     /// Translate standard messages to provider format and back (for testing round-trip).
     fn translate_to_provider(&self, msg: &StandardMessage) -> serde_json::Value;
     fn translate_from_provider(&self, value: &serde_json::Value) -> Option<StandardMessage>;
@@ -797,6 +1214,8 @@ struct DegradationSession {
     agent_id: Option<AgentId>,
     reported: std::sync::atomic::AtomicBool,
     latest: RwLock<Option<ProviderToolDegradation>>,
+    /// Tier that carried the tools of the latest successful send.
+    tier: RwLock<Option<ToolCallTier>>,
 }
 
 impl DegradationSession {
@@ -805,7 +1224,22 @@ impl DegradationSession {
             agent_id,
             reported: std::sync::atomic::AtomicBool::new(false),
             latest: RwLock::new(None),
+            tier: RwLock::new(None),
         }
+    }
+
+    fn tier(&self) -> Option<ToolCallTier> {
+        *self
+            .tier
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn set_tier(&self, tier: Option<ToolCallTier>) {
+        *self
+            .tier
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = tier;
     }
 
     fn latest(&self) -> Option<ProviderToolDegradation> {
@@ -830,7 +1264,9 @@ struct ProviderSend<'a> {
     options: LlmRequestOptions,
     cancellation: &'a tokio_util::sync::CancellationToken,
     events: Option<tokio::sync::mpsc::Sender<ProviderStreamEvent>>,
-    degraded_tools: bool,
+    /// Tier carrying the tools; `None` when no tools are offered.
+    tier: Option<ToolCallTier>,
+    tool_settings: &'a ProviderToolSettings,
     degradation_session: &'a DegradationSession,
 }
 
@@ -864,6 +1300,11 @@ pub struct AgentConnectorImpl {
     circuit_breakers: DashMap<ProviderId, Arc<crate::production::CircuitBreaker>>,
     /// Fail-closed residency and local/cloud routing rules, keyed by primary.
     routing_policies: DashMap<ProviderId, ProviderRoutingPolicy>,
+    /// Tool-offering settings, keyed by primary.
+    tool_settings: DashMap<ProviderId, ProviderToolSettings>,
+    /// Operator capability values, keyed by provider. They replace whatever
+    /// the adapter reports or discovers.
+    capability_overrides: DashMap<ProviderId, CapabilityOverrides>,
     degradation_audit: RwLock<Option<Arc<dyn crate::observability::ObservabilityEngine>>>,
 }
 
@@ -883,6 +1324,8 @@ impl AgentConnectorImpl {
             clock: Arc::new(TokioClock),
             circuit_breakers: DashMap::new(),
             routing_policies: DashMap::new(),
+            tool_settings: DashMap::new(),
+            capability_overrides: DashMap::new(),
             degradation_audit: RwLock::new(None),
         }
     }
@@ -918,7 +1361,7 @@ impl AgentConnectorImpl {
                     .get(provider.id())
                     .map(|breaker| breaker.status().1)
                     .unwrap_or(0),
-                capabilities: provider.capabilities(),
+                capabilities: self.effective_capabilities(provider.as_ref()),
                 routing_policy: self.routing_policy(provider.id()),
             });
         }
@@ -939,6 +1382,144 @@ impl AgentConnectorImpl {
 
     pub fn set_routing_policy(&self, provider: &ProviderId, policy: ProviderRoutingPolicy) {
         self.routing_policies.insert(provider.clone(), policy);
+    }
+
+    /// Configure how tools are offered when `provider` is the primary: the
+    /// tool-calling tier and the soft limit on offered definitions.
+    pub fn set_tool_settings(&self, provider: &ProviderId, settings: ProviderToolSettings) {
+        self.tool_settings.insert(provider.clone(), settings);
+    }
+
+    /// Tool-offering settings for `provider` (defaults when none were set).
+    pub fn tool_settings(&self, provider: &ProviderId) -> ProviderToolSettings {
+        self.tool_settings
+            .get(provider)
+            .map(|settings| settings.value().clone())
+            .unwrap_or_default()
+    }
+
+    /// Set operator capability values for `provider`'s model. They win over
+    /// the adapter's defaults and over anything it discovers, for every
+    /// adapter, including ones that know nothing about overrides.
+    pub fn set_capability_overrides(&self, provider: &ProviderId, overrides: CapabilityOverrides) {
+        self.capability_overrides
+            .insert(provider.clone(), overrides);
+    }
+
+    fn apply_capability_overrides(&self, provider: &ProviderId, info: &mut ModelInfo) {
+        if let Some(overrides) = self.capability_overrides.get(provider) {
+            overrides.apply(info);
+        }
+    }
+
+    /// An adapter's capabilities with the operator's overrides applied.
+    fn effective_capabilities(&self, adapter: &dyn LlmProviderAdapter) -> ProviderCapabilities {
+        let mut info = ModelInfo::new(String::new(), adapter.capabilities(), ModelSource::Default);
+        self.apply_capability_overrides(adapter.id(), &mut info);
+        info.capabilities
+    }
+
+    /// Effective information for `model_id` on `provider`: discovery, then
+    /// the adapter's configuration, then the operator's overrides. `None`
+    /// for an unregistered provider. Discovery failure is not an error.
+    pub async fn model_info(&self, provider: &ProviderId, model_id: &str) -> Option<ModelInfo> {
+        let adapter = self
+            .providers
+            .get(provider)
+            .map(|adapter| Arc::clone(adapter.value()))?;
+        Some(self.resolve_model_info(&adapter, model_id).await)
+    }
+
+    async fn resolve_model_info(
+        &self,
+        adapter: &Arc<dyn LlmProviderAdapter>,
+        model_id: &str,
+    ) -> ModelInfo {
+        // Discovery is best effort and bounded: an unreachable or slow model
+        // listing must not delay or fail agent start-up.
+        let mut info = tokio::time::timeout(MODEL_DISCOVERY_TIMEOUT, adapter.model_info(model_id))
+            .await
+            .unwrap_or_else(|_| {
+                ModelInfo::new(model_id, adapter.capabilities(), ModelSource::Default)
+            });
+        self.apply_capability_overrides(adapter.id(), &mut info);
+        info
+    }
+
+    /// Tier that would carry tools for `provider` as a primary.
+    pub fn tool_tier(&self, provider: &ProviderId) -> Option<ToolCallTier> {
+        let capabilities = self.effective_capabilities(self.providers.get(provider)?.as_ref());
+        Some(ToolCallTier::select(
+            self.tool_settings(provider).tool_mode,
+            &capabilities,
+        ))
+    }
+
+    /// Fit an agent's configured context budget (0 = unbounded) to its
+    /// model's context window, leaving room for `output_reserve` completion
+    /// tokens and converting with `provider`'s
+    /// [`context_bytes_per_token`](ProviderToolSettings::context_bytes_per_token). A budget that had to be reduced is logged and audited as
+    /// `context_budget_clamped`; an unknown window leaves the budget as is.
+    pub fn fit_context_budget(
+        &self,
+        agent_id: AgentId,
+        provider: &ProviderId,
+        configured: u32,
+        model: Option<&ModelInfo>,
+        output_reserve: u32,
+    ) -> u32 {
+        let Some(model) = model else {
+            return configured;
+        };
+        let bytes_per_token = self.tool_settings(provider).context_bytes_per_token.max(1);
+        let Some(clamp) = clamp_context_budget(
+            configured,
+            model.context_window,
+            output_reserve,
+            bytes_per_token,
+        ) else {
+            return configured;
+        };
+        tracing::warn!(
+            agent = %agent_id,
+            model = %model.id,
+            context_window = clamp.context_window,
+            configured_budget = clamp.configured,
+            budget = clamp.budget,
+            prompt_tokens = clamp.prompt_tokens,
+            bytes_per_token,
+            source = ?model.source,
+            "context budget exceeds the model's context window; clamping so older turns are paged out instead of truncated by the server"
+        );
+        let sink = self
+            .degradation_audit
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(sink) = sink {
+            sink.log_action(
+                agent_id,
+                crate::observability::AgentAction {
+                    id: uuid::Uuid::new_v4(),
+                    action_type: "context_budget_clamped".into(),
+                    description: serde_json::json!({
+                        "model_id": model.id,
+                        "context_window": clamp.context_window,
+                        "configured_budget": clamp.configured,
+                        "budget": clamp.budget,
+                        "prompt_tokens": clamp.prompt_tokens,
+                        "bytes_per_token": bytes_per_token,
+                        "source": model.source,
+                    })
+                    .to_string(),
+                    resources_accessed: Vec::new(),
+                    reasoning: None,
+                    plan_context: None,
+                    timestamp: chrono::Utc::now(),
+                },
+            );
+        }
+        clamp.budget
     }
 
     pub fn set_degradation_audit_sink(
@@ -962,7 +1543,7 @@ impl AgentConnectorImpl {
             && self
                 .providers
                 .get(primary)
-                .is_some_and(|provider| !provider.capabilities().tool_calls)
+                .is_some_and(|provider| !self.effective_capabilities(provider.as_ref()).tool_calls)
         {
             return Err(ConnectorError::ToolIncompatiblePrimary(
                 crate::ProviderErrorContext {
@@ -991,8 +1572,8 @@ impl AgentConnectorImpl {
             return;
         }
         tracing::warn!(provider = %record.provider_id, model = %record.model_id,
-            dropped_tool_count = record.dropped_tool_count,
-            "primary provider lacks native tools; explicit degraded-shim policy applies");
+            dropped_tool_count = record.dropped_tool_count, tier = ?record.tier,
+            "primary provider is not using native tools; a fallback tool-calling tier applies");
         if let Some(agent_id) = session.agent_id {
             let sink = self
                 .degradation_audit
@@ -1032,7 +1613,7 @@ impl AgentConnectorImpl {
         policy: &ProviderRoutingPolicy,
         is_primary: bool,
     ) -> bool {
-        let capabilities = candidate.capabilities();
+        let capabilities = self.effective_capabilities(candidate);
         // A primary's explicit reject/degraded policy is checked before the
         // entire chain. Backups must still implement native tool calls.
         if !is_primary && !tools.is_empty() && !capabilities.tool_calls {
@@ -1152,6 +1733,8 @@ impl AgentConnectorImpl {
             .latest
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        degradation_session.set_tier(None);
+        let tool_settings = self.tool_settings(primary);
         if controls.cancellation.is_cancelled() {
             return Err(ConnectorError::cancelled(primary.clone(), None));
         }
@@ -1206,9 +1789,19 @@ impl AgentConnectorImpl {
                         options: controls.options,
                         cancellation: controls.cancellation,
                         events: controls.events.clone(),
-                        degraded_tools: provider_index == 0
-                            && !tools.is_empty()
-                            && !adapter.capabilities().tool_calls,
+                        // Backups are only reached when they implement
+                        // native tool calls (`provider_is_compatible`).
+                        tier: (!tools.is_empty()).then(|| {
+                            if provider_index == 0 {
+                                ToolCallTier::select(
+                                    tool_settings.tool_mode,
+                                    &self.effective_capabilities(adapter.as_ref()),
+                                )
+                            } else {
+                                ToolCallTier::Native
+                            }
+                        }),
+                        tool_settings: &tool_settings,
                         degradation_session,
                     },
                     &mut total_attempts,
@@ -1308,78 +1901,125 @@ impl AgentConnectorImpl {
             let model_id = session.model_id().to_string();
             validate_provider_history(request.messages, adapter.id(), &model_id)?;
 
-            let mut shim_messages = Vec::new();
-            let (messages, tools) = if request.degraded_tools {
+            let (offered, hidden) = crate::function_calling::limit_offered_tools(
+                request.tools,
+                request.tool_settings.max_offered_tools,
+                &request.tool_settings.core_tools,
+            );
+            let more_tools_note = crate::function_calling::render_more_tools_note(&hidden);
+            if let Some(tier @ (ToolCallTier::JsonSchema | ToolCallTier::Prompt)) = request.tier {
                 self.report_tool_degradation(
                     request.degradation_session,
                     ProviderToolDegradation {
                         provider_id: adapter.id().clone(),
                         model_id: model_id.clone(),
                         dropped_tool_count: u32::try_from(request.tools.len()).unwrap_or(u32::MAX),
+                        tier,
                     },
                 );
-                shim_messages.extend_from_slice(request.messages);
-                shim_messages.insert(
-                    0,
-                    StandardMessage::system(crate::function_calling::render_tools_prompt(
-                        request.tools,
-                    )),
-                );
-                (shim_messages.as_slice(), &[][..])
-            } else {
-                (request.messages, request.tools)
+            }
+            let mut system_note = match request.tier {
+                Some(ToolCallTier::Prompt) => {
+                    crate::function_calling::render_tools_prompt(&offered)
+                }
+                Some(ToolCallTier::JsonSchema) => {
+                    crate::function_calling::render_structured_prompt(&offered)
+                }
+                Some(ToolCallTier::Native) | None => String::new(),
+            };
+            if !more_tools_note.is_empty() {
+                if !system_note.is_empty() {
+                    system_note.push('\n');
+                }
+                system_note.push_str(&more_tools_note);
+            }
+            let mut messages = match request.tier {
+                // The constrained tier talks to a model without tool roles in
+                // its template, so earlier calls and results become text.
+                Some(ToolCallTier::JsonSchema) => flatten_tool_history(request.messages),
+                _ => request.messages.to_vec(),
+            };
+            if !system_note.is_empty() {
+                messages.insert(0, StandardMessage::system(system_note));
+            }
+            let tools: &[ToolDefinition] = match request.tier {
+                Some(ToolCallTier::Native) => &offered,
+                _ => &[],
             };
 
-            let result = match request.mode {
-                SendMode::NonStreaming => {
-                    session
-                        .send_controlled(
-                            messages.to_vec(),
-                            tools,
-                            request.options,
-                            request.cancellation,
-                        )
-                        .await
-                }
-                SendMode::Streaming => {
-                    if let Some(events) = request.events.as_ref() {
-                        let sink = ProviderEventSink::new(events.clone());
-                        let result = session
-                            .send_streaming_events_controlled(
-                                messages.to_vec(),
-                                tools,
-                                request.options,
-                                request.cancellation,
-                                sink.clone(),
-                            )
+            let result = if request.tier == Some(ToolCallTier::JsonSchema) {
+                let output = StructuredOutput {
+                    name: crate::function_calling::STRUCTURED_REPLY_SCHEMA_NAME.into(),
+                    schema: crate::function_calling::structured_reply_schema(&offered, &hidden),
+                };
+                let result = session
+                    .send_structured(messages, &output, request.options, request.cancellation)
+                    .await
+                    .map(structured_reply_response);
+                if let (Ok(response), SendMode::Streaming, Some(events)) =
+                    (&result, request.mode, request.events.as_ref())
+                {
+                    // Constrained replies are not streamed: the JSON envelope
+                    // is not user-visible text. Publish the decoded answer.
+                    if !response.content.is_empty() {
+                        ProviderEventSink::new(events.clone())
+                            .emit(ProviderStreamEvent::TextDelta(response.content.clone()))
                             .await;
-                        if result.is_err()
-                            && sink.has_emitted()
-                            && !matches!(
-                                result,
-                                Err(ConnectorError::Cancelled(_)
-                                    | ConnectorError::ContentFiltered(_))
-                            )
-                        {
-                            Err(ConnectorError::PartialStream(
-                                "provider failed after publishing output; retry and failover were suppressed"
-                                    .into(),
-                            ))
-                        } else {
-                            result
-                        }
-                    } else {
-                        session
-                            .send_streaming_controlled(
-                                messages.to_vec(),
-                                tools,
-                                request.options,
-                                request.cancellation,
-                            )
-                            .await
                     }
                 }
-            };
+                result
+            } else {
+                match request.mode {
+                    SendMode::NonStreaming => {
+                        session
+                            .send_controlled(messages, tools, request.options, request.cancellation)
+                            .await
+                    }
+                    SendMode::Streaming => {
+                        if let Some(events) = request.events.as_ref() {
+                            let sink =
+                                ProviderEventSink::new(events.clone()).with_thinking_filter();
+                            let result = session
+                                .send_streaming_events_controlled(
+                                    messages,
+                                    tools,
+                                    request.options,
+                                    request.cancellation,
+                                    sink.clone(),
+                                )
+                                .await;
+                            if result.is_ok() {
+                                sink.finish().await;
+                            }
+                            if result.is_err()
+                                && sink.has_emitted()
+                                && !matches!(
+                                    result,
+                                    Err(ConnectorError::Cancelled(_)
+                                        | ConnectorError::ContentFiltered(_))
+                                )
+                            {
+                                Err(ConnectorError::PartialStream(
+                                    "provider failed after publishing output; retry and failover were suppressed"
+                                        .into(),
+                                ))
+                            } else {
+                                result
+                            }
+                        } else {
+                            session
+                                .send_streaming_controlled(
+                                    messages,
+                                    tools,
+                                    request.options,
+                                    request.cancellation,
+                                )
+                                .await
+                        }
+                    }
+                }
+            }
+            .map(strip_response_thinking);
 
             *total_attempts =
                 attempts_before_session.saturating_add(session.last_attempts().unwrap_or(1));
@@ -1387,7 +2027,10 @@ impl AgentConnectorImpl {
                 observed.store(*total_attempts, std::sync::atomic::Ordering::Release);
             }
             match result {
-                Ok(response) => return Ok(ProviderAttemptOutcome { response, model_id }),
+                Ok(response) => {
+                    request.degradation_session.set_tier(request.tier);
+                    return Ok(ProviderAttemptOutcome { response, model_id });
+                }
                 Err(e) => {
                     if matches!(
                         e,
@@ -1423,10 +2066,12 @@ impl AgentConnectorImpl {
             .map(|provider| Arc::clone(provider.value()))
             .ok_or_else(|| ConnectorError::ProviderUnavailable(provider_id.clone()))?;
         let configured_model = provider.create_session().await?.model_id().to_string();
+        let model_info = self.resolve_model_info(&provider, &configured_model).await;
         self.sessions.insert(agent_id, provider_id.clone());
         Ok(Box::new(ResilientSession {
             connector: Arc::clone(self),
             primary: provider_id.clone(),
+            model_info,
             configured_model: configured_model.clone(),
             last_attribution: RwLock::new((provider_id.clone(), configured_model)),
             last_attempts: std::sync::atomic::AtomicU32::new(0),
@@ -1435,9 +2080,89 @@ impl AgentConnectorImpl {
     }
 }
 
+/// Upper bound on the model-discovery request made when a session is opened.
+const MODEL_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Remove inline reasoning from a provider reply. Signed native replies keep
+/// their text untouched: it is replayed to the provider verbatim.
+fn strip_response_thinking(mut response: LlmResponse) -> LlmResponse {
+    if response.provider_metadata.is_none() && response.content.contains("think>") {
+        response.content = crate::function_calling::strip_thinking(&response.content);
+    }
+    response
+}
+
+/// Turn a constrained-output reply into an ordinary response: a final answer
+/// becomes the content, a tool request becomes one tool call.
+fn structured_reply_response(mut response: LlmResponse) -> LlmResponse {
+    if !response.tool_calls.is_empty() {
+        return response;
+    }
+    let visible = crate::function_calling::strip_thinking(&response.content);
+    let call_id = format!("schema_call_{}", uuid::Uuid::new_v4().simple());
+    match crate::function_calling::parse_structured_reply(&visible, &call_id) {
+        crate::function_calling::StructuredReply::Final(answer) => {
+            response.content = answer;
+        }
+        crate::function_calling::StructuredReply::ToolCall(call) => {
+            response.content = String::new();
+            response.tool_calls = vec![call];
+            response.finish_reason = Some("tool_calls".into());
+        }
+        crate::function_calling::StructuredReply::Unstructured => {}
+    }
+    response
+}
+
+/// Rewrite tool-call turns and tool results as plain text for a model whose
+/// chat template has no tool roles. Consecutive results share one user turn so
+/// roles keep alternating.
+fn flatten_tool_history(messages: &[StandardMessage]) -> Vec<StandardMessage> {
+    let mut flattened: Vec<StandardMessage> = Vec::with_capacity(messages.len());
+    let mut last_was_result = false;
+    for message in messages {
+        if message.role == "tool" {
+            let label = message.tool_call_id.as_deref().unwrap_or("tool");
+            let text = format!("Tool result ({label}):\n{}", message.content);
+            match flattened.last_mut() {
+                Some(previous) if last_was_result => {
+                    previous.content.push_str("\n\n");
+                    previous.content.push_str(&text);
+                }
+                _ => flattened.push(StandardMessage::user(text)),
+            }
+            last_was_result = true;
+            continue;
+        }
+        last_was_result = false;
+        match message.tool_calls.as_deref() {
+            Some(calls) if !calls.is_empty() => {
+                let mut content = message.content.clone();
+                for call in calls {
+                    if !content.is_empty() {
+                        content.push('\n');
+                    }
+                    content.push_str(
+                        &serde_json::json!({"tool": call.name, "arguments": call.arguments})
+                            .to_string(),
+                    );
+                }
+                flattened.push(StandardMessage::assistant(content));
+            }
+            _ => flattened.push(StandardMessage {
+                provider_metadata: None,
+                tool_calls: None,
+                ..message.clone()
+            }),
+        }
+    }
+    flattened
+}
+
 struct ResilientSession {
     connector: Arc<AgentConnectorImpl>,
     primary: ProviderId,
+    model_info: ModelInfo,
     configured_model: String,
     last_attribution: RwLock<(ProviderId, String)>,
     last_attempts: std::sync::atomic::AtomicU32,
@@ -1610,23 +2335,63 @@ impl LlmSession for ResilientSession {
         self.degradation.latest()
     }
 
+    fn last_tool_tier(&self) -> Option<ToolCallTier> {
+        self.degradation.tier()
+    }
+
+    fn model_info(&self) -> Option<ModelInfo> {
+        Some(self.model_info.clone())
+    }
+
+    fn offered_tool_definitions(&self, tools: &[ToolDefinition]) -> Option<Vec<ToolDefinition>> {
+        let settings = self.connector.tool_settings(&self.primary);
+        let (offered, hidden) = crate::function_calling::limit_offered_tools(
+            tools,
+            settings.max_offered_tools,
+            &settings.core_tools,
+        );
+        (!hidden.is_empty()).then_some(offered)
+    }
+
     fn tool_prompt_overhead(&self, tools: &[ToolDefinition]) -> u32 {
-        if tools.is_empty()
-            || self
-                .connector
-                .providers
-                .get(&self.primary)
-                .is_none_or(|provider| provider.capabilities().tool_calls)
-        {
+        if tools.is_empty() {
             return 0;
         }
-        let message = StandardMessage::system(crate::function_calling::render_tools_prompt(tools));
+        let settings = self.connector.tool_settings(&self.primary);
+        let (offered, hidden) = crate::function_calling::limit_offered_tools(
+            tools,
+            settings.max_offered_tools,
+            &settings.core_tools,
+        );
+        let tier = self.connector.tool_tier(&self.primary);
+        let mut prompt = match tier {
+            Some(ToolCallTier::Prompt) => crate::function_calling::render_tools_prompt(&offered),
+            // The schema repeats every parameter schema once more.
+            Some(ToolCallTier::JsonSchema) => {
+                let mut prompt = crate::function_calling::render_structured_prompt(&offered);
+                prompt.push_str(
+                    &crate::function_calling::structured_reply_schema(&offered, &hidden)
+                        .to_string(),
+                );
+                prompt
+            }
+            Some(ToolCallTier::Native) | None => String::new(),
+        };
+        prompt.push_str(&crate::function_calling::render_more_tools_note(&hidden));
+        if prompt.is_empty() {
+            return 0;
+        }
+        let message = StandardMessage::system(prompt);
         let shim_tokens = serde_json::to_vec(&message).map_or(u32::MAX, |bytes| {
             u32::try_from(bytes.len())
                 .unwrap_or(u32::MAX)
                 .saturating_add(4)
         });
-        let native_tokens = serde_json::to_vec(tools).map_or(u32::MAX, |bytes| {
+        if tier == Some(ToolCallTier::Native) {
+            // The note travels in addition to the native definitions.
+            return shim_tokens;
+        }
+        let native_tokens = serde_json::to_vec(&offered).map_or(u32::MAX, |bytes| {
             u32::try_from(bytes.len()).unwrap_or(u32::MAX)
         });
         // Native definitions and their plaintext replacement are alternative
@@ -1711,10 +2476,12 @@ impl AgentConnector for AgentConnectorImpl {
                     }
                 }
             }
-            return Err(ConnectorError::ProviderUnavailable(format!(
-                "{} is unavailable and no backup available",
-                provider_id
-            )));
+            return Err(ConnectorError::ProviderUnavailable(
+                match provider.unavailability_hint().await {
+                    Some(hint) => format!("{provider_id} is unavailable: {hint}"),
+                    None => format!("{provider_id} is unavailable and no backup available"),
+                },
+            ));
         }
 
         let session = provider.create_session().await?;
@@ -1744,7 +2511,7 @@ impl AgentConnector for AgentConnectorImpl {
                         .get(adapter.id())
                         .map(|breaker| breaker.status().1)
                         .unwrap_or(0),
-                    capabilities: adapter.capabilities(),
+                    capabilities: self.effective_capabilities(adapter.as_ref()),
                     routing_policy: self.routing_policy(adapter.id()),
                 }
             })
@@ -2988,5 +3755,180 @@ mod tests {
         assert_eq!(session.tool_prompt_overhead(&policy_tools()), 0);
         use crate::observability::ObservabilityEngine;
         assert!(audit.get_activity_log(owner, None).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod capability_tests {
+    use super::*;
+
+    #[test]
+    fn capabilities_written_before_the_new_fields_still_deserialize() {
+        let legacy = serde_json::json!({
+            "native_streaming": true, "tool_calls": true, "parallel_tool_calls": false,
+            "vision": false, "audio": false, "prompt_cancellation": true,
+            "model_discovery": false, "api_family": "openai-v1", "data_regions": []
+        });
+        let capabilities: ProviderCapabilities = serde_json::from_value(legacy.clone()).unwrap();
+        assert_eq!(capabilities.context_window, None);
+        assert_eq!(capabilities.max_output_tokens, None);
+        assert!(!capabilities.forced_tool_choice);
+        assert!(!capabilities.json_schema_output);
+        assert!(!capabilities.reasoning_content);
+        // Unset additions are not serialized, so the stored shape is unchanged.
+        assert_eq!(serde_json::to_value(&capabilities).unwrap(), legacy);
+
+        let degradation: ProviderToolDegradation = serde_json::from_value(serde_json::json!({
+            "provider_id": "p", "model_id": "m", "dropped_tool_count": 3
+        }))
+        .unwrap();
+        assert_eq!(degradation.tier, ToolCallTier::Prompt);
+    }
+
+    #[test]
+    fn tier_selection_follows_capabilities_unless_configured() {
+        let native = ProviderCapabilities {
+            tool_calls: true,
+            json_schema_output: true,
+            ..Default::default()
+        };
+        let constrained = ProviderCapabilities {
+            json_schema_output: true,
+            ..Default::default()
+        };
+        let plain = ProviderCapabilities::default();
+        assert_eq!(
+            ToolCallTier::select(ToolMode::Auto, &native),
+            ToolCallTier::Native
+        );
+        assert_eq!(
+            ToolCallTier::select(ToolMode::Auto, &constrained),
+            ToolCallTier::JsonSchema
+        );
+        assert_eq!(
+            ToolCallTier::select(ToolMode::Auto, &plain),
+            ToolCallTier::Prompt
+        );
+        for capabilities in [&native, &constrained, &plain] {
+            assert_eq!(
+                ToolCallTier::select(ToolMode::Native, capabilities),
+                ToolCallTier::Native
+            );
+            assert_eq!(
+                ToolCallTier::select(ToolMode::JsonSchema, capabilities),
+                ToolCallTier::JsonSchema
+            );
+            assert_eq!(
+                ToolCallTier::select(ToolMode::Prompt, capabilities),
+                ToolCallTier::Prompt
+            );
+        }
+        assert_eq!(
+            serde_json::to_value(ToolMode::JsonSchema).unwrap(),
+            serde_json::json!("json-schema")
+        );
+    }
+
+    #[test]
+    fn context_budget_is_clamped_only_when_it_exceeds_the_usable_window() {
+        let budget = |configured, window, reserve, bytes_per_token| {
+            clamp_context_budget(configured, window, reserve, bytes_per_token)
+                .map(|clamp| clamp.budget)
+        };
+        // Unknown window: nothing to clamp to.
+        assert_eq!(budget(65_536, None, 4_096, 1), None);
+        assert_eq!(budget(65_536, Some(0), 4_096, 1), None);
+        // Fits with the completion allowance: untouched.
+        assert_eq!(budget(8_000, Some(16_384), 4_096, 1), None);
+        assert_eq!(budget(12_288, Some(16_384), 4_096, 1), None);
+        // Too large: the prompt budget is the window minus the allowance.
+        let clamp = clamp_context_budget(65_536, Some(16_384), 4_096, 1).unwrap();
+        assert_eq!(clamp.budget, 12_288);
+        assert_eq!(clamp.prompt_tokens, 12_288);
+        assert_eq!(clamp.configured, 65_536);
+        assert_eq!(clamp.context_window, 16_384);
+        // Fits the window but not alongside the allowance.
+        assert_eq!(budget(16_000, Some(16_384), 4_096, 1), Some(12_288));
+        // An unbounded budget (0) is bounded by a known window.
+        assert_eq!(budget(0, Some(8_192), 1_024, 1), Some(7_168));
+        // The allowance never takes more than half of a small window.
+        assert_eq!(budget(65_536, Some(4_096), 4_096, 1), Some(2_048));
+        assert_eq!(budget(65_536, Some(1), 4_096, 1), Some(1));
+        // The byte budget scales with the assumed bytes per token; 0 is 1.
+        let scaled = clamp_context_budget(65_536, Some(16_384), 4_096, 3).unwrap();
+        assert_eq!(scaled.budget, 36_864);
+        assert_eq!(scaled.prompt_tokens, 12_288);
+        assert_eq!(budget(36_864, Some(16_384), 4_096, 3), None);
+        assert_eq!(budget(65_536, Some(16_384), 4_096, 0), Some(12_288));
+        assert_eq!(budget(0, Some(u32::MAX), 0, 8), Some(u32::MAX));
+    }
+
+    #[tokio::test]
+    async fn event_sink_withholds_leading_thinking_and_flushes_held_text() {
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(16);
+        let sink = ProviderEventSink::new(sender).with_thinking_filter();
+        for delta in [
+            "<thi",
+            "nk>secret {\"tool\":\"x\"}",
+            "</thi",
+            "nk>\nHello",
+            " world",
+            " <",
+        ] {
+            sink.emit(ProviderStreamEvent::TextDelta(delta.into()))
+                .await;
+        }
+        sink.finish().await;
+        let mut seen = String::new();
+        while let Ok(ProviderStreamEvent::TextDelta(text)) = receiver.try_recv() {
+            seen.push_str(&text);
+        }
+        assert_eq!(seen, "Hello world <");
+        assert!(sink.has_emitted());
+
+        // A stream that is only reasoning publishes nothing at all.
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(4);
+        let sink = ProviderEventSink::new(sender).with_thinking_filter();
+        sink.emit(ProviderStreamEvent::TextDelta(
+            "<think>only thoughts".into(),
+        ))
+        .await;
+        sink.finish().await;
+        assert!(receiver.try_recv().is_err());
+        assert!(!sink.has_emitted());
+    }
+
+    #[test]
+    fn tool_history_is_flattened_to_text_for_the_constrained_tier() {
+        let mut call_turn = StandardMessage::assistant("");
+        call_turn.tool_calls = Some(vec![ToolCall::new(
+            "schema_call_1",
+            "read_file",
+            serde_json::json!({"path": "a"}),
+        )]);
+        let flattened = flatten_tool_history(&[
+            StandardMessage::system("sys"),
+            StandardMessage::user("read a and b"),
+            call_turn,
+            StandardMessage::tool_result("schema_call_1", "contents of a"),
+            StandardMessage::tool_result("schema_call_2", "contents of b"),
+            StandardMessage::assistant("done"),
+        ]);
+        let roles: Vec<&str> = flattened.iter().map(|m| m.role.as_str()).collect();
+        assert_eq!(
+            roles,
+            vec!["system", "user", "assistant", "user", "assistant"]
+        );
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&flattened[2].content).unwrap(),
+            serde_json::json!({"tool": "read_file", "arguments": {"path": "a"}})
+        );
+        assert!(flattened.iter().all(|m| m.tool_calls.is_none()));
+        assert!(flattened[3]
+            .content
+            .contains("Tool result (schema_call_1):\ncontents of a"));
+        assert!(flattened[3]
+            .content
+            .contains("Tool result (schema_call_2):\ncontents of b"));
     }
 }

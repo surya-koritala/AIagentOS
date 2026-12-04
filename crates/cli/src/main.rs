@@ -19,6 +19,7 @@ use starlings_cli::providers::register_providers;
 use tokio::sync::mpsc;
 
 mod logging;
+mod models_cmd;
 mod policy_cmd;
 /// Read project context (README, Cargo.toml) for the system prompt.
 fn project_context() -> String {
@@ -47,6 +48,7 @@ USAGE:
   starlings -c \"do something\"        One-shot command
   starlings --conversation ID        Resume a stored conversation
   starlings policy <ARGS...>         Validate or dry-run a policy document (offline)
+  starlings models [--json]          List the provider's models and capabilities
 
 OPTIONS:
   -c <COMMAND>                   Run one command and exit
@@ -159,6 +161,10 @@ async fn main() {
     if argv.get(1).map(String::as_str) == Some("policy") {
         std::process::exit(policy_cmd::run(&argv));
     }
+    // `models` talks to the configured provider only; no kernel is booted.
+    if argv.get(1).map(String::as_str) == Some("models") {
+        std::process::exit(models_cmd::run(&argv).await);
+    }
     // Help and argument errors are answered before any initialization. Falling
     // through to `AgentKernelImpl::from_config` created the data directory,
     // opened the database, and persisted a `cli-agent` row before failing on an
@@ -233,7 +239,8 @@ async fn main() {
     let project_ctx = project_context();
     let system_prompt = format!("You are a helpful AI assistant running in a terminal. Be concise and use tools when needed.\n\n{}", project_ctx);
 
-    let session = AgentConnector::connect(&*kernel.connector, handle.id, &config.llm_provider)
+    // Fail fast when the provider is unreachable, before the first prompt.
+    AgentConnector::connect(&*kernel.connector, handle.id, &config.llm_provider)
         .await
         .unwrap_or_else(|e| {
             fail(format!(
@@ -241,6 +248,27 @@ async fn main() {
                 config.llm_provider
             ))
         });
+    // The session agents actually use: the same resilient connector path as
+    // the server, so the tool-calling tier, the soft tool limit, reasoning
+    // handling and failover apply here too.
+    let session = kernel
+        .connector
+        .connect_resilient(handle.id, &config.llm_provider)
+        .await
+        .unwrap_or_else(|e| {
+            fail(format!(
+                "failed to open a session with LLM provider '{}': {e}",
+                config.llm_provider
+            ))
+        });
+    // An unbounded budget (0) is bounded by the model's window when known.
+    let context_budget = kernel.connector.fit_context_budget(
+        handle.id,
+        &config.llm_provider,
+        0,
+        session.model_info().as_ref(),
+        config.budgets.max_output_tokens_per_request,
+    );
     // Route every tool call through the kernel's syscall gate (capability /
     // MAC / cgroup / namespace enforcement). The gate is a required argument, so
     // there is no ungoverned path: the agent was registered with the gate in
@@ -254,6 +282,8 @@ async fn main() {
         kernel.syscall_gate.clone(),
         system_prompt,
     );
+
+    executor.set_context_budget(context_budget);
 
     if let Some(ref conv_id) = conversation_id {
         executor = executor.with_conversation(conv_id);

@@ -73,6 +73,12 @@ mod gemini_history;
 mod provider_policy;
 
 #[cfg(test)]
+mod model_router;
+
+#[cfg(test)]
+mod provider_capability_props;
+
+#[cfg(test)]
 mod huggingface_router;
 
 #[cfg(test)]

@@ -76,6 +76,8 @@ pub enum ConfigLoadError {
     ClusterRaft { path: PathBuf, message: String },
     #[error("invalid embedding configuration in {path}: {message}")]
     Embeddings { path: PathBuf, message: String },
+    #[error("invalid provider configuration in {path}: {message}")]
+    Provider { path: PathBuf, message: String },
 }
 
 /// Whole-database encryption policy for the kernel-owned SQLite store.
@@ -970,6 +972,123 @@ pub enum HuggingFaceApiMode {
     ChatCompletions,
 }
 
+/// Default soft limit on tool definitions offered to a model per request.
+pub const DEFAULT_MAX_OFFERED_TOOLS: usize = 25;
+
+fn default_max_offered_tools() -> usize {
+    DEFAULT_MAX_OFFERED_TOOLS
+}
+
+fn default_context_bytes_per_token() -> u32 {
+    crate::connector::DEFAULT_CONTEXT_BYTES_PER_TOKEN
+}
+
+fn default_core_tools() -> Vec<String> {
+    [
+        "read_file",
+        "write_file",
+        "edit_file",
+        "list_directory",
+        "search_files",
+        "create_directory",
+        "run_command",
+        "git_status",
+        "git_diff",
+        "http_get",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect()
+}
+
+/// Settings for the provider selected by `llm_provider` (the `[provider]`
+/// table). Every key is optional.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ProviderSettings {
+    /// Base URL of an OpenAI-compatible endpoint, including any `/v1`
+    /// suffix. Required for `llm_provider = "openai-compatible"`; replaces
+    /// the default address of the `glyd`, `openrouter`, `llamacpp` and
+    /// `vllm` presets.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+    /// Name of the environment variable that holds the API key. The key
+    /// itself is never stored here.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub api_key_env: Option<String>,
+    /// How tools reach the model: `auto`, `native`, `json-schema` or
+    /// `prompt`.
+    pub tool_mode: crate::connector::ToolMode,
+    /// Soft limit on tool definitions sent per request. When more tools are
+    /// available, `core_tools` are kept and the rest are listed by name
+    /// only. 0 disables the limit.
+    #[serde(default = "default_max_offered_tools")]
+    pub max_offered_tools: usize,
+    /// Tools kept first when `max_offered_tools` applies.
+    #[serde(default = "default_core_tools")]
+    pub core_tools: Vec<String>,
+    /// Assumed average bytes per token (1 to 8) when a model's context
+    /// window is converted into the context budget, which is measured in
+    /// serialized bytes. 1 can never overrun the window; larger values use
+    /// more of it at the risk of the server truncating dense text.
+    #[serde(default = "default_context_bytes_per_token")]
+    pub context_bytes_per_token: u32,
+    /// Explicit capability values for the configured model. They always win
+    /// over discovered and default values.
+    pub capabilities: crate::connector::CapabilityOverrides,
+}
+
+impl Default for ProviderSettings {
+    fn default() -> Self {
+        Self {
+            base_url: None,
+            api_key_env: None,
+            tool_mode: crate::connector::ToolMode::default(),
+            max_offered_tools: default_max_offered_tools(),
+            core_tools: default_core_tools(),
+            context_bytes_per_token: default_context_bytes_per_token(),
+            capabilities: crate::connector::CapabilityOverrides::default(),
+        }
+    }
+}
+
+impl ProviderSettings {
+    /// Validate operator-supplied values.
+    pub fn validate(&self) -> Result<(), String> {
+        if let Some(base_url) = &self.base_url {
+            if !(base_url.starts_with("http://") || base_url.starts_with("https://")) {
+                return Err("base_url must start with http:// or https://".into());
+            }
+        }
+        if let Some(name) = &self.api_key_env {
+            if name.is_empty()
+                || !name
+                    .chars()
+                    .all(|character| character.is_ascii_alphanumeric() || character == '_')
+            {
+                return Err(
+                    "api_key_env must name an environment variable (letters, digits, underscore)"
+                        .into(),
+                );
+            }
+        }
+        if !(1..=8).contains(&self.context_bytes_per_token) {
+            return Err("context_bytes_per_token must be between 1 and 8".into());
+        }
+        self.capabilities.validate()
+    }
+
+    /// The connector's tool-offering settings for this configuration.
+    pub fn tool_settings(&self) -> crate::connector::ProviderToolSettings {
+        crate::connector::ProviderToolSettings {
+            tool_mode: self.tool_mode,
+            max_offered_tools: self.max_offered_tools,
+            core_tools: self.core_tools.clone(),
+            context_bytes_per_token: self.context_bytes_per_token,
+        }
+    }
+}
+
 /// Application configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
@@ -984,6 +1103,10 @@ pub struct Config {
     pub huggingface_api_mode: HuggingFaceApiMode,
     #[serde(default)]
     pub huggingface_base_url: Option<String>,
+    /// Endpoint, tool-calling and capability settings for the configured
+    /// provider. See `docs/PROVIDERS.md`.
+    #[serde(default)]
+    pub provider: ProviderSettings,
     pub api_keys: HashMap<ProviderId, String>,
     pub data_dir: PathBuf,
     #[serde(default)]
@@ -1293,6 +1416,7 @@ impl Default for Config {
             provider_routing: HashMap::new(),
             huggingface_api_mode: HuggingFaceApiMode::default(),
             huggingface_base_url: None,
+            provider: ProviderSettings::default(),
             api_keys: HashMap::new(),
             data_dir: default_data_dir(),
             setup_complete: false,
@@ -1519,6 +1643,13 @@ impl Config {
             .backup
             .validate()
             .map_err(|message| ConfigLoadError::Backup {
+                path: path.to_path_buf(),
+                message,
+            })?;
+        config
+            .provider
+            .validate()
+            .map_err(|message| ConfigLoadError::Provider {
                 path: path.to_path_buf(),
                 message,
             })?;

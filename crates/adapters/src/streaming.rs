@@ -206,19 +206,31 @@ impl StreamState {
                 sink.text(text).await;
             }
             if let Some(calls) = delta["tool_calls"].as_array() {
-                for call in calls {
+                for (position, call) in calls.iter().enumerate() {
                     if !call["type"].is_null() && call["type"].as_str() != Some("function") {
                         return Err(protocol("unsupported tool type"));
                     }
-                    let index = call["index"]
-                        .as_u64()
-                        .and_then(|index| usize::try_from(index).ok())
-                        .filter(|index| *index < MAX_TOOL_CALLS)
-                        .ok_or_else(|| protocol("invalid or excessive tool index"))?;
+                    // A server that sends each call whole may omit `index`;
+                    // its position in the delta is then its index.
+                    let index = match &call["index"] {
+                        Value::Null => Some(position),
+                        index => index.as_u64().and_then(|index| usize::try_from(index).ok()),
+                    }
+                    .filter(|index| *index < MAX_TOOL_CALLS)
+                    .ok_or_else(|| protocol("invalid or excessive tool index"))?;
                     let pending = self.tools.entry(index).or_default();
                     update_identity(&mut pending.id, &call["id"])?;
                     update_identity(&mut pending.name, &call["function"]["name"])?;
-                    if let Some(arguments) = call["function"]["arguments"].as_str() {
+                    // Arguments normally arrive as text fragments; a server
+                    // that sends them already decoded sends the whole object.
+                    let decoded = call["function"]["arguments"]
+                        .as_object()
+                        .filter(|_| pending.arguments.is_empty())
+                        .map(|object| Value::Object(object.clone()).to_string());
+                    if let Some(arguments) = call["function"]["arguments"]
+                        .as_str()
+                        .or(decoded.as_deref())
+                    {
                         pending.arguments.push_str(arguments);
                         if let StreamSink::Legacy(sender) = sink {
                             if !pending.legacy_started
@@ -261,11 +273,12 @@ impl StreamState {
         }
         let mut ids = HashSet::new();
         let mut tool_calls = Vec::with_capacity(self.tools.len());
-        for (expected_index, (index, pending)) in self.tools.into_iter().enumerate() {
-            if index != expected_index
-                || pending.id.is_empty()
-                || pending.name.is_empty()
-                || !ids.insert(pending.id.clone())
+        for (expected_index, (index, mut pending)) in self.tools.into_iter().enumerate() {
+            if pending.id.is_empty() {
+                // The call is complete; only its identifier was left out.
+                pending.id = crate::openai_chat::synthesized_call_id();
+            }
+            if index != expected_index || pending.name.is_empty() || !ids.insert(pending.id.clone())
             {
                 return Err(protocol("incomplete or duplicate tool identity"));
             }
@@ -279,7 +292,13 @@ impl StreamState {
         }
         Ok(LlmResponse {
             content: self.content,
-            finish_reason: self.finish_reason,
+            // See `openai_chat::parse`: calls decide the next step even when
+            // the server finished with `stop`.
+            finish_reason: if tool_calls.is_empty() {
+                self.finish_reason
+            } else {
+                Some("tool_calls".to_string())
+            },
             tokens_used: self.tokens_used,
             usage: self.usage,
             tool_calls,

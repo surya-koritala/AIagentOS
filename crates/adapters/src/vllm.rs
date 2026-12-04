@@ -71,6 +71,25 @@ impl VllmSession {
     }
 }
 
+impl VllmSession {
+    async fn complete(&self, body: serde_json::Value) -> Result<LlmResponse, ConnectorError> {
+        let mut req = self
+            .client
+            .post(format!("{}/chat/completions", self.base_url))
+            .json(&body);
+        if !self.api_key.is_empty() {
+            req = req.header("Authorization", format!("Bearer {}", self.api_key));
+        }
+        match req.send().await {
+            Ok(resp) if resp.status().is_success() => {
+                crate::openai_chat::response(resp, &self.provider_id).await
+            }
+            Ok(resp) => Err(crate::provider_http_error(&self.provider_id, resp).await),
+            Err(e) => Err(crate::transport_error(&self.provider_id, e)),
+        }
+    }
+}
+
 #[async_trait::async_trait]
 impl LlmSession for VllmSession {
     async fn send(&self, messages: Vec<StandardMessage>) -> Result<LlmResponse, ConnectorError> {
@@ -92,105 +111,26 @@ impl LlmSession for VllmSession {
         tools: &[ToolDefinition],
         options: LlmRequestOptions,
     ) -> Result<LlmResponse, ConnectorError> {
-        let msgs: Vec<serde_json::Value> =
-            messages
-                .iter()
-                .map(|m| {
-                    let mut obj = serde_json::json!({"role": m.role, "content": m.content});
-                    if let Some(ref id) = m.tool_call_id {
-                        obj["tool_call_id"] = serde_json::json!(id);
-                    }
-                    if let Some(ref tcs) = m.tool_calls {
-                        obj["tool_calls"] =
-                            serde_json::json!(tcs.iter().map(|tc| serde_json::json!({
-                    "id": tc.id, "type": "function",
-                    "function": {"name": tc.name, "arguments": tc.arguments.to_string()}
-                })).collect::<Vec<_>>());
-                    }
-                    obj
-                })
-                .collect();
+        let body = crate::openai_chat::request(&messages, tools, options, Some(&self.model));
+        self.complete(body).await
+    }
 
-        let mut body = serde_json::json!({
-            "model": self.model,
-            "messages": msgs,
-        });
-
-        if !tools.is_empty() {
-            let tool_defs: Vec<serde_json::Value> = tools.iter().map(|t| serde_json::json!({
-                "type": "function",
-                "function": {"name": t.name, "description": t.description, "parameters": t.parameters}
-            })).collect();
-            body["tools"] = serde_json::json!(tool_defs);
-        }
-        if let Some(max_output_tokens) = options.max_output_tokens {
-            body["max_tokens"] = serde_json::json!(max_output_tokens);
-        }
-
-        let mut req = self
-            .client
-            .post(format!("{}/chat/completions", self.base_url))
-            .json(&body);
-        if !self.api_key.is_empty() {
-            req = req.header("Authorization", format!("Bearer {}", self.api_key));
-        }
-        let result = req.send().await;
-
-        match result {
-            Ok(resp) if resp.status().is_success() => {
-                let json: serde_json::Value = resp
-                    .json()
-                    .await
-                    .map_err(|e| ConnectorError::ProtocolError(e.to_string()))?;
-                if let Some(error) = crate::content_filter_error(
-                    &self.provider_id,
-                    json["choices"][0]["finish_reason"].as_str(),
-                ) {
-                    return Err(error);
-                }
-                let content = json["choices"][0]["message"]["content"]
-                    .as_str()
-                    .unwrap_or("")
-                    .to_string();
-                let tokens = crate::json_usage_u32(&json["usage"]["total_tokens"]);
-                let tool_calls = json["choices"][0]["message"]["tool_calls"]
-                    .as_array()
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(|tc| {
-                                Some(ToolCall {
-                                    id: tc["id"].as_str()?.to_string(),
-                                    name: tc["function"]["name"].as_str()?.to_string(),
-                                    arguments: serde_json::from_str(
-                                        tc["function"]["arguments"].as_str()?,
-                                    )
-                                    .unwrap_or(serde_json::Value::Null),
-                                    malformed: None,
-                                })
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                Ok(LlmResponse {
-                    provider_metadata: None,
-                    content,
-                    finish_reason: json["choices"][0]["finish_reason"]
-                        .as_str()
-                        .map(|s| s.to_string()),
-                    tokens_used: tokens,
-                    usage: kernel::connector::LlmUsage::reported(
-                        crate::json_usage_u32(&json["usage"]["prompt_tokens"]),
-                        crate::json_usage_u32(&json["usage"]["completion_tokens"]),
-                        crate::json_usage_u32(
-                            &json["usage"]["prompt_tokens_details"]["cached_tokens"],
-                        ),
-                    ),
-                    tool_calls,
-                })
-            }
-            Ok(resp) => Err(crate::provider_http_error(&self.provider_id, resp).await),
-            Err(e) => Err(crate::transport_error(&self.provider_id, e)),
-        }
+    async fn send_structured(
+        &self,
+        messages: Vec<StandardMessage>,
+        output: &StructuredOutput,
+        options: LlmRequestOptions,
+        cancellation: &tokio_util::sync::CancellationToken,
+    ) -> Result<LlmResponse, ConnectorError> {
+        let body =
+            crate::openai_chat::structured_request(&messages, output, options, Some(&self.model));
+        crate::streaming::controlled_provider_future(
+            &self.provider_id,
+            options,
+            cancellation,
+            self.complete(body),
+        )
+        .await
     }
 
     async fn send_streaming(
@@ -278,9 +218,35 @@ impl LlmProviderAdapter for VllmAdapter {
             tool_calls: true,
             parallel_tool_calls: true,
             prompt_cancellation: true,
+            model_discovery: true,
+            // vLLM constrains replies to a `response_format` JSON schema.
+            json_schema_output: true,
             api_family: "openai-compatible-v1".into(),
             ..Default::default()
         }
+    }
+
+    async fn list_models(&self) -> Result<Vec<ModelInfo>, ConnectorError> {
+        let mut req = self
+            .client
+            .get(format!("{}/models", self.base_url))
+            .timeout(std::time::Duration::from_secs(5));
+        if !self.api_key.is_empty() {
+            req = req.header("Authorization", format!("Bearer {}", self.api_key));
+        }
+        let response = req
+            .send()
+            .await
+            .map_err(|error| crate::transport_error(&self.id, error))?;
+        if !response.status().is_success() {
+            return Err(crate::provider_http_error(&self.id, response).await);
+        }
+        let listing = crate::openai_chat::read_json(response).await?;
+        let defaults = self.capabilities();
+        Ok(crate::model_discovery::parse_openai_models(&listing)?
+            .into_iter()
+            .map(|model| model.into_model_info(&defaults))
+            .collect())
     }
 
     async fn is_available(&self) -> bool {

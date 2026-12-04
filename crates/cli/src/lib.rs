@@ -8,6 +8,8 @@ use std::ops::{Deref, DerefMut};
 
 use starlings_sdk::{ConnectionProfile, KernelClient, SdkError};
 
+/// Model and capability listing for the configured provider.
+pub mod models;
 pub mod policy;
 /// Provider registration shared by every first-party host surface.
 ///

@@ -1115,7 +1115,7 @@ impl TurnDriver {
                         self.finish(
                             StopReason::Interrupted,
                             String::new(),
-                            usage.clone(),
+                            usage,
                             self.last_receipt(known_receipts),
                         );
                         return;
@@ -1150,7 +1150,7 @@ impl TurnDriver {
                         self.finish(
                             StopReason::Interrupted,
                             String::new(),
-                            usage.clone(),
+                            usage,
                             self.last_receipt(known_receipts),
                         );
                         return;

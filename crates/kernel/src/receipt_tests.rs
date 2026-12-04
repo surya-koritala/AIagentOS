@@ -1170,7 +1170,7 @@ async fn an_external_signing_backend_signs_receipts_without_exposing_its_key() {
     let (kernel, agent) = kernel_with_agent("standard").await;
     kernel.set_receipt_signer(signer).unwrap();
     let bytes = one_turn(&kernel, agent, "signed by the service").await;
-    assert!(verify_receipt(&bytes, &[key.clone()]).is_ok());
+    assert!(verify_receipt(&bytes, std::slice::from_ref(&key)).is_ok());
     assert_eq!(kernel.receipt_public_key().unwrap(), key);
     assert_eq!(
         kernel.receipt_signing_keys().unwrap()[0].source,

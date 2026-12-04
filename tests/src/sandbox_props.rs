@@ -289,5 +289,9 @@ fn process_isolation_is_opt_in_for_default_agents() {
         selected.allowed_network_hosts,
         Some(vec!["crates.io".into()])
     );
-    assert!(SandboxManagerImpl::is_managed_config(&selected));
+    // The workspace is still a fresh kernel-owned one under the managed root.
+    assert_eq!(
+        selected.workspace_dir.parent(),
+        Some(SandboxManagerImpl::managed_root().as_path())
+    );
 }

@@ -99,9 +99,10 @@ pub(crate) fn provider_target_spec(
         (ResourceType::Memory, "todo_read" | "todo_write") => {
             Some(ProviderTargetSpec::Constant("todo:self"))
         }
-        (ResourceType::Memory, "store" | "query" | "stat") => {
+        (ResourceType::Memory, "store" | "query" | "stat" | "update" | "retract" | "list") => {
             Some(ProviderTargetSpec::Constant("memory:self"))
         }
+        (ResourceType::Memory, "confirm") => Some(ProviderTargetSpec::Argument("id")),
         (ResourceType::Memory, "kv_get" | "kv_put" | "kv_stat") => {
             Some(ProviderTargetSpec::Argument("key"))
         }

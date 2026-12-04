@@ -31,6 +31,8 @@ pub const WIRE_FEATURES: &[&str] = &[
     "durable_node_identity",
     "durable_generation_checkpoints",
     "memory_lifecycle",
+    "memory_provenance",
+    "memory_consolidation",
     "mutual_tls",
     "node_admission_control",
     "operator_control",
@@ -486,11 +488,26 @@ const REQUEST_VARIANTS: &[Variant] = &[
             Field::required("agent_id", S),
             Field::required("content", S),
             Field::optional("category", N),
+            Field::optional("scope", N),
+            Field::optional("confidence", NI),
+            Field::optional("user_stated", B),
+            Field::optional("import_entry", X),
+            Field::optional("trusted", B),
         ],
     },
     Variant {
         tag: "memory_query",
-        fields: &[Field::required("agent_id", S), Field::required("query", S)],
+        fields: &[
+            Field::required("agent_id", S),
+            Field::required("query", S),
+            Field::optional("kinds", A),
+            Field::optional("scopes", A),
+            Field::optional("min_confidence", NI),
+            Field::optional("include_untrusted", B),
+            Field::optional("limit", NI),
+            Field::optional("fact_id", N),
+            Field::optional("list", B),
+        ],
     },
     Variant {
         tag: "memory_update",
@@ -498,6 +515,10 @@ const REQUEST_VARIANTS: &[Variant] = &[
             Field::required("agent_id", S),
             Field::required("fact_id", S),
             Field::required("content", S),
+            Field::optional("confidence", NI),
+            Field::optional("confirm", B),
+            Field::optional("restore_history_id", NI),
+            Field::optional("user_stated", B),
         ],
     },
     Variant {
@@ -505,11 +526,25 @@ const REQUEST_VARIANTS: &[Variant] = &[
         fields: &[
             Field::required("agent_id", S),
             Field::required("fact_id", S),
+            Field::optional("reason", N),
+            Field::optional("erase", B),
         ],
     },
     Variant {
         tag: "memory_reindex",
         fields: &[Field::required("agent_id", S)],
+    },
+    Variant {
+        tag: "memory_consolidate",
+        fields: &[
+            Field::required("agent_id", S),
+            Field::optional("action", N),
+            Field::optional("dry_run", B),
+            Field::optional("scope", N),
+            Field::optional("proposal_id", N),
+            Field::optional("keep", N),
+            Field::optional("change_id", N),
+        ],
     },
     Variant {
         tag: "storage_put",
@@ -945,6 +980,7 @@ pub fn conformance_request_fixtures(protocol_version: u32) -> Result<Vec<Value>,
                         | "storage_data_inventory"
                         | "ping"
                         | "erase_data"
+                        | "memory_consolidate"
                         | "prove_node_identity"
                         | "set_node_availability"
                         | "set_node_profile"
@@ -978,6 +1014,20 @@ pub fn conformance_request_fixtures(protocol_version: u32) -> Result<Vec<Value>,
                 if protocol_version == 1
                     && variant.tag == "create_agent"
                     && matches!(field.name, "agent_id" | "ownership_proof")
+                {
+                    continue;
+                }
+                // Provenance options on the memory operations arrived with
+                // protocol 2; the frozen v1 fixtures keep the original fields.
+                if protocol_version == 1
+                    && matches!(
+                        variant.tag,
+                        "memory_store" | "memory_query" | "memory_update" | "memory_delete"
+                    )
+                    && (!matches!(
+                        field.name,
+                        "agent_id" | "content" | "category" | "query" | "fact_id"
+                    ) || (variant.tag == "memory_query" && field.name == "fact_id"))
                 {
                     continue;
                 }
@@ -1254,6 +1304,10 @@ const REPLY_VARIANTS: &[Variant] = &[
     Variant {
         tag: "memory_reindexed",
         fields: &[Field::required("count", I)],
+    },
+    Variant {
+        tag: "memory_consolidation",
+        fields: &[Field::required("result", X)],
     },
     Variant {
         tag: "storage_ok",
@@ -1817,7 +1871,7 @@ mod tests {
             }
         }
         assert_eq!(conformance_request_fixtures(1).unwrap().len(), 97);
-        assert_eq!(conformance_request_fixtures(2).unwrap().len(), 128);
+        assert_eq!(conformance_request_fixtures(2).unwrap().len(), 129);
         assert!(conformance_request_fixtures(0).is_err());
         assert!(conformance_request_fixtures(PROTOCOL_VERSION + 1).is_err());
     }

@@ -305,6 +305,7 @@ impl PermissionManager {
                 "read-only",
                 vec![
                     "query",
+                    "list",
                     "stat",
                     "kv_get",
                     "kv_list",
@@ -317,6 +318,10 @@ impl PermissionManager {
                 vec![
                     "store",
                     "query",
+                    "list",
+                    "update",
+                    "retract",
+                    "confirm",
                     "stat",
                     "kv_get",
                     "kv_put",
@@ -330,6 +335,10 @@ impl PermissionManager {
                 vec![
                     "store",
                     "query",
+                    "list",
+                    "update",
+                    "retract",
+                    "confirm",
                     "stat",
                     "kv_get",
                     "kv_put",

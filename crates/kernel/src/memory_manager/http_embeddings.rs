@@ -486,6 +486,7 @@ mod tests {
             created_at: now,
             last_accessed_at: now,
             embedding: None,
+            ..Fact::default()
         }
     }
     fn semantic_mock(dimension: usize) -> impl wiremock::Respond {

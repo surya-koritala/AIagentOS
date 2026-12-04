@@ -123,6 +123,33 @@ pub const SQLITE_DATA_INVENTORY: &[StaticDataInventoryEntry] = &[
         "erase after facts with agent or tenant"
     ),
     sqlite_entry!(
+        "fact_history",
+        "agent",
+        "agents.tenant_id via agent_id",
+        "confidential archived memory versions and retraction reasons",
+        "until entry erasure, agent erasure, or tenant erasure",
+        "not encrypted; owner-only database file permissions",
+        "erase with fact, agent, or tenant"
+    ),
+    sqlite_entry!(
+        "memory_proposals",
+        "agent",
+        "agents.tenant_id via agent_id",
+        "pending memory consolidation proposals; may quote memory content",
+        "until agent or tenant erasure",
+        "not encrypted; owner-only database file permissions",
+        "erase with agent or tenant"
+    ),
+    sqlite_entry!(
+        "memory_consolidation_runs",
+        "agent",
+        "agents.tenant_id via agent_id",
+        "consolidation pass summaries; may quote memory content",
+        "until agent or tenant erasure",
+        "not encrypted; owner-only database file permissions",
+        "erase with agent or tenant"
+    ),
+    sqlite_entry!(
         "conversations",
         "agent",
         "agents.tenant_id via agent_id",

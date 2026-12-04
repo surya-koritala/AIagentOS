@@ -57,9 +57,13 @@ UPDATE_TOOL_DOCS=1 cargo test -p starlings-kernel --lib tool_reference_doc
 | `kv_put` | Access your agent-owned persistent data using kv_put | write | CAP_FILE_WRITE | none | no | no |
 | `kv_stat` | Access your agent-owned persistent data using kv_stat | read | none | none | yes | no |
 | `list_directory` | List files and directories at the given path | read | none | none | yes | yes |
-| `memory_query` | Access your agent-owned persistent data using query | read | none | none | yes | yes |
+| `memory_confirm` | Mark a memory entry as confirmed by the user, making it trusted | write | CAP_FILE_WRITE | user | no | no |
+| `memory_list` | List memory entries, newest first, optionally by kind and scope | read | none | none | yes | no |
+| `memory_query` | Search memory | read | none | none | yes | yes |
+| `memory_retract` | Withdraw an unverified memory entry, giving the reason | write | CAP_FILE_WRITE | none | no | no |
 | `memory_stat` | Access your agent-owned persistent data using stat | read | none | none | yes | no |
-| `memory_store` | Access your agent-owned persistent data using store | write | CAP_FILE_WRITE | none | no | yes |
+| `memory_store` | Save an unverified note to memory | write | CAP_FILE_WRITE | none | no | yes |
+| `memory_update` | Correct an unverified memory entry's text or confidence | write | CAP_FILE_WRITE | none | no | no |
 | `read_file` | Read a text file | read | none | none | yes | yes |
 | `read_file_bytes` | Read a bounded binary file chunk inside your workspace | read | none | none | yes | no |
 | `run_command` | Run a program in the sandbox | exec | CAP_EXEC | user | no | yes |

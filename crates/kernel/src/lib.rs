@@ -1520,6 +1520,10 @@ impl AgentKernelImpl {
             Some(storage_lease),
         )?;
         kernel.backup_maintenance.configure(config.backup.clone())?;
+        config.memory.validate().map_err(|error| {
+            KernelError::Policy(format!("invalid memory configuration: {error}"))
+        })?;
+        kernel.context_manager.set_memory_config(config.memory);
         kernel
             .sandbox_manager
             .configure_process_sandbox(config.sandbox.resolved(&config.data_dir));

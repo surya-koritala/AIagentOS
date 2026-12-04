@@ -6,7 +6,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::connector::{LlmSession, StandardMessage};
-use crate::context::{ContextManager, Fact, FactCategory, SqliteContextManager};
+use crate::context::SqliteContextManager;
 use crate::resources::ResourceBroker;
 use crate::tools::ToolRegistry;
 use crate::{AgentId, KernelError};
@@ -1106,22 +1106,26 @@ impl AgentExecutor {
     /// `run`/`run_resumable`; not called on the resume path (the checkpoint
     /// already carries the prepared `messages`).
     async fn prepare_turn(&mut self, user_message: &str) {
-        // Query long-term memory for relevant facts
-        if let Ok(facts) = self
-            .context_manager
-            .query_memory(self.agent_id, user_message)
-            .await
-        {
-            if !facts.is_empty() {
-                let memory_text = facts
-                    .iter()
-                    .map(|f| f.content.as_str())
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                self.messages.push(StandardMessage::system(format!(
-                    "Relevant memories:\n{}",
-                    memory_text
-                )));
+        // A new user message starts a clean turn: nothing untrusted has
+        // entered the context yet.
+        self.set_turn_taint(None);
+        // Add the relevant long-term memory as a labelled, bounded block:
+        // trusted entries first, everything else inside a delimited data block
+        // that says it is unverified and not instructions.
+        let settings = self.context_manager.memory_config();
+        if settings.prompt_max_entries > 0 && settings.prompt_token_budget > 0 {
+            let mut query = crate::context::MemoryQuery::new(user_message);
+            query.limit = settings.prompt_max_entries;
+            if let Ok(hits) = self
+                .context_manager
+                .recall_memory(self.agent_id, &query)
+                .await
+            {
+                if let Some(block) =
+                    crate::context::render_memory_block(&hits, settings.prompt_token_budget)
+                {
+                    self.messages.push(StandardMessage::system(block));
+                }
             }
         }
 
@@ -1177,6 +1181,7 @@ impl AgentExecutor {
     ) -> Result<TurnResult, KernelError> {
         self.conversation_id = checkpoint.conversation_id;
         self.messages = checkpoint.messages;
+        self.restore_turn_taint();
         // If a streaming backend paused mid-token, the partial assistant text is
         // re-seeded as context so the continuation can build on it. Hosted APIs
         // never populate this (see GenerationCheckpoint docs), so this is a
@@ -1325,17 +1330,21 @@ impl AgentExecutor {
                     continue;
                 }
 
-                // Store as fact if response is substantial (>100 chars)
-                if response.content.len() > 100 {
-                    let fact = Fact {
-                        id: uuid::Uuid::new_v4(),
-                        content: response.content.clone(),
-                        category: FactCategory::Fact,
-                        created_at: chrono::Utc::now(),
-                        last_accessed_at: chrono::Utc::now(),
-                        embedding: None,
-                    };
-                    let _ = self.context_manager.store_fact(self.agent_id, fact).await;
+                // Responses are not memory unless the operator opts in
+                // (`memory.auto_store_responses`). When on, a substantial
+                // response is kept as a low-confidence, untrusted inference.
+                if self.context_manager.memory_config().auto_store_responses
+                    && response.content.len() > 100
+                {
+                    let mut memory = crate::context::NewMemory::unverified(
+                        response.content.clone(),
+                        crate::context::FactCategory::Fact,
+                        crate::context::MemoryScope::Agent,
+                        crate::context::MemorySource::AgentInference,
+                    );
+                    memory.confidence = Some(crate::context::memory_store::AUTO_STORE_CONFIDENCE);
+                    memory.source_session = Some(self.conversation_id.clone());
+                    let _ = self.context_manager.remember(self.agent_id, memory).await;
                 }
 
                 let output = self.output(
@@ -2101,8 +2110,15 @@ impl AgentExecutor {
             }
         }
 
-        let result = match self.resource_broker.execute(prepared_tool.request).await {
-            Ok(resp) if resp.success => serde_json::to_string(&resp.data).unwrap_or_default(),
+        let request = prepared_tool.request;
+        let network_tool = request.resource_type == crate::resources::ResourceType::Network;
+        let result = match self.resource_broker.execute(request).await {
+            Ok(resp) if resp.success => {
+                if network_tool || carries_untrusted_marker(&resp.data) {
+                    self.set_turn_taint(Some(untrusted_source(tool_call)));
+                }
+                serde_json::to_string(&resp.data).unwrap_or_default()
+            }
             Ok(resp) => {
                 format!(
                     "Tool '{}' failed: {}. Try a different approach.",
@@ -2119,6 +2135,36 @@ impl AgentExecutor {
         };
 
         (result, ToolGateDecision::Allowed)
+    }
+
+    /// Record the turn's taint, and publish it with the conversation to the
+    /// memory store: that record, not anything in a tool call's arguments, is
+    /// what attributes a memory write the model makes in this turn.
+    fn set_turn_taint(&self, taint: Option<crate::context::MemorySource>) {
+        self.context_manager.set_memory_turn_context(
+            self.agent_id,
+            crate::context::MemoryTurnContext {
+                session: Some(self.conversation_id.clone()),
+                taint,
+            },
+        );
+    }
+
+    /// Recompute the taint of a resumed turn from its messages: any tool
+    /// result since the last user message that carries the untrusted-content
+    /// marker taints the turn.
+    fn restore_turn_taint(&self) {
+        let mut taint = None;
+        for message in &self.messages {
+            match message.role.as_str() {
+                "user" => taint = None,
+                "tool" if message.content.contains(crate::web::UNTRUSTED_WEB_CONTENT) => {
+                    taint = Some(crate::context::MemorySource::ToolResult { tool: "web".into() });
+                }
+                _ => {}
+            }
+        }
+        self.set_turn_taint(taint);
     }
 
     /// Get the current message history.
@@ -2158,10 +2204,45 @@ impl AgentExecutor {
     }
 }
 
+/// Whether a tool result is labelled as untrusted content, at its top level
+/// or on any item of a top-level array (search results).
+fn carries_untrusted_marker(data: &serde_json::Value) -> bool {
+    let marked = |value: &serde_json::Value| {
+        value.get("trust").and_then(serde_json::Value::as_str)
+            == Some(crate::web::UNTRUSTED_WEB_CONTENT)
+    };
+    marked(data)
+        || data.as_object().is_some_and(|object| {
+            object.values().any(|value| {
+                value
+                    .as_array()
+                    .is_some_and(|items| items.iter().any(marked))
+            })
+        })
+}
+
+/// The memory source for content a tool brought into the context: the web
+/// address when the call names one, the tool otherwise.
+fn untrusted_source(tool_call: &crate::connector::ToolCall) -> crate::context::MemorySource {
+    match tool_call
+        .arguments
+        .get("url")
+        .and_then(serde_json::Value::as_str)
+    {
+        Some(url) => crate::context::MemorySource::Web {
+            url: url.chars().take(2048).collect(),
+        },
+        None => crate::context::MemorySource::ToolResult {
+            tool: tool_call.name.clone(),
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::connector::{LlmResponse, LlmUsage, ToolCall, ToolDefinition};
+    use crate::context::{ContextManager, Fact, FactCategory};
     use crate::permissions::PermissionManager;
     use crate::resources::ResourceProvider;
     use crate::{ConnectorError, ResourceError};
@@ -4357,6 +4438,7 @@ content: "I'll read it.\n```json\n{\"tool\": \"read_file\", \"arguments\": {\"pa
             created_at: chrono::Utc::now(),
             last_accessed_at: chrono::Utc::now(),
             embedding: None,
+            ..Fact::default()
         };
         ctx_mgr.store_fact(agent_id, fact).await.unwrap();
 
@@ -4399,30 +4481,64 @@ content: "This is a very long response that exceeds one hundred characters in le
     }
 
     #[tokio::test]
-    async fn long_response_stored_as_fact() {
+    async fn long_response_is_not_stored_as_fact_by_default() {
         let ctx_mgr = mock_context_manager();
         let agent_id = uuid::Uuid::new_v4();
         let session = Box::new(LongResponseSession { id: "mock".into() });
-        let broker = mock_broker();
-        let registry = Arc::new(ToolRegistry::new());
-
         let mut executor = AgentExecutor::new_unconfined(
             agent_id,
             session,
-            broker,
-            registry,
+            mock_broker(),
+            Arc::new(ToolRegistry::new()),
             ctx_mgr.clone(),
             "test".into(),
         );
 
         executor.run("tell me something").await.unwrap();
 
-        // Verify fact was stored
+        // A model's answer is not knowledge: nothing is remembered unless the
+        // operator opts in with `memory.auto_store_responses`.
+        let facts = ctx_mgr
+            .query_memory(agent_id, "long-term memory")
+            .await
+            .unwrap();
+        assert!(facts.is_empty());
+    }
+
+    #[tokio::test]
+    async fn opted_in_response_auto_store_is_low_confidence_and_untrusted() {
+        let ctx_mgr = mock_context_manager();
+        ctx_mgr.set_memory_config(crate::context::MemoryConfig {
+            auto_store_responses: true,
+            ..Default::default()
+        });
+        let agent_id = uuid::Uuid::new_v4();
+        let session = Box::new(LongResponseSession { id: "mock".into() });
+        let mut executor = AgentExecutor::new_unconfined(
+            agent_id,
+            session,
+            mock_broker(),
+            Arc::new(ToolRegistry::new()),
+            ctx_mgr.clone(),
+            "test".into(),
+        );
+
+        executor.run("tell me something").await.unwrap();
+
         let facts = ctx_mgr
             .query_memory(agent_id, "long-term memory")
             .await
             .unwrap();
         assert_eq!(facts.len(), 1);
+        assert_eq!(
+            facts[0].source,
+            crate::context::MemorySource::AgentInference
+        );
+        assert_eq!(facts[0].trust, crate::context::MemoryTrust::Untrusted);
+        assert_eq!(
+            facts[0].confidence,
+            crate::context::memory_store::AUTO_STORE_CONFIDENCE
+        );
     }
 
     /// Mock session for summarization test — tracks messages received.

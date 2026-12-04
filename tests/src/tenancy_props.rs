@@ -199,6 +199,7 @@ async fn cross_tenant_state_reads_are_impossible() {
             created_at: chrono::Utc::now(),
             last_accessed_at: chrono::Utc::now(),
             embedding: None,
+            ..Fact::default()
         },
     )
     .await
@@ -544,4 +545,114 @@ async fn tenant_spend_rehydrates_shared_within_tenant_and_isolated_across_tenant
 
     drop(kernel);
     std::fs::remove_dir_all(&dir).ok();
+}
+
+/// (b) The central memory store never crosses a tenant boundary. Global and
+/// project entries are shared inside a tenant; a different tenant's agent
+/// cannot retrieve, list, read, change, retract or erase them, even when it
+/// names the same project key or the entry's id.
+#[tokio::test]
+async fn shared_memory_entries_do_not_cross_tenants() {
+    use kernel::context::{
+        MemoryActor, MemoryListFilter, MemoryQuery, MemoryRevision, MemoryScope, NewMemory,
+    };
+    let kernel = AgentKernelImpl::new().expect("kernel");
+    let t_a = kernel.create_tenant("tenant-a").await.unwrap();
+    let t_b = kernel.create_tenant("tenant-b").await.unwrap();
+    let a1 = kernel
+        .create_agent_for_tenant(&t_a, cfg("a1", "standard"))
+        .await
+        .unwrap()
+        .id;
+    let a2 = kernel
+        .create_agent_for_tenant(&t_a, cfg("a2", "standard"))
+        .await
+        .unwrap()
+        .id;
+    let b1 = kernel
+        .create_agent_for_tenant(&t_b, cfg("b1", "standard"))
+        .await
+        .unwrap()
+        .id;
+    let cm = &kernel.context_manager;
+    for agent in [a1, a2, b1] {
+        cm.set_memory_project(agent, Some("shared-name")).unwrap();
+    }
+
+    let global = cm
+        .remember(
+            a1,
+            NewMemory::from_user(
+                "tenant A global secret",
+                FactCategory::Fact,
+                MemoryScope::Global,
+            ),
+        )
+        .await
+        .unwrap();
+    let project = cm
+        .remember(
+            a1,
+            NewMemory::from_user(
+                "tenant A project secret",
+                FactCategory::ProjectNote,
+                MemoryScope::Project("shared-name".into()),
+            ),
+        )
+        .await
+        .unwrap();
+
+    // Same tenant: the second agent sees both.
+    let seen = cm
+        .recall_memory(a2, &MemoryQuery::new("tenant A secret"))
+        .await
+        .unwrap();
+    assert_eq!(
+        seen.len(),
+        2,
+        "same-tenant agents share global and project memory"
+    );
+
+    // Other tenant: nothing, by search, by list, with explicit scopes, by id.
+    assert!(cm
+        .recall_memory(b1, &MemoryQuery::new("tenant A secret"))
+        .await
+        .unwrap()
+        .is_empty());
+    let mut explicit = MemoryQuery::new("tenant A secret");
+    explicit.scopes = Some(vec![
+        MemoryScope::Global,
+        MemoryScope::Project("shared-name".into()),
+        MemoryScope::Agent,
+    ]);
+    assert!(cm.recall_memory(b1, &explicit).await.unwrap().is_empty());
+    assert!(cm
+        .list_memory(b1, &MemoryListFilter::default())
+        .unwrap()
+        .is_empty());
+    for id in [global.id, project.id] {
+        assert!(cm.get_memory(b1, id).unwrap().is_none());
+        assert!(cm.memory_history(b1, id).unwrap().is_empty());
+        let revised = cm.revise_memory(
+            b1,
+            id,
+            &MemoryRevision {
+                content: Some("overwritten by tenant B".into()),
+                confidence: None,
+            },
+            &MemoryActor::User,
+        );
+        assert!(matches!(revised, Ok(None) | Err(_)), "{revised:?}");
+        let retracted = cm.retract_memory(b1, id, "not mine", &MemoryActor::User);
+        assert!(matches!(retracted, Ok(false) | Err(_)), "{retracted:?}");
+        assert!(cm.confirm_memory(b1, id).unwrap().is_none());
+        assert!(cm.erase_memory_entry(b1, id).unwrap().is_none());
+        assert!(!cm.update_fact(b1, id, "overwritten").unwrap_or(false));
+        assert!(!cm.delete_fact(b1, id).unwrap_or(false));
+    }
+
+    // Tenant A's entries are intact.
+    let intact = cm.list_memory(a2, &MemoryListFilter::default()).unwrap();
+    assert_eq!(intact.len(), 2);
+    assert!(intact.iter().all(|entry| entry.version == 1));
 }

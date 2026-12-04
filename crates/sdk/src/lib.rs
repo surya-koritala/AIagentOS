@@ -67,7 +67,8 @@ pub use kernel::storage::{
 };
 pub use kernel::syscall_server::AgentMutationFenceProof;
 pub use kernel::syscall_server::{
-    AgentSummary, FactSummary, GenerationCheckpointSummary, MessageStreamEvent,
+    AgentSummary, FactSummary, GenerationCheckpointSummary, MemoryDeleteOptions,
+    MemoryQueryOptions, MemoryStoreOptions, MemoryUpdateOptions, MessageStreamEvent,
     OperatorAgentSnapshot, OperatorCgroupSnapshot, OperatorNamespaceSnapshot,
     OperatorPackageSnapshot, OperatorServiceSnapshot, OperatorSnapshot, ProviderSummary,
     WireErrorCode,
@@ -506,6 +507,21 @@ pub struct NodeIdentityProof {
     pub fingerprint: String,
     pub public_key: String,
     pub signature_hex: String,
+}
+
+/// Optional arguments of [`KernelClient::memory_consolidate`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MemoryConsolidateRequest {
+    /// `run`: report the plan without changing anything.
+    pub dry_run: bool,
+    /// `run`: limit the pass to `global`, `agent` or `project:KEY`.
+    pub scope: Option<String>,
+    /// `apply` / `reject`: the proposal id.
+    pub proposal_id: Option<String>,
+    /// `apply`: the entry to keep when the proposal needs a choice.
+    pub keep: Option<String>,
+    /// `revert`: the applied change to undo.
+    pub change_id: Option<String>,
 }
 
 /// The server's wire-protocol support window (reply to `hello`).
@@ -2626,11 +2642,55 @@ impl KernelClient {
             agent_id: agent_id.into(),
             content: content.into(),
             category,
+            options: MemoryStoreOptions::default(),
         };
         match self.call(call).await? {
             SyscallReply::MemoryStored { id } => Ok(id),
             other => Err(unexpected("MemoryStored", &other)),
         }
+    }
+
+    /// Store a memory entry with explicit scope, confidence or user
+    /// attribution (see [`MemoryStoreOptions`]). Returns the entry's id.
+    pub async fn memory_store_with(
+        &mut self,
+        agent_id: impl Into<String>,
+        content: impl Into<String>,
+        category: Option<String>,
+        options: MemoryStoreOptions,
+    ) -> Result<String, SdkError> {
+        let call = Syscall::MemoryStore {
+            agent_id: agent_id.into(),
+            content: content.into(),
+            category,
+            options,
+        };
+        match self.call(call).await? {
+            SyscallReply::MemoryStored { id } => Ok(id),
+            other => Err(unexpected("MemoryStored", &other)),
+        }
+    }
+
+    /// Import one exported memory entry (a JSON object as produced by
+    /// [`KernelClient::memory_list`]'s `entry` field). It is stored with
+    /// source `import`, untrusted unless `trusted` is set.
+    pub async fn memory_import(
+        &mut self,
+        agent_id: impl Into<String>,
+        entry: serde_json::Value,
+        trusted: bool,
+    ) -> Result<String, SdkError> {
+        self.memory_store_with(
+            agent_id,
+            String::new(),
+            None,
+            MemoryStoreOptions {
+                import_entry: Some(entry),
+                trusted: Some(trusted),
+                ..MemoryStoreOptions::default()
+            },
+        )
+        .await
     }
 
     /// Query an agent's long-term memory using the configured semantic index.
@@ -2642,11 +2702,73 @@ impl KernelClient {
         let call = Syscall::MemoryQuery {
             agent_id: agent_id.into(),
             query: query.into(),
+            options: MemoryQueryOptions::default(),
         };
         match self.call(call).await? {
             SyscallReply::Memory { facts } => Ok(facts),
             other => Err(unexpected("Memory", &other)),
         }
+    }
+
+    /// Query the memory visible to an agent with kind, scope, confidence and
+    /// trust filters (see [`MemoryQueryOptions`]). Results carry the full
+    /// entry with its provenance and a rank score.
+    pub async fn memory_query_with(
+        &mut self,
+        agent_id: impl Into<String>,
+        query: impl Into<String>,
+        options: MemoryQueryOptions,
+    ) -> Result<Vec<FactSummary>, SdkError> {
+        let call = Syscall::MemoryQuery {
+            agent_id: agent_id.into(),
+            query: query.into(),
+            options,
+        };
+        match self.call(call).await? {
+            SyscallReply::Memory { facts } => Ok(facts),
+            other => Err(unexpected("Memory", &other)),
+        }
+    }
+
+    /// List the memory entries visible to an agent, newest first, optionally
+    /// limited to kinds and scopes.
+    pub async fn memory_list(
+        &mut self,
+        agent_id: impl Into<String>,
+        kinds: Option<Vec<String>>,
+        scopes: Option<Vec<String>>,
+    ) -> Result<Vec<FactSummary>, SdkError> {
+        self.memory_query_with(
+            agent_id,
+            String::new(),
+            MemoryQueryOptions {
+                kinds,
+                scopes,
+                list: Some(true),
+                ..MemoryQueryOptions::default()
+            },
+        )
+        .await
+    }
+
+    /// Read one memory entry with its archived versions; `None` when it is
+    /// not visible to the agent.
+    pub async fn memory_show(
+        &mut self,
+        agent_id: impl Into<String>,
+        fact_id: impl Into<String>,
+    ) -> Result<Option<FactSummary>, SdkError> {
+        let mut facts = self
+            .memory_query_with(
+                agent_id,
+                String::new(),
+                MemoryQueryOptions {
+                    fact_id: Some(fact_id.into()),
+                    ..MemoryQueryOptions::default()
+                },
+            )
+            .await?;
+        Ok(facts.pop())
     }
 
     /// Replace one agent-owned fact and regenerate its embedding.
@@ -2660,11 +2782,52 @@ impl KernelClient {
             agent_id: agent_id.into(),
             fact_id: fact_id.into(),
             content: content.into(),
+            options: MemoryUpdateOptions::default(),
         };
         match self.call(call).await? {
             SyscallReply::MemoryUpdated { updated } => Ok(updated),
             other => Err(unexpected("MemoryUpdated", &other)),
         }
+    }
+
+    /// Update a memory entry with options: change its confidence, confirm it
+    /// as the user, restore an archived version or attribute the edit to the
+    /// user (see [`MemoryUpdateOptions`]). An empty `content` keeps the text.
+    pub async fn memory_update_with(
+        &mut self,
+        agent_id: impl Into<String>,
+        fact_id: impl Into<String>,
+        content: impl Into<String>,
+        options: MemoryUpdateOptions,
+    ) -> Result<bool, SdkError> {
+        let call = Syscall::MemoryUpdate {
+            agent_id: agent_id.into(),
+            fact_id: fact_id.into(),
+            content: content.into(),
+            options,
+        };
+        match self.call(call).await? {
+            SyscallReply::MemoryUpdated { updated } => Ok(updated),
+            other => Err(unexpected("MemoryUpdated", &other)),
+        }
+    }
+
+    /// Mark a memory entry confirmed by the user, which makes it trusted.
+    pub async fn memory_confirm(
+        &mut self,
+        agent_id: impl Into<String>,
+        fact_id: impl Into<String>,
+    ) -> Result<bool, SdkError> {
+        self.memory_update_with(
+            agent_id,
+            fact_id,
+            String::new(),
+            MemoryUpdateOptions {
+                confirm: Some(true),
+                ..MemoryUpdateOptions::default()
+            },
+        )
+        .await
     }
 
     /// Delete one agent-owned fact.
@@ -2676,10 +2839,90 @@ impl KernelClient {
         let call = Syscall::MemoryDelete {
             agent_id: agent_id.into(),
             fact_id: fact_id.into(),
+            options: MemoryDeleteOptions::default(),
         };
         match self.call(call).await? {
             SyscallReply::MemoryDeleted { deleted } => Ok(deleted),
             other => Err(unexpected("MemoryDeleted", &other)),
+        }
+    }
+
+    /// Retract a memory entry with a reason. The entry stops being returned
+    /// but stays recoverable from its history.
+    pub async fn memory_retract(
+        &mut self,
+        agent_id: impl Into<String>,
+        fact_id: impl Into<String>,
+        reason: impl Into<String>,
+    ) -> Result<bool, SdkError> {
+        self.memory_delete_with(
+            agent_id,
+            fact_id,
+            MemoryDeleteOptions {
+                reason: Some(reason.into()),
+                erase: None,
+            },
+        )
+        .await
+    }
+
+    /// Irreversibly erase one agent-owned memory entry and its history. The
+    /// kernel records a deletion receipt.
+    pub async fn memory_erase(
+        &mut self,
+        agent_id: impl Into<String>,
+        fact_id: impl Into<String>,
+    ) -> Result<bool, SdkError> {
+        self.memory_delete_with(
+            agent_id,
+            fact_id,
+            MemoryDeleteOptions {
+                reason: None,
+                erase: Some(true),
+            },
+        )
+        .await
+    }
+
+    async fn memory_delete_with(
+        &mut self,
+        agent_id: impl Into<String>,
+        fact_id: impl Into<String>,
+        options: MemoryDeleteOptions,
+    ) -> Result<bool, SdkError> {
+        let call = Syscall::MemoryDelete {
+            agent_id: agent_id.into(),
+            fact_id: fact_id.into(),
+            options,
+        };
+        match self.call(call).await? {
+            SyscallReply::MemoryDeleted { deleted } => Ok(deleted),
+            other => Err(unexpected("MemoryDeleted", &other)),
+        }
+    }
+
+    /// Run a memory consolidation action for an agent. `action` is `run`,
+    /// `proposals`, `apply`, `reject`, `revert` or `summaries`; the result is
+    /// the action's JSON document (a report, a proposal list, an applied
+    /// change or stored summaries).
+    pub async fn memory_consolidate(
+        &mut self,
+        agent_id: impl Into<String>,
+        action: impl Into<String>,
+        request: MemoryConsolidateRequest,
+    ) -> Result<serde_json::Value, SdkError> {
+        let call = Syscall::MemoryConsolidate {
+            agent_id: agent_id.into(),
+            action: Some(action.into()),
+            dry_run: request.dry_run.then_some(true),
+            scope: request.scope,
+            proposal_id: request.proposal_id,
+            keep: request.keep,
+            change_id: request.change_id,
+        };
+        match self.call(call).await? {
+            SyscallReply::MemoryConsolidation { result } => Ok(result),
+            other => Err(unexpected("MemoryConsolidation", &other)),
         }
     }
 

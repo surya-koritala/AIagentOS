@@ -39,6 +39,7 @@ pub mod models;
 #[cfg(feature = "wasm")]
 pub mod modules;
 pub mod namespaces;
+pub mod netfilter;
 pub mod observability;
 pub mod operator_control;
 pub mod package;
@@ -46,6 +47,7 @@ pub mod permissions;
 pub mod planning;
 pub mod policy;
 pub mod prerequisites;
+pub mod process_sandbox;
 pub mod procfs;
 pub mod production;
 pub mod quota_clock;
@@ -56,6 +58,8 @@ pub mod runtime;
 pub mod sandbox;
 pub mod scheduler;
 mod schema;
+#[cfg(target_os = "linux")]
+pub mod seccomp;
 pub mod storage;
 pub mod storage_encryption;
 pub mod syscall_gate;
@@ -1471,6 +1475,9 @@ impl AgentKernelImpl {
             Some(storage_lease),
         )?;
         kernel.backup_maintenance.configure(config.backup.clone())?;
+        kernel
+            .sandbox_manager
+            .configure_process_sandbox(config.sandbox.resolved(&config.data_dir));
         for (provider, policy) in &config.provider_routing {
             kernel
                 .connector
@@ -1599,6 +1606,7 @@ impl AgentKernelImpl {
         // decisions (and denials) are recorded in the agent activity log.
         let observability = Arc::new(ObservabilityEngineImpl::new());
         syscall_gate.set_audit_sink(observability.clone());
+        sandbox_manager.attach_gate(syscall_gate.clone(), observability.clone());
         let connector = Arc::new(AgentConnectorImpl::new());
         connector.set_degradation_audit_sink(observability.clone());
         // Cumulative USD spend ceiling (inert unless price + ceiling configured).
@@ -1782,7 +1790,7 @@ impl AgentKernelImpl {
     ) -> Result<AgentHandle, KernelError> {
         if !matches!(
             sandbox.isolation_level,
-            IsolationLevel::Filesystem | IsolationLevel::Container
+            IsolationLevel::Filesystem | IsolationLevel::Process | IsolationLevel::Container
         ) {
             return Err(KernelError::Policy(
                 "managed application bootstrap requires an isolated backend".into(),
@@ -2360,7 +2368,7 @@ impl AgentKernelImpl {
         // the wire and package formats do not expose that bypass.
         let managed_sandbox = config.sandbox_config.is_none() || owned_sandbox;
         if config.sandbox_config.is_none() {
-            config.sandbox_config = Some(SandboxManagerImpl::default_config());
+            config.sandbox_config = Some(self.sandbox_manager.default_agent_config());
         }
         // 1. Create agent via agent manager
         let handle = match requested_agent_id {

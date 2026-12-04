@@ -19,6 +19,8 @@ license = "Apache-2.0"
 rust-version = "1.97"
 
 [workspace.dependencies]
+# seccomp-BPF compiler for the Linux process sandbox (Apache-2.0 OR BSD-3-Clause).
+seccompiler = "0.5"
 tokio = { version = "1", features = ["full"] }
 async-trait = "0.1"
 serde = { version = "1", features = ["derive"] }

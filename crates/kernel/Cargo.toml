@@ -45,6 +45,9 @@ cap-primitives = { workspace = true }
 semver = { workspace = true }
 openraft = { workspace = true }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+seccompiler = { workspace = true }
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
@@ -67,3 +70,9 @@ windows-sys = { version = "0.61", features = ["Win32_NetworkManagement_NetManage
 [lib]
 name = "kernel"
 path = "src/lib.rs"
+
+# In-sandbox loopback-to-Unix-socket forwarder used by the Linux process
+# sandbox when a network allowlist is configured (see docs/SANDBOX.md).
+[[bin]]
+name = "starlings-sandbox-forwarder"
+path = "src/bin/sandbox_forwarder.rs"

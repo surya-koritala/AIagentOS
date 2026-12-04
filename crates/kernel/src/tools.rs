@@ -1462,7 +1462,8 @@ impl ToolRegistry {
                 "type": "object",
                 "properties": {
                     "command": {"type": "string", "description": "Command to execute"},
-                    "args": {"type": "array", "items": {"type": "string"}, "description": "Command arguments"}
+                    "args": {"type": "array", "items": {"type": "string"}, "description": "Command arguments"},
+                    "escalation": crate::process_sandbox::escalation_parameter_schema()
                 },
                 "required": ["command"]
             }),

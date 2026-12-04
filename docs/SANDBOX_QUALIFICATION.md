@@ -24,7 +24,9 @@ standalone `resources::NetworkProvider` does the same because it cannot carry
 the kernel's DNS, egress, lifecycle, or size-bound authority.
 The standalone `resources::ApplicationProvider` and the kernel metadata
 provider also cannot launch a host process; application execution is dispatched
-only to the container backend for a container-isolated sandbox.
+only to the container backend for a container-isolated sandbox, or to the
+opt-in Linux process sandbox described in [SANDBOX.md](SANDBOX.md) for a
+process-isolated one.
 
 Before any provider runs, the resource broker bounds the operation name and
 the JSON request envelope. It applies the same depth, node, individual-string,
@@ -74,7 +76,10 @@ the exact container, which includes its process tree.
 
 ## Explicitly unsupported for untrusted agents
 
-- Native host-process execution.
+- Unconfined host-process execution. The opt-in Linux process sandbox
+  (bubblewrap, seccomp, egress proxy; see [SANDBOX.md](SANDBOX.md)) is
+  implemented and escape-tested locally, but it is not part of this qualified
+  contract and has no protected live qualification job yet.
 - macOS or Windows process/container execution.
 - Direct outbound host MCP child processes.
 - Browser automation without an isolated browser backend.

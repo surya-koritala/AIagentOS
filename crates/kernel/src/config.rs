@@ -1174,6 +1174,11 @@ pub struct Config {
     /// Disabled-by-default authenticated OpenRaft peer runtime.
     #[serde(default)]
     pub cluster_raft: ClusterRaftConfig,
+    /// Native process sandbox: default isolation for agents (`filesystem`
+    /// or `process`), network allow and deny lists, and escalation policy.
+    /// See `docs/SANDBOX.md`.
+    #[serde(default)]
+    pub sandbox: crate::process_sandbox::ProcessSandboxSettings,
 }
 
 /// Resource budgets applied at agent creation and to the shared rate limiter.
@@ -1433,6 +1438,7 @@ impl Default for Config {
             backup: BackupScheduleConfig::default(),
             storage_encryption: StorageEncryptionConfig::default(),
             cluster_raft: ClusterRaftConfig::default(),
+            sandbox: crate::process_sandbox::ProcessSandboxSettings::default(),
         }
     }
 }

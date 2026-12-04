@@ -128,6 +128,26 @@ moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
   shutdown timer, and `down` removes every tagged resource and prints an
   approximate cost. It has not been run against AWS; it is tested with stub
   clients only.
+- Added an opt-in Linux process sandbox for commands (#471), so `run_command`
+  works without Docker where bubblewrap is installed. `IsolationLevel::Process`
+  (select it for default agents with `[sandbox] isolation = "process"`; the
+  default stays `filesystem`) runs each command by argv in new user, PID, IPC,
+  UTS, cgroup, mount and network namespaces with `no_new_privs`, no
+  capabilities, a read-only minimal system tree, a private `/tmp`, the
+  workspace at `/workspace`, read-only `.git`/Starlings state inside it, and a
+  seccomp filter (`seccompiler`) that refuses mount, namespace, ptrace, module,
+  keyring, bpf and similar calls. A missing `bwrap` fails closed. Commands have
+  no network unless the sandbox has an allow list, in which case a per-command
+  policy proxy (deny wins, 80/443 only, no IP literals, private-range
+  resolution blocked, every decision audited) is reachable through the new
+  `starlings-sandbox-forwarder` helper. A call may carry a typed `escalation`
+  request for an extra writable path or network host; it is granted by
+  `[sandbox.escalation]` policy or by an exact single-use
+  `approve_command_escalation` grant in the existing approval table. Process
+  count, CPU and aggregate memory are not limited (address-space and file-size
+  rlimits only); macOS (#335) and Windows (#336) still refuse `Process`; MCP
+  servers are not launched in this sandbox. The mode is not part of the
+  qualified sandbox contract. See `docs/SANDBOX.md`.
 
 - **Breaking:** renamed the project from AI Agent OS to Starlings end to end.
   Binaries are now `starlings`, `starlingsctl`, `starlings-server`,

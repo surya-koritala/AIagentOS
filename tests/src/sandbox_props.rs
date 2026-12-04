@@ -144,3 +144,154 @@ proptest! {
         std::fs::remove_dir_all(root.parent().unwrap()).ok();
     }
 }
+
+// ─── Process sandbox: egress policy and escalation (issue #471) ─────────────
+
+use kernel::netfilter::{EgressDenial, EgressPolicy};
+use kernel::process_sandbox::{
+    EscalationRequest, EscalationVerdict, EscalationWant, ProcessSandboxSettings,
+};
+
+fn arb_host() -> impl Strategy<Value = String> {
+    "[a-z]{1,8}(\\.[a-z]{1,8}){1,3}"
+}
+
+fn arb_non_public_ip() -> impl Strategy<Value = std::net::IpAddr> {
+    prop_oneof![
+        (any::<u8>(), any::<u8>(), any::<u8>())
+            .prop_map(|(a, b, c)| std::net::Ipv4Addr::new(10, a, b, c).into()),
+        (16u8..32, any::<u8>(), any::<u8>())
+            .prop_map(|(a, b, c)| std::net::Ipv4Addr::new(172, a, b, c).into()),
+        (any::<u8>(), any::<u8>())
+            .prop_map(|(a, b)| std::net::Ipv4Addr::new(192, 168, a, b).into()),
+        (any::<u8>(), any::<u8>(), any::<u8>())
+            .prop_map(|(a, b, c)| std::net::Ipv4Addr::new(127, a, b, c).into()),
+        (any::<u8>(), any::<u8>())
+            .prop_map(|(a, b)| std::net::Ipv4Addr::new(169, 254, a, b).into()),
+        Just(std::net::Ipv6Addr::LOCALHOST.into()),
+        any::<u16>().prop_map(|a| std::net::Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, a).into()),
+        any::<u16>().prop_map(|a| std::net::Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, a).into()),
+    ]
+}
+
+proptest! {
+    /// A host on the deny list is refused whatever the allow list says,
+    /// directly or through a wildcard, and regardless of case or a trailing dot.
+    #[test]
+    fn prop_egress_deny_wins_over_allow(
+        host in arb_host(),
+        wildcard_allow in any::<bool>(),
+        wildcard_deny in any::<bool>(),
+        port in prop_oneof![Just(80u16), Just(443u16)],
+    ) {
+        let parent = host.split_once('.').unwrap().1.to_string();
+        let allow = if wildcard_allow { format!("*.{parent}") } else { host.clone() };
+        let deny = if wildcard_deny { format!("*.{parent}") } else { host.to_uppercase() };
+        let allowed_only = EgressPolicy::new([allow.clone()], [], []);
+        prop_assert_eq!(allowed_only.check_target(&host, port), Ok(host.clone()));
+        let policy = EgressPolicy::new([allow], [deny], []);
+        prop_assert_eq!(policy.check_target(&host, port), Err(EgressDenial::DeniedHost));
+        prop_assert_eq!(
+            policy.check_target(&format!("{}.", host.to_uppercase()), port),
+            Err(EgressDenial::DeniedHost)
+        );
+    }
+
+    /// Only an allow-listed name on an allowed port passes; anything else,
+    /// including every IP literal that was not named, is refused.
+    #[test]
+    fn prop_egress_default_deny(
+        allowed in arb_host(),
+        other in arb_host(),
+        port in any::<u16>(),
+        literal in any::<[u8; 4]>(),
+    ) {
+        let policy = EgressPolicy::new([allowed.clone()], [], []);
+        let verdict = policy.check_target(&allowed, port);
+        prop_assert_eq!(verdict.is_ok(), port == 80 || port == 443);
+        if other != allowed {
+            prop_assert!(policy.check_target(&other, 443).is_err());
+        }
+        let literal = std::net::Ipv4Addr::from(literal).to_string();
+        prop_assert_eq!(policy.check_target(&literal, 443), Err(EgressDenial::IpLiteral));
+        prop_assert!(EgressPolicy::new([], [], []).is_empty());
+    }
+
+    /// DNS-rebinding guard: an allow-listed name whose answer contains any
+    /// non-public address is refused, wherever that address sits in the answer.
+    #[test]
+    fn prop_egress_non_public_resolution_is_blocked(
+        host in arb_host(),
+        private in arb_non_public_ip(),
+        private_first in any::<bool>(),
+    ) {
+        let policy = EgressPolicy::new([host.clone()], [], []);
+        let public = std::net::SocketAddr::from(([93, 184, 216, 34], 443));
+        let private = std::net::SocketAddr::new(private, 443);
+        let answer = if private_first { vec![private, public] } else { vec![public, private] };
+        prop_assert_eq!(
+            policy.check_resolved(&host, &answer),
+            Err(EgressDenial::NonPublicAddress)
+        );
+        prop_assert_eq!(policy.check_resolved(&host, &[private]), Err(EgressDenial::NonPublicAddress));
+        prop_assert!(policy.check_resolved(&host, &[public]).is_ok());
+    }
+
+    /// Escalation never widens silently: with no escalation policy, a request
+    /// is at best approval-required, and a denied host is never approvable.
+    #[test]
+    fn prop_escalation_is_never_allowed_without_policy(
+        host in arb_host(),
+        denied in any::<bool>(),
+        justification in "[a-z ]{0,40}",
+    ) {
+        let settings = ProcessSandboxSettings {
+            denied_network_hosts: if denied { vec![host.clone()] } else { Vec::new() },
+            ..Default::default()
+        };
+        let verdict = settings.evaluate_escalation(&EscalationRequest {
+            justification: justification.clone(),
+            wants: vec![EscalationWant::NetworkHost(host)],
+        });
+        prop_assert_ne!(&verdict, &EscalationVerdict::Allowed);
+        if denied || justification.trim().is_empty() {
+            prop_assert!(matches!(verdict, EscalationVerdict::Denied(_)));
+        } else {
+            prop_assert_eq!(verdict, EscalationVerdict::ApprovalRequired);
+        }
+    }
+}
+
+/// Property 11 extension: selecting process isolation is an explicit operator
+/// choice; the default stays filesystem-only with no network.
+#[test]
+fn process_isolation_is_opt_in_for_default_agents() {
+    let mgr = SandboxManagerImpl::new();
+    let default = mgr.default_agent_config();
+    assert_eq!(default.isolation_level, IsolationLevel::Filesystem);
+    assert_eq!(default.allowed_network_hosts, Some(Vec::new()));
+
+    mgr.configure_process_sandbox(ProcessSandboxSettings {
+        isolation: kernel::process_sandbox::DefaultIsolation::Process,
+        allowed_network_hosts: vec!["crates.io".into()],
+        ..Default::default()
+    });
+    let selected = mgr.default_agent_config();
+    assert_eq!(
+        selected.isolation_level,
+        if cfg!(target_os = "linux") {
+            IsolationLevel::Process
+        } else {
+            IsolationLevel::Filesystem
+        }
+    );
+    assert_eq!(
+        selected.allowed_network_hosts,
+        Some(vec!["crates.io".into()])
+    );
+    // The workspace is still a fresh kernel-owned one under the managed root.
+    assert_eq!(
+        selected.workspace_dir.parent(),
+        Some(SandboxManagerImpl::managed_root().as_path())
+    );
+}

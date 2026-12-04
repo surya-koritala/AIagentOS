@@ -127,7 +127,7 @@ which CI verifies against every public kernel module.
 | `tools`; experimental `tool_descriptors`, `mount_table` | Governed named tools; VFS prototypes are outside v1 | `syscall-vfs` |
 | `ipc`, `delegation` | Inter-agent messaging + delegation | `agent-lifecycle` |
 | `mac`, `permissions`, `namespaces`, `auth`, `policy` | SELinux-style MAC, capabilities, isolation, tenancy | `tenant-authorization`, `tool-governance` |
-| `sandbox`, `docker_sandbox`, `resources` | Process/container/resource isolation | `sandbox-isolation` |
+| `sandbox`, `docker_sandbox`, `process_sandbox`, `seccomp`, `netfilter`, `resources` | Process/container/resource isolation | `sandbox-isolation` |
 | `cgroups`, `budget`, `rate_limit`, `metrics` | Resource control and accounting | `resource-accounting` |
 | `syscall_gate`, `custom_tools` | Tool enforcement chokepoint | `tool-governance` |
 | `init_system`, `runtime` | systemd-style service boot and supervision | `init-supervisor` |
@@ -339,7 +339,7 @@ bypass the combined declaration/slot gate from a new execution path.
   slots. Numeric cgroup IDs remain process-local.
 - **Budget** (`budget.rs`) — the single `BudgetEnforcer` caps cumulative USD on
   the LLM path (cgroups only bound per-minute tokens, not lifetime cost).
-- **Sandbox** (`sandbox.rs`, `docker_sandbox.rs`) — execution isolation.
+- **Sandbox** (`sandbox.rs`, `docker_sandbox.rs`, `process_sandbox.rs`, `seccomp.rs`, `netfilter.rs`) — execution isolation.
 - **Auth** (`auth.rs`) — account/tenant layer atop per-agent caps/budgets/namespaces.
 
 ---

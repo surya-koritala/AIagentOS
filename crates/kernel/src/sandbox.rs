@@ -2071,6 +2071,7 @@ impl SandboxManagerImpl {
         Ok((program.to_string(), validated, escalation))
     }
 
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     fn audit_process_decision(
         &self,
         agent_id: AgentId,
@@ -2097,6 +2098,7 @@ impl SandboxManagerImpl {
 
     /// Decide one escalation request: hard denials first, then policy, then
     /// an exact single-use grant consumed from the syscall gate.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     fn admit_escalation(
         &self,
         state: &SandboxState,

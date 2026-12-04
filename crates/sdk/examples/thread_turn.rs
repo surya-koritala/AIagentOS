@@ -9,11 +9,13 @@
 //! request (a tool approval, a question, a plan approval) is answered:
 //! approvals are granted unless `--deny` is given, and a question gets the
 //! text after `--answer`. With `--reconnect` the stream connection is
-//! dropped when the first request arrives; the example then connects again,
-//! reads the pending request back from the thread, re-attaches to the turn
-//! and answers the request that is delivered again.
+//! dropped when the first tool approval arrives; the example then connects
+//! again, reads the pending request back from the thread, re-attaches to the
+//! turn and answers the request that is delivered again. `--orchestrate`
+//! runs the turn through the orchestrator (plan, approval, sub-agents); a
+//! sub-agent's tool approval names its step and role in `origin`.
 
-use kernel::conversation::ServerRequestBody;
+use kernel::conversation::{ServerRequestBody, TurnMode};
 use starlings_sdk::{
     KernelClient, SdkError, ThreadClient, ThreadStartOptions, TurnEvent, TurnOptions,
 };
@@ -21,15 +23,17 @@ use starlings_sdk::{
 #[tokio::main]
 async fn main() -> Result<(), SdkError> {
     let mut arguments = std::env::args().skip(1);
-    let usage = "usage: thread_turn ADDR PROMPT [--deny] [--reconnect] [--answer TEXT]";
+    let usage = "usage: thread_turn ADDR PROMPT [--deny] [--reconnect] [--orchestrate] [--answer TEXT]";
     let (Some(address), Some(prompt)) = (arguments.next(), arguments.next()) else {
         return Err(SdkError::Configuration(usage.into()));
     };
     let (mut deny, mut reconnect, mut reply) = (false, false, String::from("yes"));
+    let mut mode = TurnMode::Direct;
     while let Some(flag) = arguments.next() {
         match flag.as_str() {
             "--deny" => deny = true,
             "--reconnect" => reconnect = true,
+            "--orchestrate" => mode = TurnMode::Orchestrate,
             "--answer" => reply = arguments.next().unwrap_or_default(),
             _ => return Err(SdkError::Configuration(usage.into())),
         }
@@ -41,7 +45,7 @@ async fn main() -> Result<(), SdkError> {
     println!("thread {}", thread.thread_id());
 
     let mut turn = thread
-        .start_turn(prompt, TurnOptions::interactive())
+        .start_turn(prompt, TurnOptions::interactive().with_mode(mode))
         .await?;
     loop {
         let Some(event) = turn.next().await? else {
@@ -55,7 +59,8 @@ async fn main() -> Result<(), SdkError> {
             TurnEvent::Request(request) => request,
         };
         println!("request {} {:?}", request.request_id, request.body);
-        if std::mem::take(&mut reconnect) {
+        let approval = matches!(request.body, ServerRequestBody::ToolApproval { .. });
+        if approval && std::mem::take(&mut reconnect) {
             // Lose the stream connection while the request is unanswered.
             let (turn_id, seen) = (turn.turn_id().to_string(), turn.last_sequence());
             drop(turn);

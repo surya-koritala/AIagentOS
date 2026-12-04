@@ -4778,6 +4778,7 @@ dependencies = [
  "starlings-adapters",
  "starlings-harness",
  "starlings-kernel",
+ "starlings-resources",
  "starlings-sdk",
  "tempfile",
  "tokio",

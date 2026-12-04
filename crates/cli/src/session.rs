@@ -1,0 +1,455 @@
+//! Terminal front end of a conversation thread.
+//!
+//! The `starlings` binary owns no agent loop of its own: every prompt is a
+//! turn on the in-process [`ConversationHub`], the same runtime
+//! `starlings-server` serves to wire clients. This module turns a turn's
+//! items into terminal text and the user's lines into answers to its server
+//! requests (questions, tool approvals, plan approvals).
+
+use std::io::Write;
+use std::sync::Arc;
+
+use harness::docs::{StepKind, StepStatus};
+use harness::render::render_report;
+use harness::state::Report;
+use harness_server::{ConversationHub, LocalEvent, LocalOutcome};
+use kernel::conversation::{
+    ClientCapabilities, ConversationError, ServerRequest, ServerRequestAnswer, ServerRequestBody,
+    StopReason, TurnItem, TurnMode,
+};
+use kernel::execution::UserQuestion;
+use kernel::AgentId;
+use tokio::sync::Notify;
+
+use crate::orchestrate::{parse_approval, ApprovalInput, EXIT_APPROVAL_NEEDED};
+use crate::questions::{render_question, resolve_answer};
+
+/// What the user is told when input ends at a question.
+pub const NO_ANSWER: &str = "(the user gave no answer)";
+
+/// Reads one line for a prompt; `None` at end of input.
+pub type ReadLine<'a> = &'a mut dyn FnMut(&str) -> Option<String>;
+
+/// Where a turn's text goes and where its answers come from.
+pub struct Terminal<'a> {
+    /// Answers server requests. `None` runs the turn headless: the client
+    /// declares it answers nothing, so questions go unanswered, a call that
+    /// needs approval is refused by the gate, and a plan that needs approval
+    /// ends the turn.
+    pub read_line: Option<ReadLine<'a>>,
+    /// Questions, reports and prompts.
+    pub out: &'a mut dyn Write,
+    /// Tool activity and orchestrator progress.
+    pub progress: &'a mut dyn Write,
+    /// Notified to interrupt the running turn (Ctrl-C).
+    pub interrupt: Arc<Notify>,
+}
+
+/// How a turn went.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TurnReport {
+    /// The terminal item.
+    pub outcome: LocalOutcome,
+    /// `answered`, `completed`, `completed_with_failures` or `rejected` for
+    /// an orchestrated run that reached its final report.
+    pub verification: Option<String>,
+    /// The last report shown for approval, if any.
+    pub report: Option<Report>,
+    /// The message of the turn's `error` item, if it failed.
+    pub error: Option<String>,
+    /// Input ended at a plan approval: the plan stays unapproved.
+    pub undecided: bool,
+}
+
+impl TurnReport {
+    /// Process exit status for a headless run that ended here.
+    pub fn exit_code(&self) -> i32 {
+        match self.outcome.stop_reason {
+            StopReason::AwaitingApproval => EXIT_APPROVAL_NEEDED,
+            StopReason::Completed => match self.verification.as_deref() {
+                Some("completed_with_failures" | "rejected") => 1,
+                _ => 0,
+            },
+            StopReason::Rejected | StopReason::Failed | StopReason::Interrupted => 1,
+        }
+    }
+
+    /// What a headless run prints on standard output.
+    pub fn headless_text(&self) -> String {
+        let mut text = self.outcome.content.trim_end().to_string();
+        text.push('\n');
+        if self.outcome.stop_reason == StopReason::AwaitingApproval {
+            let (version, changing) = self
+                .report
+                .as_ref()
+                .map(|report| (report.plan_version, changing_steps(report).len()))
+                .unwrap_or_default();
+            text.push_str(&format!(
+                "Approval needed: plan version {version} has {changing} step(s) that change state. Nothing was changed.\nResume the conversation interactively (--orchestrate --conversation <ID>) to approve it, or set auto_approve in [orchestrator].\n"
+            ));
+        }
+        text
+    }
+}
+
+fn changing_steps(report: &Report) -> Vec<(&str, &str)> {
+    report
+        .steps
+        .iter()
+        .filter(|step| step.kind == StepKind::Changing && step.status == StepStatus::Pending)
+        .map(|step| (step.id.as_str(), step.title.as_str()))
+        .collect()
+}
+
+/// The approval prompt for a plan.
+pub fn render_plan_approval(report: Option<&Report>, plan_version: u64, prompt: &str) -> String {
+    let mut text = String::new();
+    if let Some(report) = report {
+        text.push_str(&render_report(report));
+        text.push('\n');
+    }
+    text.push_str(&format!(
+        "== Approval needed: plan version {plan_version} ==\n"
+    ));
+    if let Some(report) = report {
+        let steps = changing_steps(report);
+        text.push_str(&format!(
+            "{} step(s) change state and are waiting:\n",
+            steps.len()
+        ));
+        for (id, title) in steps {
+            text.push_str(&format!("  - {id} — {title}\n"));
+        }
+    }
+    text.push_str(&format!("\n{prompt}\n"));
+    text.push_str("  [a]pprove   [c]hanges <what to change>   [r]eject\n");
+    text
+}
+
+/// The approval prompt for one tool call.
+pub fn render_tool_approval(tool: &str, arguments: &str, policy: &str) -> String {
+    format!(
+        "? The agent wants to run {tool} {arguments}\n  This call needs {policy} approval and runs once if you allow it.\n  [y]es   [n]o\n"
+    )
+}
+
+/// Read one line typed at a tool-approval prompt: `Some(true)` to allow,
+/// `Some(false)` to deny, `None` when the line is neither.
+pub fn parse_tool_approval(line: &str) -> Option<bool> {
+    match line.trim().to_ascii_lowercase().as_str() {
+        "y" | "yes" | "a" | "allow" | "approve" => Some(true),
+        "n" | "no" | "d" | "deny" => Some(false),
+        _ => None,
+    }
+}
+
+/// One line of progress for an item, or `None` for items shown elsewhere
+/// (message text, reports, requests) or not at all.
+pub fn render_item(item: &TurnItem) -> Option<String> {
+    Some(match item {
+        TurnItem::ToolCallStarted { name, .. } => format!("  🔧 {name}"),
+        TurnItem::ToolCallCompleted {
+            name,
+            decision,
+            reason,
+            ..
+        } if decision != "allowed" => format!(
+            "  ✗ {name} {decision}{}",
+            reason
+                .as_deref()
+                .map(|reason| format!(": {reason}"))
+                .unwrap_or_default()
+        ),
+        TurnItem::ToolCallCompleted { name, .. } => format!("  ✓ {name}"),
+        TurnItem::ContextPressure {
+            evicted_messages, ..
+        } => format!("  · context pressure: {evicted_messages} older message(s) paged out"),
+        TurnItem::SteeringApplied { message } => format!("  · steering applied: {message}"),
+        TurnItem::ModeChosen { mode, reason } => format!("Mode: {mode} — {reason}"),
+        TurnItem::PhaseChanged { to, .. } => format!("· {to}"),
+        TurnItem::SubagentStarted {
+            step_id,
+            role,
+            read_only,
+            ..
+        } => format!(
+            "  ↳ {role} started on step {step_id} ({})",
+            if *read_only {
+                "read-only"
+            } else {
+                "may change state"
+            }
+        ),
+        TurnItem::SubagentFinished {
+            step_id, status, ..
+        } => format!("  ↳ step {step_id} ended: {status}"),
+        TurnItem::ToolDenied { tool, reason, .. } => {
+            format!("  ✗ {tool} refused by the kernel: {reason}")
+        }
+        TurnItem::PlanApproved {
+            plan_version,
+            automatic,
+        } => format!(
+            "Plan version {plan_version} approved{}.",
+            if *automatic { " by configuration" } else { "" }
+        ),
+        TurnItem::Error { message, .. } => format!("  ✗ {message}"),
+        _ => return None,
+    })
+}
+
+/// The answer to one server request, read from the terminal. `None` means
+/// input ended at a plan approval: nothing is decided.
+fn answer_request(
+    request: &ServerRequest,
+    report: Option<&Report>,
+    read_line: &mut dyn FnMut(&str) -> Option<String>,
+    out: &mut dyn Write,
+) -> Option<ServerRequestAnswer> {
+    match &request.body {
+        ServerRequestBody::UserQuestion { question, choices } => {
+            let question = UserQuestion {
+                id: request.request_id.clone(),
+                question: question.clone(),
+                choices: choices.clone(),
+                ..UserQuestion::default()
+            };
+            let _ = write!(out, "\n{}", render_question(&question));
+            loop {
+                let Some(line) = read_line("› ") else {
+                    return Some(ServerRequestAnswer::Answer {
+                        text: NO_ANSWER.into(),
+                    });
+                };
+                if let Some(text) = resolve_answer(&question, &line) {
+                    return Some(ServerRequestAnswer::Answer { text });
+                }
+            }
+        }
+        ServerRequestBody::ToolApproval {
+            tool,
+            arguments_summary,
+            policy,
+            ..
+        } => {
+            let _ = write!(
+                out,
+                "\n{}",
+                render_tool_approval(tool, arguments_summary, policy)
+            );
+            loop {
+                // End of input never approves anything.
+                let Some(line) = read_line("allow? › ") else {
+                    return Some(ServerRequestAnswer::Deny {
+                        reason: Some("input ended before a decision".into()),
+                    });
+                };
+                match parse_tool_approval(&line) {
+                    Some(true) => return Some(ServerRequestAnswer::Approve),
+                    Some(false) => return Some(ServerRequestAnswer::Deny { reason: None }),
+                    None => {
+                        let _ = writeln!(out, "type y to allow this one call, or n to deny it");
+                    }
+                }
+            }
+        }
+        ServerRequestBody::PlanApproval {
+            plan_version,
+            prompt,
+            ..
+        } => {
+            let _ = write!(
+                out,
+                "{}",
+                render_plan_approval(report, *plan_version, prompt)
+            );
+            loop {
+                let Some(line) = read_line("approve/changes/reject › ") else {
+                    let _ = writeln!(out, "No decision: the plan stays unapproved.");
+                    return None;
+                };
+                match parse_approval(&line) {
+                    Ok(ApprovalInput::Approve) => return Some(ServerRequestAnswer::Approve),
+                    Ok(ApprovalInput::Reject) => return Some(ServerRequestAnswer::Reject),
+                    Ok(ApprovalInput::Changes(feedback)) => {
+                        return Some(ServerRequestAnswer::RequestChanges { feedback })
+                    }
+                    Err(hint) => {
+                        let _ = writeln!(out, "{hint}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Run one turn of `thread` to its end.
+///
+/// `input` may be empty for an orchestrated turn, which then continues the
+/// thread's saved run (a plan left waiting is shown again).
+pub async fn run_turn(
+    hub: &ConversationHub,
+    thread: AgentId,
+    input: &str,
+    mode: TurnMode,
+    terminal: &mut Terminal<'_>,
+) -> Result<TurnReport, ConversationError> {
+    let client = if terminal.read_line.is_some() {
+        ClientCapabilities::interactive()
+    } else {
+        ClientCapabilities::default()
+    };
+    let mut turn = hub.start_local_turn(thread, input, mode, client).await?;
+    let turn_id = turn.turn_id().to_string();
+    let mut verification = None;
+    let mut report: Option<Report> = None;
+    let mut error = None;
+    let mut undecided = false;
+    loop {
+        let event = tokio::select! {
+            event = turn.next() => event,
+            _ = terminal.interrupt.notified() => {
+                let _ = hub.interrupt_turn(thread, turn_id.clone()).await;
+                continue;
+            }
+        };
+        let Some(event) = event else { break };
+        match event {
+            LocalEvent::Item(item) => {
+                if let Some(line) = render_item(&item) {
+                    let _ = writeln!(terminal.progress, "\x1b[90m{line}\x1b[0m");
+                }
+                match item {
+                    TurnItem::Verification { result, .. } => verification = Some(result),
+                    TurnItem::Report { report: value } => {
+                        report = serde_json::from_value(value).ok();
+                    }
+                    TurnItem::Error { message, .. } => error = Some(message),
+                    _ => {}
+                }
+            }
+            LocalEvent::Request(request) => {
+                let Some(read_line) = terminal.read_line.as_mut() else {
+                    // A headless client declared no capabilities, so the
+                    // server raises no requests; stop rather than wait.
+                    let _ = hub.interrupt_turn(thread, turn_id.clone()).await;
+                    continue;
+                };
+                if let ServerRequestBody::PlanApproval { report: value, .. } = &request.body {
+                    if let Ok(shown) = serde_json::from_value(value.clone()) {
+                        report = Some(shown);
+                    }
+                }
+                match answer_request(&request, report.as_ref(), &mut **read_line, terminal.out) {
+                    Some(answer) => {
+                        if let Err(refused) =
+                            hub.answer(thread, request.request_id.clone(), answer).await
+                        {
+                            let _ = writeln!(terminal.progress, "  ✗ {refused}");
+                        }
+                    }
+                    None => {
+                        // Leave the plan waiting: ending the turn approves
+                        // nothing, and the run is saved where it stands.
+                        undecided = true;
+                        let _ = hub.interrupt_turn(thread, turn_id.clone()).await;
+                    }
+                }
+            }
+        }
+    }
+    let outcome = turn
+        .outcome()
+        .cloned()
+        .ok_or_else(|| ConversationError::unavailable("the turn ended without a terminal item"))?;
+    Ok(TurnReport {
+        outcome,
+        verification,
+        report,
+        error,
+        undecided,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tool_approval_lines_never_approve_by_accident() {
+        assert_eq!(parse_tool_approval("y"), Some(true));
+        assert_eq!(parse_tool_approval(" Yes \n"), Some(true));
+        assert_eq!(parse_tool_approval("n"), Some(false));
+        assert_eq!(parse_tool_approval("deny"), Some(false));
+        for line in ["", "  ", "ok", "sure", "1", "yy"] {
+            assert_eq!(parse_tool_approval(line), None, "{line:?}");
+        }
+    }
+
+    #[test]
+    fn progress_lines_show_refusals() {
+        let allowed = TurnItem::ToolCallCompleted {
+            call_id: "c".into(),
+            name: "read_file".into(),
+            decision: "allowed".into(),
+            reason: None,
+            duration_ms: 1,
+            result_preview: String::new(),
+            arguments_digest: String::new(),
+            result_digest: String::new(),
+        };
+        assert_eq!(render_item(&allowed).unwrap(), "  ✓ read_file");
+        let denied = TurnItem::ToolCallCompleted {
+            call_id: "c".into(),
+            name: "delete_file".into(),
+            decision: "denied".into(),
+            reason: Some("approval required".into()),
+            duration_ms: 1,
+            result_preview: String::new(),
+            arguments_digest: String::new(),
+            result_digest: String::new(),
+        };
+        assert_eq!(
+            render_item(&denied).unwrap(),
+            "  ✗ delete_file denied: approval required"
+        );
+        assert!(render_item(&TurnItem::AgentMessageDelta { delta: "x".into() }).is_none());
+    }
+
+    #[test]
+    fn exit_codes_follow_the_stop_reason() {
+        let report = |stop_reason, verification: Option<&str>| TurnReport {
+            outcome: LocalOutcome {
+                stop_reason,
+                content: "text".into(),
+                usage: Default::default(),
+                receipt_id: None,
+            },
+            verification: verification.map(str::to_string),
+            report: None,
+            error: None,
+            undecided: false,
+        };
+        assert_eq!(report(StopReason::Completed, None).exit_code(), 0);
+        assert_eq!(
+            report(StopReason::Completed, Some("completed")).exit_code(),
+            0
+        );
+        assert_eq!(
+            report(StopReason::Completed, Some("completed_with_failures")).exit_code(),
+            1
+        );
+        assert_eq!(
+            report(StopReason::AwaitingApproval, None).exit_code(),
+            EXIT_APPROVAL_NEEDED
+        );
+        assert_eq!(
+            report(StopReason::Rejected, Some("rejected")).exit_code(),
+            1
+        );
+        assert_eq!(report(StopReason::Failed, None).exit_code(), 1);
+        assert!(report(StopReason::AwaitingApproval, None)
+            .headless_text()
+            .contains("Nothing was changed"));
+    }
+}

@@ -1,18 +1,16 @@
 //! Terminal front end for the orchestrator (`starlings --orchestrate`).
 //!
-//! The orchestrator itself lives in the `harness` crate and is driven by
-//! commands and events; this module only turns its outcomes into text and
-//! the user's lines into commands. Nothing here decides what may run: the
-//! kernel holds the agent in research mode until a plan is approved.
+//! The orchestrator itself lives in the `harness` crate and runs behind the
+//! thread's conversation hub (`harness_server`); the terminal loop is
+//! [`crate::session::run_turn`]. This module holds the pieces of that front
+//! end that are about plans: parsing an approval line, exit statuses, and
+//! one-line progress. Nothing here decides what may run: the kernel holds
+//! the agent in research mode until a plan is approved.
 
-use std::io::Write;
-
-use harness::render::{render_approval_request, render_final, render_mode, render_report};
-use harness::state::{OrchestratorCommand, Outcome, RunResult, UserQuestionItem};
-use harness::{Orchestrator, OrchestratorError, OrchestratorEvent};
+use harness::render::render_mode;
+use harness::state::{Outcome, RunResult, UserQuestionItem};
+use harness::OrchestratorEvent;
 use kernel::execution::UserQuestion;
-
-use crate::questions::{render_question, resolve_answer};
 
 /// Exit status of a headless run that stopped at an approval request:
 /// nothing was changed, and the plan needs a person.
@@ -129,109 +127,12 @@ pub fn exit_code(outcome: &Outcome) -> i32 {
     }
 }
 
-/// Run one request with nobody to ask.
-///
-/// Questions go unanswered (the brief records the assumption instead). A
-/// plan that needs approval is reported and left waiting: the run ends with
-/// [`EXIT_APPROVAL_NEEDED`] and nothing changed.
-pub async fn run_headless(
-    orchestrator: &mut Orchestrator,
-    request: &str,
-    out: &mut dyn Write,
-) -> Result<i32, OrchestratorError> {
-    let mut outcome = orchestrator.handle_request(request).await?;
-    loop {
-        match &outcome {
-            Outcome::NeedsAnswers { .. } => {
-                outcome = orchestrator
-                    .handle(OrchestratorCommand::Answer {
-                        answers: Vec::new(),
-                    })
-                    .await?;
-            }
-            Outcome::NeedsApproval { report, request } => {
-                let _ = writeln!(out, "{}", render_report(report));
-                let _ = writeln!(
-                    out,
-                    "Approval needed: plan version {} has {} step(s) that change state. Nothing was changed.\nRun interactively to approve it, or set auto_approve in [orchestrator].",
-                    request.plan_version,
-                    request.changing_steps.len()
-                );
-                return Ok(exit_code(&outcome));
-            }
-            Outcome::Finished { report } => {
-                let _ = write!(out, "{}", render_final(report));
-                return Ok(exit_code(&outcome));
-            }
-        }
-    }
-}
-
-/// Run one request with a user at the terminal: ask the batched questions,
-/// show the report, and prompt for approve / changes / reject until the run
-/// is over. `read_line` returns `None` at end of input, which leaves the run
-/// where it is (a waiting plan stays unapproved).
-pub async fn run_interactive(
-    orchestrator: &mut Orchestrator,
-    command: OrchestratorCommand,
-    read_line: &mut dyn FnMut(&str) -> Option<String>,
-    out: &mut dyn Write,
-) -> Result<Outcome, OrchestratorError> {
-    let mut outcome = orchestrator.handle(command).await?;
-    loop {
-        let next = match &outcome {
-            Outcome::Finished { report } => {
-                let _ = write!(out, "{}", render_final(report));
-                return Ok(outcome);
-            }
-            Outcome::NeedsAnswers { questions } => {
-                let _ = writeln!(
-                    out,
-                    "{} question(s) before going on (an empty line skips one):",
-                    questions.len()
-                );
-                let mut answers = Vec::new();
-                for item in questions {
-                    let question = question_for_terminal(item);
-                    let _ = write!(out, "{}", render_question(&question));
-                    let Some(line) = read_line("› ") else {
-                        break;
-                    };
-                    if let Some(answer) = resolve_answer(&question, &line) {
-                        answers.push((item.id.clone(), answer));
-                    }
-                }
-                OrchestratorCommand::Answer { answers }
-            }
-            Outcome::NeedsApproval { report, request } => {
-                let _ = writeln!(out, "{}", render_report(report));
-                let _ = write!(out, "{}", render_approval_request(request));
-                loop {
-                    let Some(line) = read_line("approve/changes/reject › ") else {
-                        let _ = writeln!(out, "No decision: the plan stays unapproved.");
-                        return Ok(outcome);
-                    };
-                    match parse_approval(&line) {
-                        Ok(ApprovalInput::Approve) => break OrchestratorCommand::Approve,
-                        Ok(ApprovalInput::Reject) => break OrchestratorCommand::Reject,
-                        Ok(ApprovalInput::Changes(feedback)) => {
-                            break OrchestratorCommand::RequestChanges { feedback }
-                        }
-                        Err(hint) => {
-                            let _ = writeln!(out, "{hint}");
-                        }
-                    }
-                }
-            }
-        };
-        outcome = orchestrator.handle(next).await?;
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::questions::{render_question, resolve_answer};
     use harness::docs::{CheckStatus, StepKind, StepStatus};
+    use harness::render::{render_approval_request, render_final, render_report};
     use harness::state::{
         ApprovalRequest, CheckResult, FinalReport, Mode, QuestionOrigin, Report, StepSummary,
     };

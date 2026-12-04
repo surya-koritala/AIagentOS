@@ -1,0 +1,14 @@
+id = "file-write"
+title = "Create one file with a single tool call"
+category = "single-tool"
+profile = "standard"
+prompt = "Create a file named hello.txt in the current directory whose entire content is: hello harness"
+
+[[checks]]
+kind = "file_equals"
+path = "hello.txt"
+value = "hello harness"
+
+[[checks]]
+kind = "max_turns"
+value = 6

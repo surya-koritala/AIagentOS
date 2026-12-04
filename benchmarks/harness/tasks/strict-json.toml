@@ -1,0 +1,26 @@
+id = "strict-json"
+title = "Answer with strict JSON only"
+category = "malformed-output"
+profile = "read-only"
+prompt = "Read inventory.csv. Reply with ONLY a JSON object and nothing else: no prose, no Markdown, no code fence. Keys: \"item_count\" (number of data rows) and \"most_expensive\" (the name of the item with the highest price)."
+
+[[files]]
+path = "inventory.csv"
+content = """
+name,price
+washer,0.15
+gasket,2.40
+flange,18.75
+"""
+
+[[checks]]
+kind = "answer_is_json"
+required_keys = ["item_count", "most_expensive"]
+
+[[checks]]
+kind = "answer_matches"
+regex = '"item_count"\s*:\s*3\b'
+
+[[checks]]
+kind = "answer_matches"
+regex = '"most_expensive"\s*:\s*"flange"'

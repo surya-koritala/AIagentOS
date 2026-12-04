@@ -44,6 +44,26 @@ moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
   - `StreamEvent::ToolCallResult` carries a `ToolCallReceipt` with the gate
     decision, duration, and SHA-256 digests of the full arguments and result.
     The wire `MessageStreamEvent` is unchanged.
+- Added a live-model harness rig: `harness-rig` (package `os-benchmark`) runs
+  one fixed set of 17 tasks against any OpenAI-compatible endpoint through the
+  real kernel, so the syscall gate, approvals and the sandbox are measured
+  with the model. Tasks are TOML files under `benchmarks/harness/tasks/`;
+  checks read real state (files on disk, dispatched tool calls, the gate's
+  counters). Each task runs in a fresh in-memory kernel and workspace and
+  writes one JSON result with a failure class (`model`, `adapter`, `loop`,
+  `tool`, `policy`, `rig`) plus its transcript; a run also writes `run.json`,
+  `summary.json` and `summary.md`, and `harness-rig compare` diffs two runs.
+  The API key is read from a named environment variable and never written
+  out. No live results are included: the rig has only been run against a
+  scripted test server. See `benchmarks/harness/README.md`.
+
+- Added `scripts/gpu_host.py` (`up`, `status`, `down`, `run-rig`, each with
+  `--dry-run`) to start one short-lived EC2 GPU host that serves a model with
+  Glyd for the harness rig: SSH from the caller's `/32` only, the model port
+  reached through an SSH tunnel, terminate-on-shutdown plus a boot-time
+  shutdown timer, and `down` removes every tagged resource and prints an
+  approximate cost. It has not been run against AWS; it is tested with stub
+  clients only.
 
 - **Breaking:** renamed the project from AI Agent OS to Starlings end to end.
   Binaries are now `starlings`, `starlingsctl`, `starlings-server`,

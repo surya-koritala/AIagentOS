@@ -421,6 +421,7 @@ async fn execute(arguments: Arguments) -> Result<bool, String> {
             LlmRequestOptions {
                 max_output_tokens: Some(MAX_OUTPUT_TOKENS),
                 timeout: Some(Duration::from_secs(arguments.max_generation_seconds)),
+                ..Default::default()
             },
             &CancellationToken::new(),
         )
@@ -439,6 +440,7 @@ async fn execute(arguments: Arguments) -> Result<bool, String> {
         LlmRequestOptions {
             max_output_tokens: Some(MAX_OUTPUT_TOKENS),
             timeout: Some(Duration::from_secs(arguments.max_generation_seconds)),
+            ..Default::default()
         },
         &stream_cancel,
         ProviderEventSink::new(sender),
@@ -470,6 +472,7 @@ async fn execute(arguments: Arguments) -> Result<bool, String> {
         LlmRequestOptions {
             max_output_tokens: Some(256),
             timeout: Some(Duration::from_secs(arguments.max_cancellation_seconds)),
+            ..Default::default()
         },
         &decode_cancel,
         ProviderEventSink::new(sender),
@@ -507,6 +510,7 @@ async fn execute(arguments: Arguments) -> Result<bool, String> {
             LlmRequestOptions {
                 max_output_tokens: Some(256),
                 timeout: Some(Duration::from_secs(arguments.max_cancellation_seconds)),
+                ..Default::default()
             },
             &cancellation,
         )

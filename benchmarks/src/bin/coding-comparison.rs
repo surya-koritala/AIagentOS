@@ -322,6 +322,7 @@ async fn direct(campaign: &Campaign) -> Result<Value, Error> {
     let options = LlmRequestOptions {
         max_output_tokens: Some(j.spec.max_output_tokens),
         timeout: Some(std::time::Duration::from_secs(120)),
+        ..Default::default()
     };
     let mut messages = vec![
         StandardMessage::system(

@@ -796,6 +796,44 @@ impl Orchestrator {
 
     // ─── Triage ──────────────────────────────────────────────────────────────
 
+    /// Ask for the triage reply: of the auxiliary model when one is
+    /// configured (a fresh tool-less agent, retired afterwards), otherwise,
+    /// or when it cannot be started, of the main agent.
+    async fn ask_triage(
+        &self,
+        prompt: &str,
+    ) -> Result<Result<TriageReply, crate::structured::StructuredError>, PortError> {
+        if let Some(provider) = self.shared.config.auxiliary_provider.as_deref() {
+            match self
+                .shared
+                .port
+                .spawn_auxiliary(self.shared.agent, provider)
+                .await
+            {
+                Ok(auxiliary) => {
+                    tracing::info!(provider, "triage runs on the auxiliary model");
+                    let reply = self
+                        .shared
+                        .ask_plain_on::<TriageReply>(auxiliary, prompt)
+                        .await;
+                    self.shared.port.retire(auxiliary).await;
+                    match reply {
+                        Ok(reply) => return Ok(reply),
+                        Err(error) => tracing::warn!(
+                            %error,
+                            "the auxiliary model could not triage; the main agent does"
+                        ),
+                    }
+                }
+                Err(error) => tracing::warn!(
+                    %error,
+                    "the auxiliary model is unavailable; the main agent triages"
+                ),
+            }
+        }
+        self.shared.ask_main_plain::<TriageReply>(prompt).await
+    }
+
     async fn triage(&mut self) -> Result<(), OrchestratorError> {
         let request = self.state.request.clone();
         let forced = self.state.mode.or(self.shared.config.force_mode);
@@ -807,7 +845,7 @@ impl Orchestrator {
             None => {
                 let (fallback, fallback_reason) = triage::heuristic_mode(&request);
                 let prompt = prompts::fill(prompts::TRIAGE, &[("request", &request)]);
-                let reply = self.shared.ask_main_plain::<TriageReply>(&prompt).await?;
+                let reply = self.ask_triage(&prompt).await?;
                 match reply
                     .ok()
                     .and_then(|reply| Some((reply.mode.parse::<Mode>().ok()?, reply.reason)))

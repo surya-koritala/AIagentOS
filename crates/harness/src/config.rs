@@ -112,6 +112,9 @@ pub struct HarnessConfig {
     /// Longest total wait for rate-limit windows on one model request; a
     /// longer wait fails the request. Zero never waits.
     pub max_rate_limit_wait: Duration,
+    /// Provider of the smaller auxiliary model that answers triage, when
+    /// one is configured (`[models] auxiliary`). `None` asks the main agent.
+    pub auxiliary_provider: Option<String>,
 }
 
 impl Default for HarnessConfig {
@@ -126,6 +129,7 @@ impl Default for HarnessConfig {
             verifier: VerifierConfig::default(),
             max_repair_rounds: 2,
             max_rate_limit_wait: Duration::from_secs(120),
+            auxiliary_provider: None,
         }
     }
 }

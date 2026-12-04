@@ -10,6 +10,30 @@ moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
 
+- Project instruction files: `AGENTS.md` (else `CLAUDE.md`), one per
+  directory from the workspace root down to the working directory, are added
+  to the system prompt of direct turns, the orchestrator, sub-agents and the
+  verifier as guidance that cannot grant capabilities or approvals. Bounded by
+  `[project_instructions] max_bytes` (default 32 KiB, outer files cut first);
+  each file's path and digest go to the audit log and run receipts; the CLI
+  lists them on standard error. `--no-project-instructions` or
+  `[project_instructions] enabled = false` turns them off.
+- Prompt caching: tool definitions are sent in name order, so the prompt
+  prefix is identical across processes (hash-map order defeated caching
+  between runs). Models that report explicit caching get cache breakpoints
+  (Anthropic `cache_control`; `cache_control` text parts on OpenAI-compatible
+  gateways), with `[provider] prompt_caching = false` to opt out. Cache reads
+  and writes are counted in usage, receipts and the new
+  `starlings_prompt_*` metrics, including the hit ratio.
+- Reasoning effort: `[provider] reasoning_effort`, `starlings
+  --reasoning-effort low|medium|high` and a per-agent kernel setting, sent
+  only to models that report a setting (`reasoning_effort`, `reasoning`
+  object or Anthropic `output_config.effort`); OpenRouter discovery reads it
+  from `supported_parameters`.
+- `[models] auxiliary = "<model>"`: triage and the forced budget summary run
+  on a second, smaller model of the same provider (provider id
+  `auxiliary`), under the same budgets, usage log and receipts; the verifier
+  can use it with `[orchestrator.verifier] provider = "auxiliary"`.
 - `ui_locate` coordinates: the grounding request states the image size and
   one coordinate convention, and replies are converted to pixels in one
   place. New `[desktop.grounding] coordinate_format` (`auto`, the default,

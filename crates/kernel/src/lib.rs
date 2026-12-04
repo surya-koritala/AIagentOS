@@ -103,6 +103,55 @@ pub type SessionId = uuid::Uuid;
 /// Identifier for an LLM provider.
 pub type ProviderId = String;
 
+/// Process-wide prompt token counters behind the prompt-cache metrics.
+#[derive(Debug, Default)]
+struct PromptCacheCounters {
+    input_tokens: std::sync::atomic::AtomicU64,
+    read_tokens: std::sync::atomic::AtomicU64,
+    write_tokens: std::sync::atomic::AtomicU64,
+}
+
+impl PromptCacheCounters {
+    fn record(&self, input: u32, read: u32, write: u32) {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.input_tokens.fetch_add(u64::from(input), Relaxed);
+        self.read_tokens.fetch_add(u64::from(read), Relaxed);
+        self.write_tokens.fetch_add(u64::from(write), Relaxed);
+    }
+
+    fn totals(&self) -> PromptCacheTotals {
+        use std::sync::atomic::Ordering::Relaxed;
+        PromptCacheTotals {
+            input_tokens: self.input_tokens.load(Relaxed),
+            cache_read_tokens: self.read_tokens.load(Relaxed),
+            cache_write_tokens: self.write_tokens.load(Relaxed),
+        }
+    }
+}
+
+/// Prompt tokens charged since the process started, and how many of them a
+/// provider read from or wrote to its prompt cache.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PromptCacheTotals {
+    /// Prompt (input) tokens.
+    pub input_tokens: u64,
+    /// Of those, tokens read from the prompt cache.
+    pub cache_read_tokens: u64,
+    /// Of those, tokens written to the prompt cache.
+    pub cache_write_tokens: u64,
+}
+
+impl PromptCacheTotals {
+    /// Share of prompt tokens read from the cache, 0 to 1; 0 with no input.
+    pub fn hit_ratio(&self) -> f64 {
+        if self.input_tokens == 0 {
+            0.0
+        } else {
+            self.cache_read_tokens as f64 / self.input_tokens as f64
+        }
+    }
+}
+
 /// Identifier for a permission profile.
 pub type PermissionProfileId = String;
 
@@ -1197,6 +1246,19 @@ pub struct AgentKernelImpl {
     max_output_tokens_per_request: u32,
     /// Finite timeout applied to every hosted or local provider attempt.
     provider_request_timeout: std::time::Duration,
+    /// Project guidance appended to every agent's system prompt.
+    project_instructions: std::sync::RwLock<Option<Arc<crate::execution::ProjectInstructions>>>,
+    /// Reasoning effort asked of providers unless an agent has its own.
+    reasoning_effort: std::sync::RwLock<Option<crate::connector::ReasoningEffort>>,
+    /// Per-agent reasoning effort; an entry (even `None`) overrides the
+    /// kernel default.
+    agent_reasoning_effort: DashMap<AgentId, Option<crate::connector::ReasoningEffort>>,
+    /// Whether executors ask for prompt-cache breakpoints.
+    prompt_cache: std::sync::atomic::AtomicBool,
+    /// Provider serving the smaller auxiliary model, when one is set.
+    auxiliary_provider: std::sync::RwLock<Option<ProviderId>>,
+    /// Process-wide prompt-cache token counters for the metrics endpoint.
+    prompt_cache_counters: PromptCacheCounters,
     /// CFS-ordered turn admission: bounds concurrent turns to
     /// `budgets.max_concurrent` and, under contention, grants the next slot to
     /// the CFS-preferred (lowest-vruntime / highest-priority) waiting agent.
@@ -1598,6 +1660,11 @@ impl AgentKernelImpl {
             .set_search_url(web_search_url);
         kernel.configure_browser(config.browser.clone());
         kernel.configure_desktop(config.desktop.clone());
+        kernel.set_prompt_caching(config.provider.prompt_caching);
+        *kernel
+            .reasoning_effort
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = config.provider.reasoning_effort;
         Ok(kernel)
     }
 
@@ -1850,6 +1917,12 @@ impl AgentKernelImpl {
             summarize_on_budget_stop: budgets.summarize_on_budget_stop,
             max_output_tokens_per_request: budgets.max_output_tokens_per_request,
             provider_request_timeout: std::time::Duration::from_secs(120),
+            project_instructions: std::sync::RwLock::new(None),
+            reasoning_effort: std::sync::RwLock::new(None),
+            agent_reasoning_effort: DashMap::new(),
+            prompt_cache: std::sync::atomic::AtomicBool::new(true),
+            auxiliary_provider: std::sync::RwLock::new(None),
+            prompt_cache_counters: PromptCacheCounters::default(),
             turn_admission: Arc::new(if budgets.max_waiting_turns == 0 {
                 TurnAdmission::new(budgets.max_concurrent as usize)
             } else {
@@ -3910,6 +3983,7 @@ impl AgentKernelImpl {
     /// been removed (or when registration never succeeded). Durable quota rows
     /// are keyed by the stable scope and intentionally remain in SQLite.
     fn reclaim_agent_cgroup(&self, agent_id: AgentId) -> Result<(), String> {
+        self.agent_reasoning_effort.remove(&agent_id);
         // Lock order is kernel tree lock → CgroupManager tree lock, matching
         // cgroup_for_agent. Gate mutation/membership removal has already
         // completed before this method is called.
@@ -5703,6 +5777,25 @@ impl AgentKernelImpl {
         executor.set_budget_stop_summary(self.summarize_on_budget_stop);
         executor.set_max_output_tokens_per_request(self.max_output_tokens_per_request);
         executor.set_provider_request_timeout(self.provider_request_timeout);
+        executor.set_reasoning_effort(self.agent_reasoning_effort(agent_id));
+        executor.set_prompt_cache(self.prompt_cache.load(std::sync::atomic::Ordering::Relaxed));
+        if let Some(instructions) = self.project_instructions() {
+            self.audit_project_instructions(agent_id, &instructions);
+            executor.set_project_instructions(Some(instructions));
+        }
+        if let Some(auxiliary) = self.auxiliary_provider() {
+            // A missing or unreachable auxiliary model leaves the agent's own
+            // model serving everything; it is never a reason to fail.
+            match self.connector.connect_resilient(agent_id, &auxiliary).await {
+                Ok(session) => executor.set_auxiliary_session(Some(session)),
+                Err(error) => tracing::warn!(
+                    agent_id = %agent_id,
+                    provider = %auxiliary,
+                    %error,
+                    "the auxiliary model is unavailable; the agent's own model serves summaries"
+                ),
+            }
+        }
         if let Some(pid) = self.syscall_gate.pid_of(agent_id) {
             let nice = self.os.cfs.lock().await.nice_of(pid).unwrap_or(0);
             executor.set_llm_scheduler(self.llm_scheduler.clone(), pid, nice);
@@ -5784,7 +5877,25 @@ impl AgentKernelImpl {
                 .usage
                 .prompt_tool_requests
                 .saturating_sub(baseline_usage.prompt_tool_requests),
+            cache_write_tokens: output
+                .usage
+                .cache_write_tokens
+                .saturating_sub(baseline_usage.cache_write_tokens),
         };
+        self.prompt_cache_counters.record(
+            usage.input_tokens,
+            usage.cached_tokens,
+            usage.cache_write_tokens,
+        );
+        tracing::debug!(
+            target: "starlings::usage",
+            agent = %agent_id,
+            input_tokens = usage.input_tokens,
+            cache_read_tokens = usage.cached_tokens,
+            cache_write_tokens = usage.cache_write_tokens,
+            output_tokens = usage.output_tokens,
+            "turn usage"
+        );
         self.agent_manager.record_activity(agent_id);
         ObservabilityEngine::record_metrics(
             &*self.observability,
@@ -5945,6 +6056,170 @@ impl AgentKernelImpl {
         let executor = self.ensure_executor(agent_id).await?;
         executor.lock().await.set_offered_tools(tools);
         Ok(())
+    }
+
+    /// Append `instructions` (project guidance from `AGENTS.md` or
+    /// `CLAUDE.md` files) to the system prompt of every agent, existing and
+    /// future, or remove it with `None`. It is guidance, never authority:
+    /// nothing in it reaches the syscall gate. Each agent's executor records
+    /// the files and their digests in the audit log when it takes them up,
+    /// and every run receipt lists them.
+    pub async fn set_project_instructions(
+        &self,
+        instructions: Option<crate::execution::ProjectInstructions>,
+    ) {
+        let instructions = instructions.map(Arc::new);
+        *self
+            .project_instructions
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = instructions.clone();
+        let executors: Vec<(AgentId, Arc<tokio::sync::Mutex<AgentExecutor>>)> = self
+            .executors
+            .iter()
+            .map(|entry| (*entry.key(), Arc::clone(entry.value())))
+            .collect();
+        for (agent, executor) in executors {
+            if let Some(instructions) = &instructions {
+                self.audit_project_instructions(agent, instructions);
+            }
+            executor
+                .lock()
+                .await
+                .set_project_instructions(instructions.clone());
+        }
+    }
+
+    /// The project guidance agents are given, if any.
+    pub fn project_instructions(&self) -> Option<Arc<crate::execution::ProjectInstructions>> {
+        self.project_instructions
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    fn audit_project_instructions(
+        &self,
+        agent: AgentId,
+        instructions: &crate::execution::ProjectInstructions,
+    ) {
+        let files: Vec<String> = instructions
+            .files
+            .iter()
+            .map(|file| {
+                format!(
+                    "{} {} {}/{} bytes{}",
+                    file.path,
+                    file.digest,
+                    file.included_bytes,
+                    file.bytes,
+                    if file.truncated { " truncated" } else { "" }
+                )
+            })
+            .collect();
+        tracing::info!(
+            target: "starlings::audit",
+            agent_id = %agent,
+            files = %files.join(", "),
+            "project instructions added to the system prompt"
+        );
+        self.observability.log_action(
+            agent,
+            crate::observability::AgentAction {
+                id: uuid::Uuid::new_v4(),
+                action_type: "project_instructions".into(),
+                description: "project instructions added to the system prompt".into(),
+                resources_accessed: files,
+                reasoning: None,
+                plan_context: None,
+                timestamp: chrono::Utc::now(),
+            },
+        );
+    }
+
+    /// Reasoning effort asked of providers for agents without their own
+    /// setting; `None` keeps each provider's default. Applies to agents whose
+    /// executor is created afterwards and to existing ones without a
+    /// per-agent setting.
+    pub async fn set_reasoning_effort(&self, effort: Option<crate::connector::ReasoningEffort>) {
+        *self
+            .reasoning_effort
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = effort;
+        let executors: Vec<(AgentId, Arc<tokio::sync::Mutex<AgentExecutor>>)> = self
+            .executors
+            .iter()
+            .filter(|entry| !self.agent_reasoning_effort.contains_key(entry.key()))
+            .map(|entry| (*entry.key(), Arc::clone(entry.value())))
+            .collect();
+        for (_, executor) in executors {
+            executor.lock().await.set_reasoning_effort(effort);
+        }
+    }
+
+    /// Reasoning effort for `agent`'s provider calls (`None` is the
+    /// provider default). Sub-agents it spawns afterwards inherit it. Where
+    /// the serving model cannot take an effort setting it is not sent.
+    pub async fn set_agent_reasoning_effort(
+        &self,
+        agent: AgentId,
+        effort: Option<crate::connector::ReasoningEffort>,
+    ) -> Result<(), KernelError> {
+        self.agent_reasoning_effort.insert(agent, effort);
+        if let Some(executor) = self
+            .executors
+            .get(&agent)
+            .map(|entry| Arc::clone(entry.value()))
+        {
+            executor.lock().await.set_reasoning_effort(effort);
+        }
+        Ok(())
+    }
+
+    /// The reasoning effort `agent`'s provider calls ask for.
+    pub fn agent_reasoning_effort(
+        &self,
+        agent: AgentId,
+    ) -> Option<crate::connector::ReasoningEffort> {
+        match self.agent_reasoning_effort.get(&agent) {
+            Some(entry) => *entry.value(),
+            None => *self
+                .reasoning_effort
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        }
+    }
+
+    /// Ask for prompt-cache breakpoints where the provider honours them
+    /// (the default), or never. Applies to executors created afterwards.
+    pub fn set_prompt_caching(&self, enabled: bool) {
+        self.prompt_cache
+            .store(enabled, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Serve routine text (the forced closing summary of a budget stop) from
+    /// the smaller model `provider` serves, or from each agent's own model
+    /// with `None`. The provider must be registered; its calls go through
+    /// the same admission, budgets and accounting as any other. Applies to
+    /// executors created afterwards.
+    pub fn set_auxiliary_provider(&self, provider: Option<ProviderId>) {
+        *self
+            .auxiliary_provider
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = provider;
+    }
+
+    /// The provider serving the auxiliary model, when one is set.
+    pub fn auxiliary_provider(&self) -> Option<ProviderId> {
+        self.auxiliary_provider
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Prompt tokens, and how many of them were read from or written to a
+    /// provider's prompt cache, since the process started.
+    pub fn prompt_cache_totals(&self) -> PromptCacheTotals {
+        self.prompt_cache_counters.totals()
     }
 
     /// Give `agent_id` a system prompt for its role, replacing the default

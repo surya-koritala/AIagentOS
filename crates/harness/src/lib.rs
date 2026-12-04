@@ -16,12 +16,14 @@
 //! - [`verify`] — the independent verifier of the done-contract.
 //! - [`wait`] — waiting out rate limits.
 //! - [`render`] — plain-text rendering for terminals.
+//! - [`instructions`] — project instruction files (`AGENTS.md`, `CLAUDE.md`).
 //!
 //! See `docs/HARNESS.md`.
 
 pub mod approval;
 pub mod config;
 pub mod docs;
+pub mod instructions;
 pub mod orchestrator;
 pub mod port;
 pub mod prompts;

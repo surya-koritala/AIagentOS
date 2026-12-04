@@ -387,6 +387,25 @@ pub trait KernelPort: Send + Sync {
         let _ = (parent, spec);
         Err(PortError::new("this kernel port cannot start a verifier"))
     }
+    /// Start a tool-less, read-only agent of `parent` on `provider`, the
+    /// smaller auxiliary model, for routine requests such as triage. Its
+    /// turns go through the same admission, budgets and receipts as any
+    /// other. The default starts it as a verifier offered no tools.
+    async fn spawn_auxiliary(&self, parent: AgentId, provider: &str) -> Result<AgentId, PortError> {
+        self.spawn_verifier(
+            parent,
+            VerifierSpec {
+                name: "auxiliary".into(),
+                provider: Some(provider.to_string()),
+                model: None,
+                max_steps: 2,
+                max_tool_calls: 0,
+                turn_deadline: Duration::from_secs(120),
+                tools: Vec::new(),
+            },
+        )
+        .await
+    }
     /// Let verifier `child` run the done-contract's commands of `parent`'s
     /// approved plan. Refused unless that approval is in force.
     fn grant_verification_commands(

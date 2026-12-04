@@ -629,6 +629,7 @@ async fn run_interactive_turn(
         let Some(question) = executor.take_pending_user_question() else {
             return Ok(AgentOutput {
                 content: "Cancelled.".into(),
+                truncated: false,
                 tool_calls_made: checkpoint.tool_calls_made,
                 tokens_used: checkpoint.tokens_used,
                 provider_id: String::new(),

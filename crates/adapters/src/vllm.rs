@@ -28,6 +28,13 @@ impl VllmAdapter {
         }
     }
 
+    /// Register under `id` instead of `vllm`, so errors and receipts name
+    /// the endpoint that is actually being called.
+    pub fn with_id(mut self, id: impl Into<ProviderId>) -> Self {
+        self.id = id.into();
+        self
+    }
+
     pub fn with_base_url(mut self, url: String) -> Self {
         self.base_url = url;
         self
@@ -72,7 +79,7 @@ impl VllmSession {
 }
 
 impl VllmSession {
-    async fn complete(&self, body: serde_json::Value) -> Result<LlmResponse, ConnectorError> {
+    async fn complete<B: serde::Serialize>(&self, body: B) -> Result<LlmResponse, ConnectorError> {
         let mut req = self
             .client
             .post(format!("{}/chat/completions", self.base_url))

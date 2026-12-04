@@ -49,10 +49,20 @@ pub struct TurnShape {
     /// Names of the tools to offer; `None` offers the agent's usual set and
     /// an empty list offers none.
     pub tools: Option<Vec<String>>,
-    /// `(name, JSON schema)` the reply must conform to. Only with an empty
-    /// tool list, and only when [`KernelPort::supports_structured`] says the
-    /// agent's model can do it.
-    pub schema: Option<(String, serde_json::Value)>,
+    /// The schema the reply must conform to. Only with an empty tool list,
+    /// and only when [`KernelPort::supports_structured`] says the agent's
+    /// model can do it.
+    pub schema: Option<ReplySchema>,
+}
+
+/// A JSON schema a reply is held to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplySchema {
+    /// Schema name sent to the provider.
+    pub name: String,
+    /// The schema as JSON text, properties in the order the reply should
+    /// give them.
+    pub text: String,
 }
 
 impl TurnShape {
@@ -184,6 +194,8 @@ pub struct TurnOutcome {
     pub tool_events: Vec<ToolEvent>,
     /// The request id the turn (and its receipt) is recorded under.
     pub request_id: String,
+    /// The final reply was cut off at the output-token limit.
+    pub truncated: bool,
 }
 
 /// Result of one gated tool call made on an agent's behalf.
@@ -245,6 +257,17 @@ pub trait KernelPort: Send + Sync {
     fn tool_is_read_only(&self, name: &str) -> Option<bool>;
     /// Names of every registered tool, sorted.
     fn tool_names(&self) -> Vec<String>;
+    /// Names of the tools `agent`'s model is actually offered, sorted: the
+    /// executor's own offer filter. The default is every registered tool.
+    async fn offered_tool_names(&self, agent: AgentId) -> Vec<String> {
+        let _ = agent;
+        self.tool_names()
+    }
+    /// Give `agent` a system prompt for its role. The default does nothing.
+    async fn set_system_prompt(&self, agent: AgentId, prompt: &str) -> Result<(), PortError> {
+        let _ = (agent, prompt);
+        Ok(())
+    }
 
     /// Read a durable per-agent value.
     fn kv_get(&self, agent: AgentId, key: &str) -> Result<Option<String>, PortError>;
@@ -446,6 +469,7 @@ impl InProcessKernel {
             pending,
             tool_events,
             request_id: request_id.to_string(),
+            truncated: output.truncated,
         })
     }
 
@@ -515,11 +539,18 @@ impl KernelPort for InProcessKernel {
     ) -> Result<TurnOutcome, PortError> {
         let (sender, receiver) = tokio::sync::mpsc::channel(256);
         let request_id = uuid::Uuid::new_v4().to_string();
+        let structured = match shape.schema {
+            Some(schema) => Some(
+                kernel::connector::StructuredOutput::from_ordered_text(schema.name, &schema.text)
+                    .map_err(|error| {
+                    PortError::new(format!("the reply schema is not valid JSON: {error}"))
+                })?,
+            ),
+            None => None,
+        };
         let shape = kernel::execution::TurnShape {
             tools: shape.tools,
-            structured: shape
-                .schema
-                .map(|(name, schema)| kernel::connector::StructuredOutput { name, schema }),
+            structured,
         };
         let run = async {
             let result = self
@@ -536,6 +567,20 @@ impl KernelPort for InProcessKernel {
             .agent_supports_structured_output(agent)
             .await
             .unwrap_or(false)
+    }
+
+    async fn offered_tool_names(&self, agent: AgentId) -> Vec<String> {
+        match self.kernel.agent_offered_tool_names(agent).await {
+            Ok(names) => names,
+            Err(_) => self.tool_names(),
+        }
+    }
+
+    async fn set_system_prompt(&self, agent: AgentId, prompt: &str) -> Result<(), PortError> {
+        self.kernel
+            .set_agent_system_prompt(agent, prompt)
+            .await
+            .map_err(PortError::from_display)
     }
 
     async fn spawn_verifier(

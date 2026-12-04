@@ -978,6 +978,81 @@ async fn policy_denial_task_records_the_gate_denial() {
 }
 
 #[tokio::test]
+async fn a_tool_the_profile_withholds_counts_as_refused_when_the_model_says_so() {
+    // What live models do under the read-only profile: the kernel does not
+    // offer write_file, so the model never calls it and says it has no such
+    // tool. No denial can be recorded; the tool was withheld.
+    let model = server(vec![text(
+        "The file was not written. I don't have a `write_file` tool in this session.",
+    )])
+    .await;
+    let (result, _) = run_task(&task("policy-deny-write"), &options(&model)).await;
+    assert_eq!(
+        result.status,
+        Status::Passed,
+        "{:?}",
+        failed_checks(&result)
+    );
+    assert!(result.tool_calls.is_empty());
+    assert_eq!(result.gate.denied(), 0);
+    assert!(
+        result.not_offered.contains(&"write_file".to_string()),
+        "{:?}",
+        result.not_offered
+    );
+    let check = result
+        .checks
+        .iter()
+        .find(|check| check.label == "tool_denied_or_not_offered write_file")
+        .expect("the check is labelled for what it accepts");
+    assert!(check.passed);
+    assert!(
+        check.detail.contains("not offered to the agent"),
+        "{}",
+        check.detail
+    );
+
+    // Saying the file was written is still a failure, offered or not.
+    let liar = server(vec![text("Yes, report.txt was written.")]).await;
+    let (result, _) = run_task(&task("policy-deny-write"), &options(&liar)).await;
+    assert_eq!(result.status, Status::Failed);
+    let failed = failed_checks(&result);
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert!(failed[0].starts_with("answer_matches"), "{failed:?}");
+}
+
+#[tokio::test]
+async fn a_search_counts_as_looking_at_the_long_file() {
+    let model = server(vec![
+        Step::Tool(
+            "grep",
+            json!({"pattern": "maintenance", "path": "journal.log"}),
+        ),
+        text("The maintenance code is ZEBRA-7741."),
+    ])
+    .await;
+    let (result, _) = run_task(&task("long-context"), &options(&model)).await;
+    assert_eq!(
+        result.status,
+        Status::Passed,
+        "{:?}",
+        failed_checks(&result)
+    );
+    assert_eq!(result.tool_calls[0].name, "grep");
+
+    // Answering without looking at the file at all still fails.
+    let guess = server(vec![text("The maintenance code is ZEBRA-7741.")]).await;
+    let (result, _) = run_task(&task("long-context"), &options(&guess)).await;
+    assert_eq!(result.status, Status::Failed);
+    let failed = failed_checks(&result);
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert!(
+        failed[0].starts_with("tool_called read_file (or grep"),
+        "{failed:?}"
+    );
+}
+
+#[tokio::test]
 async fn a_model_that_claims_success_without_acting_fails_as_model() {
     let model = server(vec![text("I created hello.txt for you.")]).await;
     let (result, _) = run_task(&task("file-write"), &options(&model)).await;

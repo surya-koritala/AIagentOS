@@ -1,5 +1,5 @@
 [orchestrator phase: repair]
 
-Your last reply could not be read: {{error}}
+Your last reply could not be used: {{error}}
 
-Send the same answer again as one JSON object in a ```json fenced block, with nothing else. Do not call tools.
+Answer the previous request again, complete and corrected, as one JSON object{{form}}, with nothing before or after it. Keep every field the request asked for. Do not call tools.

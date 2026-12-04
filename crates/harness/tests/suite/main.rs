@@ -2,6 +2,7 @@
 
 mod common;
 mod flow;
+mod phases;
 mod session_files;
 mod subagents;
 mod turns;

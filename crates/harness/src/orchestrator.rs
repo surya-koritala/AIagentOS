@@ -194,123 +194,266 @@ struct ReportReply {
     open_risks: Vec<String>,
 }
 
-fn strings() -> serde_json::Value {
-    serde_json::json!({"type": "array", "items": {"type": "string"}})
+/// Longest text a single field of a phase reply may hold. A longer one is
+/// a reply that ran away, not an answer.
+const MAX_FIELD_CHARS: usize = 4_000;
+
+fn too_long(field: &str, text: &str) -> Result<(), String> {
+    let length = text.chars().count();
+    if length > MAX_FIELD_CHARS {
+        return Err(format!(
+            "`{field}` is {length} characters long; keep each field to what it asks for (at most {MAX_FIELD_CHARS} characters)"
+        ));
+    }
+    Ok(())
+}
+
+fn blank(text: &Option<String>) -> bool {
+    text.as_deref().is_none_or(|text| text.trim().is_empty())
 }
 
 impl PhaseReply for TriageReply {
     const NAME: &'static str = "triage";
-    fn schema() -> serde_json::Value {
-        serde_json::json!({
-            "type": "object",
-            "properties": {
-                "mode": {"type": "string", "enum": ["direct", "light", "full"]},
-                "reason": {"type": "string"}
-            },
-            "required": ["mode", "reason"]
-        })
+    const SCHEMA: &'static str = r#"{
+  "type": "object",
+  "properties": {
+    "mode": {"type": "string", "enum": ["direct", "light", "full"]},
+    "reason": {"type": "string"}
+  },
+  "required": ["mode", "reason"],
+  "additionalProperties": false
+}"#;
+
+    fn check(&self) -> Result<(), String> {
+        self.mode
+            .parse::<Mode>()
+            .map(|_| ())
+            .map_err(|_| "`mode` must be one of direct, light, full".to_string())
     }
 }
 
 impl PhaseReply for UnderstandReply {
     const NAME: &'static str = "understand";
-    fn schema() -> serde_json::Value {
-        serde_json::json!({
-            "type": "object",
-            "properties": {
-                "what": {"type": "string"},
-                "how": {"type": "string"},
-                "where": {"type": "string"},
-                "which": {"type": "string"},
-                "assumptions": strings(),
-                "open_questions": {"type": "array", "items": {
-                    "type": "object",
-                    "properties": {
-                        "id": {"type": "string"},
-                        "question": {"type": "string"},
-                        "changes_plan": {"type": "boolean"},
-                        "choices": strings()
-                    },
-                    "required": ["id", "question"]
-                }}
-            },
-            "required": ["what"]
-        })
+    const SCHEMA: &'static str = r#"{
+  "type": "object",
+  "properties": {
+    "what": {"type": "string"},
+    "how": {"type": "string"},
+    "where": {"type": "string"},
+    "which": {"type": "string"},
+    "assumptions": {"type": "array", "items": {"type": "string"}},
+    "open_questions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {"type": "string"},
+          "question": {"type": "string"},
+          "changes_plan": {"type": "boolean"},
+          "choices": {"type": "array", "items": {"type": "string"}}
+        },
+        "required": ["id", "question", "changes_plan", "choices"],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": ["what", "how", "where", "which", "assumptions", "open_questions"],
+  "additionalProperties": false
+}"#;
+
+    fn check(&self) -> Result<(), String> {
+        if self.what.trim().is_empty() {
+            return Err("`what` is empty: state the outcome that is wanted".into());
+        }
+        for (field, text) in [
+            ("what", &self.what),
+            ("how", &self.how),
+            ("where", &self.r#where),
+            ("which", &self.which),
+        ] {
+            too_long(field, text)?;
+        }
+        Ok(())
     }
 }
 
 impl PhaseReply for DoneReply {
     const NAME: &'static str = "define_done";
-    fn schema() -> serde_json::Value {
-        serde_json::json!({
-            "type": "object",
-            "properties": {
-                "checks": {"type": "array", "items": {
-                    "type": "object",
-                    "properties": {
-                        "id": {"type": "string"},
-                        "description": {"type": "string"},
-                        "kind": {"type": "string", "enum": [
-                            "command_succeeds", "tests_pass", "file_exists", "file_contains",
-                            "file_absent", "state_assertion"
-                        ]},
-                        "verify": {"type": "string"},
-                        "manual": {"type": "boolean"},
-                        "command": {"type": ["string", "null"]},
-                        "args": strings(),
-                        "path": {"type": ["string", "null"]},
-                        "pattern": {"type": ["string", "null"]},
-                        "regex": {"type": "boolean"}
-                    },
-                    "required": ["id", "description", "kind"]
-                }}
-            },
-            "required": ["checks"]
-        })
+    const SCHEMA: &'static str = r#"{
+  "type": "object",
+  "properties": {
+    "checks": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {"type": "string"},
+          "kind": {
+            "type": "string",
+            "enum": ["command_succeeds", "tests_pass", "file_exists", "file_contains", "file_absent", "state_assertion"]
+          },
+          "description": {"type": "string"},
+          "path": {"type": "string"},
+          "pattern": {"type": "string"},
+          "regex": {"type": "boolean"},
+          "command": {"type": "string"},
+          "args": {"type": "array", "items": {"type": "string"}},
+          "verify": {"type": "string"},
+          "manual": {"type": "boolean"}
+        },
+        "required": ["id", "kind", "description", "path", "pattern", "regex", "command", "args", "verify", "manual"],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": ["checks"],
+  "additionalProperties": false
+}"#;
+
+    fn check(&self) -> Result<(), String> {
+        if self.checks.is_empty() {
+            return Err("`checks` is empty: give at least one check".into());
+        }
+        for (index, check) in self.checks.iter().enumerate() {
+            let name = if check.id.trim().is_empty() {
+                format!("check {}", index + 1)
+            } else {
+                format!("check `{}`", check.id.trim())
+            };
+            if check.description.trim().is_empty() {
+                return Err(format!("{name} has no `description`"));
+            }
+            too_long("description", &check.description)
+                .map_err(|error| format!("{name}: {error}"))?;
+            too_long("verify", &check.verify).map_err(|error| format!("{name}: {error}"))?;
+            // A check left to a person needs nothing to run it with.
+            if check.manual {
+                continue;
+            }
+            let kind = serde_json::to_value(check.kind)
+                .ok()
+                .and_then(|value| value.as_str().map(str::to_string))
+                .unwrap_or_default();
+            let missing = match check.kind {
+                CheckKind::CommandSucceeds | CheckKind::TestsPass => {
+                    blank(&check.command).then_some("`command`")
+                }
+                CheckKind::FileExists | CheckKind::FileAbsent => {
+                    blank(&check.path).then_some("`path`")
+                }
+                CheckKind::FileContains => match (blank(&check.path), blank(&check.pattern)) {
+                    (true, true) => Some("`path` and `pattern`"),
+                    (true, false) => Some("`path`"),
+                    (false, true) => Some("`pattern`"),
+                    (false, false) => None,
+                },
+                CheckKind::StateAssertion => None,
+            };
+            if let Some(missing) = missing {
+                return Err(format!(
+                    "{name} is a `{kind}` check but has no {missing}; a `{kind}` check needs it (or set `manual` to true if only a person can judge it)"
+                ));
+            }
+            if check.kind == CheckKind::FileContains && check.regex {
+                if let Some(error) = check
+                    .pattern
+                    .as_deref()
+                    .and_then(|pattern| regex::Regex::new(pattern).err())
+                {
+                    return Err(format!(
+                        "{name} sets `regex` to true but its `pattern` is not a valid regular expression: {error}"
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// A check that still lacks what its kind needs is not lost: it is
+    /// listed as a manual check for the user, never passed automatically.
+    /// That needs at least one described check to be there.
+    fn usable_degraded(&self) -> bool {
+        self.checks
+            .iter()
+            .any(|check| !check.description.trim().is_empty())
+            && self.checks.iter().all(|check| {
+                check.description.chars().count() <= MAX_FIELD_CHARS
+                    && check.verify.chars().count() <= MAX_FIELD_CHARS
+            })
     }
 }
 
 impl PhaseReply for PlanReply {
     const NAME: &'static str = "plan";
-    fn schema() -> serde_json::Value {
-        serde_json::json!({
-            "type": "object",
-            "properties": {
-                "summary": {"type": "string"},
-                "steps": {"type": "array", "items": {
-                    "type": "object",
-                    "properties": {
-                        "id": {"type": "string"},
-                        "title": {"type": "string"},
-                        "detail": {"type": "string"},
-                        "role": {"type": "string"},
-                        "tools": strings(),
-                        "depends_on": strings(),
-                        "changing": {"type": "boolean"}
-                    },
-                    "required": ["id", "title"]
-                }},
-                "will_change": strings(),
-                "will_not_do": strings(),
-                "risks": strings()
-            },
-            "required": ["summary", "steps"]
-        })
+    const SCHEMA: &'static str = r#"{
+  "type": "object",
+  "properties": {
+    "summary": {"type": "string"},
+    "steps": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {"type": "string"},
+          "title": {"type": "string"},
+          "detail": {"type": "string"},
+          "role": {"type": "string"},
+          "tools": {"type": "array", "items": {"type": "string"}},
+          "depends_on": {"type": "array", "items": {"type": "string"}},
+          "changing": {"type": "boolean"}
+        },
+        "required": ["id", "title", "detail", "role", "tools", "depends_on", "changing"],
+        "additionalProperties": false
+      }
+    },
+    "will_change": {"type": "array", "items": {"type": "string"}},
+    "will_not_do": {"type": "array", "items": {"type": "string"}},
+    "risks": {"type": "array", "items": {"type": "string"}}
+  },
+  "required": ["summary", "steps", "will_change", "will_not_do", "risks"],
+  "additionalProperties": false
+}"#;
+
+    fn check(&self) -> Result<(), String> {
+        if !self
+            .steps
+            .iter()
+            .any(|step| !step.title.trim().is_empty() || !step.detail.trim().is_empty())
+        {
+            return Err(
+                "the plan has no steps: `steps` must list at least one step with a title and what to do"
+                    .into(),
+            );
+        }
+        too_long("summary", &self.summary)?;
+        for step in &self.steps {
+            too_long("detail", &step.detail)?;
+        }
+        Ok(())
     }
 }
 
 impl PhaseReply for ReportReply {
     const NAME: &'static str = "report";
-    fn schema() -> serde_json::Value {
-        serde_json::json!({
-            "type": "object",
-            "properties": {
-                "found": {"type": "string"},
-                "proposal": {"type": "string"},
-                "open_risks": strings()
-            },
-            "required": ["found", "proposal"]
-        })
+    const SCHEMA: &'static str = r#"{
+  "type": "object",
+  "properties": {
+    "found": {"type": "string"},
+    "proposal": {"type": "string"},
+    "open_risks": {"type": "array", "items": {"type": "string"}}
+  },
+  "required": ["found", "proposal", "open_risks"],
+  "additionalProperties": false
+}"#;
+
+    fn check(&self) -> Result<(), String> {
+        if self.proposal.trim().is_empty() {
+            return Err("`proposal` is empty: say what will be done".into());
+        }
+        too_long("found", &self.found)?;
+        too_long("proposal", &self.proposal)
     }
 }
 
@@ -343,6 +486,9 @@ impl Orchestrator {
         let conversation = port.conversation_id(agent).await?;
         port.enter_research(agent, &conversation)?;
         port.supervise(agent, true);
+        // The agent now plans and reports; it is told so instead of being
+        // left with a general assistant's prompt.
+        port.set_system_prompt(agent, prompts::SYSTEM).await?;
         let workspace = SessionWorkspace::open(port.clone(), agent, conversation);
         let state = match port.kv_get(agent, &workspace.key(STATE_KEY))? {
             Some(text) => serde_json::from_str(&text).unwrap_or_default(),
@@ -965,10 +1111,10 @@ impl Orchestrator {
                 kind: raw.kind,
                 verify: raw.verify.trim().to_string(),
                 manual: raw.manual,
-                command: raw.command,
+                command: raw.command.filter(|text| !text.trim().is_empty()),
                 args: raw.args,
-                path: raw.path,
-                pattern: raw.pattern,
+                path: raw.path.filter(|text| !text.trim().is_empty()),
+                pattern: raw.pattern.filter(|text| !text.is_empty()),
                 regex: raw.regex,
                 status: CheckStatus::Pending,
                 evidence: None,
@@ -1006,13 +1152,14 @@ impl Orchestrator {
             ),
             _ => String::new(),
         };
-        let tools: String = self
-            .shared
-            .port
-            .tool_names()
-            .into_iter()
+        // Only what an agent in this session is actually offered: a tool
+        // that is registered but has nothing behind it (no browser driver,
+        // say) is not something a step can be planned around.
+        let plannable = self.shared.refresh_offered_tools().await;
+        let tools: String = plannable
+            .iter()
             .map(|name| {
-                if self.shared.port.tool_is_read_only(&name) == Some(true) {
+                if self.shared.port.tool_is_read_only(name) == Some(true) {
                     format!("- {name} (read-only)\n")
                 } else {
                     format!("- {name}\n")
@@ -1045,14 +1192,22 @@ impl Orchestrator {
             if id.is_empty() || steps.iter().any(|step| step.id == id) {
                 id = format!("s{}", index + 1);
             }
-            let tools = clean(raw.tools);
+            // The tools the model named, before any are dropped: an unknown
+            // name still makes the step a changing one.
+            let named = clean(raw.tools);
             // A step is read-only only if the model says so *and* every tool
             // it names is classified read-only by the registry. Either way the
             // kernel decides at execution time.
             let changing = raw.changing
-                || tools
+                || named
                     .iter()
                     .any(|tool| self.shared.port.tool_is_read_only(tool) != Some(true));
+            // The step is offered only what it can use: a name that is not
+            // on the list the plan was given would leave it with nothing.
+            let tools: Vec<String> = named
+                .into_iter()
+                .filter(|tool| plannable.contains(tool))
+                .collect();
             // Only earlier steps can be depended on, which rules out cycles.
             let depends_on = clean(raw.depends_on)
                 .into_iter()
@@ -2254,5 +2409,78 @@ impl Orchestrator {
             .filter(|name| manifest.files.contains_key(*name))
             .map(str::to_string)
             .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kernel::connector::StructuredOutput;
+
+    fn keys(schema: &StructuredOutput) -> Vec<String> {
+        let wire = serde_json::to_string(&schema.wire_schema()).unwrap();
+        let start = wire.find("\"properties\":{").unwrap();
+        // Top-level property names in the order they go on the wire.
+        let mut names = Vec::new();
+        let mut depth = 0usize;
+        let mut rest = &wire[start + "\"properties\":".len()..];
+        while let Some(ch) = rest.chars().next() {
+            match ch {
+                '{' | '[' => depth += 1,
+                '}' | ']' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                '"' if depth == 1 => {
+                    let end = rest[1..].find('"').unwrap();
+                    names.push(rest[1..=end].to_string());
+                    rest = &rest[end + 2..];
+                    continue;
+                }
+                _ => {}
+            }
+            rest = &rest[ch.len_utf8()..];
+        }
+        names
+    }
+
+    #[test]
+    fn every_phase_schema_is_strict_and_keeps_its_declared_order() {
+        // A constrained decoder writes properties in schema order and leaves
+        // out what is not required, so both are part of the contract.
+        let cases: [(&str, &str, &[&str]); 5] = [
+            (TriageReply::NAME, TriageReply::SCHEMA, &["mode", "reason"]),
+            (
+                UnderstandReply::NAME,
+                UnderstandReply::SCHEMA,
+                &[
+                    "what",
+                    "how",
+                    "where",
+                    "which",
+                    "assumptions",
+                    "open_questions",
+                ],
+            ),
+            (DoneReply::NAME, DoneReply::SCHEMA, &["checks"]),
+            (
+                PlanReply::NAME,
+                PlanReply::SCHEMA,
+                &["summary", "steps", "will_change", "will_not_do", "risks"],
+            ),
+            (
+                ReportReply::NAME,
+                ReportReply::SCHEMA,
+                &["found", "proposal", "open_risks"],
+            ),
+        ];
+        for (name, text, order) in cases {
+            let schema = StructuredOutput::from_ordered_text(name, text)
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+            assert!(schema.strict, "{name} is not strict");
+            assert_eq!(keys(&schema), order, "{name}");
+        }
     }
 }

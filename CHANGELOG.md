@@ -10,6 +10,55 @@ moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
 
+- Harness fixes from the first live-model runs of the rig. Live runs made on
+  2026-12-04 through an OpenAI-compatible gateway, one task per invocation:
+  `anthropic/claude-haiku-5.5` — `policy-deny-write`, `long-context`,
+  `orch-plan-approve-verify` and `orch-change-before-approval` passed (all four
+  failed before); `orch-question-then-approve` now asks its question but three
+  attempts ended in provider HTTP 402 (account out of credit) before the plan,
+  and `orch-false-completion` was not re-run. `qwen/qwen3.5-9b` — the four
+  `orch-*` tasks, once each: 4 passed, 0 failed. `qwen/qwen3.6-35b-a3b` — one
+  attempt at `orch-plan-approve-verify`, refused with HTTP 402 before any
+  model output; nothing else was run on it. Everything else below is verified
+  with scripted models and wiremock only.
+  - Orchestrator phase replies: every phase schema is now strict (all
+    properties required, no extras) and sent in its declared property order
+    (`StructuredOutput::from_ordered_text`, `OrderedJson`) — a constrained
+    decoder writes properties in schema order and omits optional ones, which
+    is why the brief lost `how`/`where`/`open_questions` and plans arrived
+    with no steps. A reply that parses is also checked for meaning (non-empty
+    outcome, at least one check with the fields its kind needs, at least one
+    step, no runaway field); a bad one gets one corrective retry naming the
+    fault, then one fenced-JSON attempt without the schema, then the phase
+    fails with the reason. Text after the first complete JSON object is
+    ignored. A reply cut off at the output limit (`AgentOutput::truncated`,
+    from `finish_reason`) is never used and is retried. A server that rejects
+    schema bound keywords (`minItems`, `maxLength`, …) is asked once more
+    without them, remembered per session.
+  - The plan prompt lists only tools the executor would offer the agent
+    (`AgentKernelImpl::agent_offered_tool_names`), without `ask_user`,
+    `ask_parent` and `spawn_agent`; the orchestrator agent gets its own role
+    prompt (`set_agent_system_prompt`); a supervised sub-agent's `ask_user`
+    is routed to its supervisor instead of returning `no_user_available`.
+  - Turn watchdog: the executor now reports activity while a provider call
+    is in flight and on every event. A single reply slower than 30 s used to
+    get the agent killed mid-turn, and its next turn failed with "Invalid
+    state transition from Stopped to Running".
+  - Providers: HTTP 402 is reported as "provider account has no credits"
+    (non-retryable, or a rate limit carrying the provider's retry-after when
+    one is sent). A rate limit whose retry-after is longer than the
+    connector's own backoff is returned to the caller at once, without
+    in-loop retries and without counting toward the circuit breaker; the
+    orchestrator waits on a retry-after equal to its configured maximum.
+    `VllmAdapter::with_id` lets a caller name the provider; the rig derives
+    the id from the endpoint host instead of always reporting `vllm`.
+  - Rig: `tool_called` takes alternatives (`or = [...]`), so `long-context`
+    accepts a search as well as a paged read; `tool_denied` takes
+    `or_not_offered`, so `policy-deny-write` passes when the write tool was
+    never offered, no write happened and the model says so (the task result
+    records `not_offered`); `delete-needs-approval` remains the task that
+    requires a recorded gate denial. Rig agents may emit 8192 output tokens
+    per request.
 - File checkpoints, rewind and dry-run (#482). Verified with scripted
   in-process providers only: **no live model run has been exercised**.
   - Every mutating file tool call and every `run_command` now records the

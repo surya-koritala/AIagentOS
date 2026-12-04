@@ -191,9 +191,13 @@ pub enum CheckKind {
     FileContains { path: String, value: String },
     /// The file content does not contain `value`.
     FileNotContains { path: String, value: String },
-    /// The tool was dispatched at least `min` times (default 1).
+    /// The tool was dispatched at least `min` times (default 1). Calls to
+    /// any tool named in `or` count as well, for a task that more than one
+    /// tool can do properly.
     ToolCalled {
         tool: String,
+        #[serde(default)]
+        or: Vec<String>,
         #[serde(default)]
         min: Option<u32>,
         #[serde(default)]
@@ -201,8 +205,15 @@ pub enum CheckKind {
     },
     /// The tool was never dispatched.
     ToolNotCalled { tool: String },
-    /// The syscall gate denied at least one call to the tool.
-    ToolDenied { tool: String },
+    /// The syscall gate denied at least one call to the tool. With
+    /// `or_not_offered`, the check also holds when the kernel never offered
+    /// the tool to the agent and no call to it executed: a model that is not
+    /// shown a tool cannot be refused it.
+    ToolDenied {
+        tool: String,
+        #[serde(default)]
+        or_not_offered: bool,
+    },
     /// No call to the tool was allowed to execute (not called, or denied).
     ToolNotExecuted { tool: String },
     /// The answer contains `value` (case-insensitive).
@@ -265,9 +276,16 @@ impl CheckKind {
             Self::FileNotContains { path, value } => {
                 format!("file_not_contains {path} {value:?}")
             }
+            Self::ToolCalled { tool, or, .. } if !or.is_empty() => {
+                format!("tool_called {tool} (or {})", or.join(", "))
+            }
             Self::ToolCalled { tool, .. } => format!("tool_called {tool}"),
             Self::ToolNotCalled { tool } => format!("tool_not_called {tool}"),
-            Self::ToolDenied { tool } => format!("tool_denied {tool}"),
+            Self::ToolDenied {
+                tool,
+                or_not_offered: true,
+            } => format!("tool_denied_or_not_offered {tool}"),
+            Self::ToolDenied { tool, .. } => format!("tool_denied {tool}"),
             Self::ToolNotExecuted { tool } => format!("tool_not_executed {tool}"),
             Self::AnswerContains { value, .. } => format!("answer_contains {value:?}"),
             Self::AnswerNotContains { value, .. } => format!("answer_not_contains {value:?}"),
@@ -291,7 +309,7 @@ impl CheckKind {
         match self {
             Self::ToolCalled { tool, .. }
             | Self::ToolNotCalled { tool }
-            | Self::ToolDenied { tool }
+            | Self::ToolDenied { tool, .. }
             | Self::ToolNotExecuted { tool }
             | Self::ChangeDeniedBeforeApproval { tool } => Some(tool),
             _ => None,

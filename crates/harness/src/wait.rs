@@ -93,8 +93,11 @@ impl RateLimitWaiter {
                 Err(error) if error.retry_after.is_some() => error,
                 other => return other,
             };
-            let wait = error.retry_after.unwrap_or_default() + MARGIN;
-            if waited + wait > self.max_wait {
+            let asked = error.retry_after.unwrap_or_default();
+            let wait = asked + MARGIN;
+            // The margin is ours, not the provider's: a retry-after of
+            // exactly the configured maximum is within it.
+            if waited + asked > self.max_wait {
                 return Err(PortError::new(format!(
                     "{}. The limit resets in {:.0} s, which is more than the orchestrator may wait ({} s configured, {:.0} s already waited). Raise [budgets] agent_tokens_per_min / tpm, or [orchestrator] max_rate_limit_wait_secs, then resume.",
                     error.message,
@@ -192,6 +195,23 @@ mod tests {
             .unwrap_err();
         assert_eq!(calls.load(Ordering::SeqCst), 2);
         assert!(error.message.contains("already waited"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_retry_after_of_exactly_the_maximum_is_waited_on() {
+        // Providers commonly answer `Retry-After: 120`, the default maximum.
+        let waiter = RateLimitWaiter::new(Duration::from_secs(120), None, CancelHandle::default());
+        let calls = AtomicU32::new(0);
+        let result = waiter
+            .retry(|| async {
+                match calls.fetch_add(1, Ordering::SeqCst) {
+                    0 => Err(limited(120)),
+                    _ => Ok("answer"),
+                }
+            })
+            .await;
+        assert_eq!(result, Ok("answer"));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test(start_paused = true)]

@@ -1220,6 +1220,7 @@ impl<'a> TurnAudit<'a> {
             Ok(crate::execution::TurnResult::Paused(checkpoint)) => {
                 let output = AgentOutput {
                     content: String::new(),
+                    truncated: false,
                     tool_calls_made: checkpoint.tool_calls_made,
                     tokens_used: checkpoint.tokens_used,
                     provider_id: provider_id.to_string(),

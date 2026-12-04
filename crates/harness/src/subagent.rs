@@ -19,8 +19,8 @@ use tokio::sync::mpsc::UnboundedSender;
 use crate::config::HarnessConfig;
 use crate::docs::{DecisionKind, PlanStep, SessionDoc, StepKind};
 use crate::port::{
-    AgentId, ChildSpec, KernelPort, PendingRequest, PortError, RequestKind, ToolEvent, TurnOutcome,
-    TurnShape,
+    AgentId, ChildSpec, KernelPort, PendingRequest, PortError, ReplySchema, RequestKind, ToolEvent,
+    TurnOutcome, TurnShape,
 };
 use crate::prompts;
 use crate::state::{ChildFinding, ChildRecord, OrchestratorEvent, SubagentResult, SubagentStatus};
@@ -50,6 +50,9 @@ pub(crate) struct Shared {
     /// Set while the main agent's turn is paused on a `spawn_agent` call; the
     /// main agent cannot take another turn until that call is answered.
     main_paused: AtomicBool,
+    /// The tools the kernel offers the main agent, as of the last plan.
+    /// Empty until a plan has been written.
+    offered: std::sync::RwLock<Vec<String>>,
 }
 
 /// Why a sub-agent turn did not complete.
@@ -179,6 +182,7 @@ impl Shared {
             waiter,
             main_turn: tokio::sync::Mutex::new(()),
             main_paused: AtomicBool::new(false),
+            offered: std::sync::RwLock::new(Vec::new()),
         }
     }
 
@@ -323,7 +327,7 @@ impl Shared {
         match parse_reply::<T>(&outcome.content) {
             Ok(value) => Ok(Ok(value)),
             Err(error) => {
-                let repair = prompts::fill(prompts::REPAIR, &[("error", &error.to_string())]);
+                let repair = prompts::repair(&error.to_string(), true);
                 let (outcome, _) = self.main_turn(&repair, "orchestrator").await?;
                 Ok(parse_reply::<T>(&outcome.content))
             }
@@ -331,54 +335,113 @@ impl Shared {
     }
 
     /// Ask the main agent for a phase reply that needs no tools. No tool
-    /// definitions are sent. When the model reports JSON-schema output the
-    /// reply is held to the phase's schema; otherwise, and whenever that
-    /// path fails, the reply is read from fenced JSON with one repair retry.
+    /// definitions are sent.
+    ///
+    /// A reply is used only when it parses *and* passes the phase's own
+    /// [`check`](PhaseReply::check); a reply cut off at the output limit is
+    /// never used. The attempts are bounded:
+    ///
+    /// - When the model reports JSON-schema output, the reply is held to the
+    ///   phase's schema. A reply that cannot be used is asked for once more,
+    ///   on the same path, with what was wrong. If that fails too, the fenced
+    ///   path is tried once.
+    /// - Otherwise the reply is read from fenced JSON, with one such retry.
+    ///
+    /// After that the last error is returned, unless an earlier reply failed
+    /// only its check and can be used degraded
+    /// ([`PhaseReply::usable_degraded`]).
     pub(crate) async fn ask_main_plain<T: PhaseReply>(
         &self,
         prompt: &str,
     ) -> Result<Result<T, StructuredError>, PortError> {
-        let mut repair_of: Option<StructuredError> = None;
-        if self.port.supports_structured(self.agent).await {
-            let shape = TurnShape {
-                tools: Some(Vec::new()),
-                schema: Some((T::NAME.to_string(), T::schema())),
-            };
-            // A failure here is not final: the fenced path below is the
-            // fallback, whatever went wrong with the constrained request.
-            if let Ok((outcome, _)) = self
-                .main_turn_shaped(prompt, "orchestrator", Some(shape))
-                .await
-            {
-                match serde_json::from_str::<T>(outcome.content.trim())
-                    .map_err(|error| StructuredError::Shape(error.to_string()))
-                    .or_else(|_| parse_reply::<T>(&outcome.content))
-                {
-                    Ok(value) => return Ok(Ok(value)),
-                    Err(error) => repair_of = Some(error),
+        /// A usable reply, or why it is not one, together with the reply
+        /// itself when the orchestrator could still use it degraded.
+        fn read<T: PhaseReply>(outcome: &TurnOutcome) -> Result<T, (StructuredError, Option<T>)> {
+            if outcome.truncated {
+                return Err((StructuredError::Truncated, None));
+            }
+            let reply = parse_reply::<T>(&outcome.content).map_err(|error| (error, None))?;
+            match reply.check() {
+                Ok(()) => Ok(reply),
+                Err(error) => {
+                    let degraded = reply.usable_degraded().then_some(reply);
+                    Err((StructuredError::Invalid(error), degraded))
                 }
             }
         }
+
         let no_tools = Some(TurnShape::no_tools());
-        let error = match repair_of {
-            // The prompt was answered, unreadably: ask for the answer again
-            // instead of the whole phase.
-            Some(error) => error,
-            None => {
-                let (outcome, _) = self
-                    .main_turn_shaped(prompt, "orchestrator", no_tools.clone())
-                    .await?;
-                match parse_reply::<T>(&outcome.content) {
-                    Ok(value) => return Ok(Ok(value)),
-                    Err(error) => error,
+        // The last unusable reply's error, when the prompt has been answered.
+        let mut answered: Option<StructuredError> = None;
+        // The latest reply that failed its check but could be used degraded.
+        let mut degraded: Option<T> = None;
+        let settle = |result: Result<T, (StructuredError, Option<T>)>, degraded: &mut Option<T>| {
+            match result {
+                Ok(reply) => Ok(reply),
+                Err((error, usable)) => {
+                    if usable.is_some() {
+                        *degraded = usable;
+                    }
+                    Err(error)
                 }
             }
         };
-        let repair = prompts::fill(prompts::REPAIR, &[("error", &error.to_string())]);
+        // Once the retries are spent, a degraded reply is better than none.
+        let last = |result: Result<T, StructuredError>, degraded: Option<T>| match result {
+            Ok(reply) => Ok(reply),
+            Err(error) => degraded.ok_or(error),
+        };
+        if self.port.supports_structured(self.agent).await {
+            let shape = Some(TurnShape {
+                tools: Some(Vec::new()),
+                schema: Some(ReplySchema {
+                    name: T::NAME.to_string(),
+                    text: T::SCHEMA.to_string(),
+                }),
+            });
+            let mut ask = prompt.to_string();
+            for _ in 0..2 {
+                // A failed constrained request is not final: the fenced path
+                // below is the fallback, whatever went wrong with it.
+                let Ok((outcome, _)) = self
+                    .main_turn_shaped(&ask, "orchestrator", shape.clone())
+                    .await
+                else {
+                    break;
+                };
+                match settle(read::<T>(&outcome), &mut degraded) {
+                    Ok(reply) => return Ok(Ok(reply)),
+                    Err(error) => {
+                        ask = prompts::repair(&error.to_string(), false);
+                        answered = Some(error);
+                    }
+                }
+            }
+            // The fenced path, once: a correction when the prompt was
+            // answered, the prompt itself when it never was.
+            let ask = match &answered {
+                Some(error) => prompts::repair(&error.to_string(), true),
+                None => prompt.to_string(),
+            };
+            let (outcome, _) = self
+                .main_turn_shaped(&ask, "orchestrator", no_tools)
+                .await?;
+            let result = settle(read::<T>(&outcome), &mut degraded);
+            return Ok(last(result, degraded));
+        }
+        let (outcome, _) = self
+            .main_turn_shaped(prompt, "orchestrator", no_tools.clone())
+            .await?;
+        let error = match settle(read::<T>(&outcome), &mut degraded) {
+            Ok(reply) => return Ok(Ok(reply)),
+            Err(error) => error,
+        };
+        let repair = prompts::repair(&error.to_string(), true);
         let (outcome, _) = self
             .main_turn_shaped(&repair, "orchestrator", no_tools)
             .await?;
-        Ok(parse_reply::<T>(&outcome.content))
+        let result = settle(read::<T>(&outcome), &mut degraded);
+        Ok(last(result, degraded))
     }
 
     /// Answer a sub-agent's question from the session, or `None` when the
@@ -524,12 +587,43 @@ impl Shared {
         }
     }
 
-    /// The registered tools the registry classifies read-only, plus the two
+    /// Ask the kernel which tools the main agent is offered, remember them,
+    /// and return the ones a plan step can name: everything offered except
+    /// the calls an agent makes to its supervisor or its user.
+    pub(crate) async fn refresh_offered_tools(&self) -> Vec<String> {
+        let offered = self.port.offered_tool_names(self.agent).await;
+        *self
+            .offered
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = offered;
+        self.plannable_tools()
+    }
+
+    /// The tools a plan step can name (see
+    /// [`refresh_offered_tools`](Self::refresh_offered_tools)). Before the
+    /// first plan this is every registered tool.
+    pub(crate) fn plannable_tools(&self) -> Vec<String> {
+        let offered = self
+            .offered
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let names = if offered.is_empty() {
+            self.port.tool_names()
+        } else {
+            offered
+        };
+        names
+            .into_iter()
+            .filter(|name| !COORDINATION_TOOLS.contains(&name.as_str()))
+            .collect()
+    }
+
+    /// The offered tools the registry classifies read-only, plus the two
     /// supervisor calls.
     pub(crate) fn read_only_tools(&self) -> Vec<String> {
         let mut tools: Vec<String> = self
-            .port
-            .tool_names()
+            .plannable_tools()
             .into_iter()
             .filter(|name| self.port.tool_is_read_only(name) == Some(true))
             .collect();
@@ -758,7 +852,7 @@ impl Shared {
         let mut reply = parse_reply::<StepReply>(&outcome.content);
         let mut tool_calls = outcome.tool_calls;
         if let (Err(error), Some(child)) = (&reply, agent) {
-            let repair = prompts::fill(prompts::REPAIR, &[("error", &error.to_string())]);
+            let repair = prompts::repair(&error.to_string(), true);
             if let Ok(repaired) = self
                 .bounded(
                     Some(self.config.child_budget.wall_time),
@@ -972,6 +1066,11 @@ impl Shared {
 
 /// Calls a supervised sub-agent can always make to its orchestrator.
 const SUPERVISOR_TOOLS: [&str; 2] = ["ask_parent", "spawn_agent"];
+/// Calls an agent makes to its supervisor or its user. They are not work a
+/// plan step can be made of, so a plan never names them: a step always has
+/// the supervisor calls, and questions for the user go through the
+/// orchestrator.
+pub(crate) const COORDINATION_TOOLS: [&str; 3] = ["ask_user", "ask_parent", "spawn_agent"];
 
 pub(crate) fn access_text(read_only: bool) -> &'static str {
     if read_only {

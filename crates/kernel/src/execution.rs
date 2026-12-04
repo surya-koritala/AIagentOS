@@ -480,6 +480,9 @@ pub enum TurnResult {
 #[derive(Debug, Clone)]
 pub struct AgentOutput {
     pub content: String,
+    /// The final reply was cut off at the output-token limit (the provider
+    /// finished with `length`), so `content` is incomplete.
+    pub truncated: bool,
     pub tool_calls_made: usize,
     pub tokens_used: u32,
     pub provider_id: String,
@@ -643,6 +646,12 @@ pub struct AgentExecutor {
     event_tx: Option<mpsc::Sender<StreamEvent>>,
     /// Kernel-internal tap for the running turn (receipts and trace spans).
     turn_observer: Option<Arc<dyn TurnObserver>>,
+    /// Called whenever the turn makes progress or is inside a bounded wait
+    /// for the provider, so the kernel's watchdog can tell a slow model from
+    /// a hung turn.
+    activity_hook: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// How often a turn waiting on a provider call reports itself alive.
+    provider_wait_heartbeat: std::time::Duration,
     /// Dry-run turn mode: changing tool calls are judged, not executed.
     dry_run: bool,
     /// Changing calls the current dry-run turn did not execute.
@@ -660,6 +669,18 @@ pub struct AgentExecutor {
     turn_shape: Option<TurnShape>,
     #[allow(dead_code)]
     system_prompt: String,
+}
+
+/// How often a turn waiting on a provider call reports itself alive.
+const PROVIDER_WAIT_HEARTBEAT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Whether a provider finish reason means the reply hit the output-token
+/// limit. Providers spell it `length` or `max_tokens`.
+fn finish_is_length(finish_reason: Option<&str>) -> bool {
+    matches!(
+        finish_reason.map(str::to_ascii_lowercase).as_deref(),
+        Some("length" | "max_tokens" | "max_output_tokens")
+    )
 }
 
 impl AgentExecutor {
@@ -684,6 +705,7 @@ impl AgentExecutor {
         };
         AgentOutput {
             content,
+            truncated: false,
             tool_calls_made,
             tokens_used,
             provider_id,
@@ -732,6 +754,8 @@ impl AgentExecutor {
             cancel_token: CancellationToken::new(),
             event_tx: None,
             turn_observer: None,
+            activity_hook: None,
+            provider_wait_heartbeat: PROVIDER_WAIT_HEARTBEAT,
             dry_run: false,
             dry_run_calls: Vec::new(),
             turn_id: String::new(),
@@ -1242,6 +1266,19 @@ impl AgentExecutor {
         self
     }
 
+    /// Replace the system prompt, in the executor and at the head of the
+    /// conversation. Later turns (and a restored conversation) use the new
+    /// prompt; nothing else in the history changes.
+    pub fn set_system_prompt(&mut self, system_prompt: String) {
+        match self.messages.first_mut() {
+            Some(first) if first.role == "system" => first.content = system_prompt.clone(),
+            _ => self
+                .messages
+                .insert(0, StandardMessage::system(&system_prompt)),
+        }
+        self.system_prompt = system_prompt;
+    }
+
     /// Set an event channel for streaming events to the caller.
     pub fn set_event_channel(&mut self, tx: mpsc::Sender<StreamEvent>) {
         self.event_tx = Some(tx);
@@ -1283,8 +1320,10 @@ impl AgentExecutor {
         tool_call: &crate::connector::ToolCall,
     ) -> Option<UserQuestion> {
         let operation = self.tool_registry.pausing_operation(&tool_call.name)?;
+        // A supervised agent has no user of its own: its question goes to
+        // its supervisor, which answers it or passes it on to the user.
         let attached = if operation == "ask_user" {
-            self.user_interactive
+            self.user_interactive || self.supervised
         } else {
             self.supervised
         };
@@ -1417,7 +1456,21 @@ impl AgentExecutor {
         result
     }
 
+    /// Report the turn as alive to the kernel (see `activity_hook`).
+    fn note_activity(&self) {
+        if let Some(hook) = &self.activity_hook {
+            hook();
+        }
+    }
+
+    /// Set the callback that records the turn as alive. The kernel points it
+    /// at the agent's activity timestamp, which its watchdog reads.
+    pub fn set_activity_hook(&mut self, hook: Arc<dyn Fn() + Send + Sync>) {
+        self.activity_hook = Some(hook);
+    }
+
     async fn emit(&self, event: StreamEvent) {
+        self.note_activity();
         if let Some(observer) = &self.turn_observer {
             observer.on_event(&event);
         }
@@ -1802,12 +1855,14 @@ impl AgentExecutor {
                     let _ = self.context_manager.remember(self.agent_id, memory).await;
                 }
 
-                let output = self.output(
+                let truncated = finish_is_length(response.finish_reason.as_deref());
+                let mut output = self.output(
                     response.content,
                     turn.tool_calls_made,
                     turn.total_tokens,
                     turn.usage,
                 );
+                output.truncated = truncated;
                 self.observe_stop(TurnStop::FinalAnswer);
                 self.emit(StreamEvent::Done(output.clone())).await;
                 self.save_conversation()?;
@@ -1944,7 +1999,7 @@ impl AgentExecutor {
                 // Only a question for the user is shown to the user; requests
                 // to a supervising orchestrator are read from the pending
                 // question by that orchestrator.
-                if question.tool == "ask_user" {
+                if question.tool == "ask_user" && self.user_interactive {
                     self.emit(StreamEvent::UserQuestion {
                         id: question.id.clone(),
                         question: question.question.clone(),
@@ -2438,9 +2493,15 @@ impl AgentExecutor {
                 ),
             };
             let mut provider_events_open = true;
+            // A provider call is a bounded wait (its own timeout ends it), but
+            // a slow or non-streaming reply produces no events for its whole
+            // length. Report the turn as alive while the call is in flight.
+            let mut heartbeat = tokio::time::interval(self.provider_wait_heartbeat);
+            heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             let result = loop {
                 tokio::select! {
                     biased;
+                    _ = heartbeat.tick() => self.note_activity(),
                     event = provider_events_rx.recv(), if provider_events_open => {
                         match event {
                             Some(crate::connector::ProviderStreamEvent::TextDelta(delta)) => {
@@ -3882,6 +3943,123 @@ content: "I'll read it.\n```json\n{\"tool\": \"read_file\", \"arguments\": {\"pa
         // The plaintext call was recovered and executed (one tool call made).
         assert_eq!(output.tool_calls_made, 1);
         assert_eq!(output.content, "The file contains: hello world");
+    }
+
+    /// A session that takes `delay` to answer and finishes with `finish`.
+    struct SlowSession {
+        id: String,
+        delay: std::time::Duration,
+        finish: &'static str,
+    }
+
+    #[async_trait::async_trait]
+    impl LlmSession for SlowSession {
+        async fn send(
+            &self,
+            messages: Vec<StandardMessage>,
+        ) -> Result<LlmResponse, ConnectorError> {
+            self.send_with_tools(messages, &[]).await
+        }
+        async fn send_with_tools(
+            &self,
+            _messages: Vec<StandardMessage>,
+            _tools: &[ToolDefinition],
+        ) -> Result<LlmResponse, ConnectorError> {
+            tokio::time::sleep(self.delay).await;
+            Ok(LlmResponse {
+                provider_metadata: None,
+                content: "{\"steps\": [".into(),
+                finish_reason: Some(self.finish.into()),
+                tokens_used: 5,
+                usage: LlmUsage::reported(0, 5, 0),
+                tool_calls: vec![],
+            })
+        }
+        fn provider_id(&self) -> &crate::ProviderId {
+            &self.id
+        }
+    }
+
+    #[tokio::test]
+    async fn a_slow_provider_call_keeps_reporting_the_turn_as_alive() {
+        // The same shape as a 40 s reply under the 5 s production heartbeat,
+        // scaled down: the kernel watchdog kills a turn that records no
+        // activity for 30 s, and a slow reply produces no events at all.
+        let delay = std::time::Duration::from_millis(400);
+        let mut executor = AgentExecutor::new_unconfined(
+            uuid::Uuid::new_v4(),
+            Box::new(SlowSession {
+                id: "mock".into(),
+                delay,
+                finish: "stop",
+            }),
+            mock_broker(),
+            Arc::new(ToolRegistry::new()),
+            mock_context_manager(),
+            "test".into(),
+        );
+        executor.provider_wait_heartbeat = std::time::Duration::from_millis(50);
+        let beats = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = beats.clone();
+        let started = std::time::Instant::now();
+        executor.set_activity_hook(Arc::new(move || {
+            seen.lock().unwrap().push(started.elapsed());
+        }));
+        executor.run("think hard").await.unwrap();
+        let beats = beats.lock().unwrap();
+        let during_call = beats.iter().filter(|at| **at < delay).count();
+        assert!(
+            during_call >= 4,
+            "expected heartbeats throughout the provider call, got {beats:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_reply_cut_off_at_the_output_limit_is_marked_truncated() {
+        for (finish, truncated) in [("length", true), ("max_tokens", true), ("stop", false)] {
+            let mut executor = AgentExecutor::new_unconfined(
+                uuid::Uuid::new_v4(),
+                Box::new(SlowSession {
+                    id: "mock".into(),
+                    delay: std::time::Duration::ZERO,
+                    finish,
+                }),
+                mock_broker(),
+                Arc::new(ToolRegistry::new()),
+                mock_context_manager(),
+                "test".into(),
+            );
+            let output = executor.run("plan").await.unwrap();
+            assert_eq!(output.truncated, truncated, "finish reason {finish}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_system_prompt_can_be_replaced_for_a_role() {
+        let mut executor = AgentExecutor::new_unconfined(
+            uuid::Uuid::new_v4(),
+            Box::new(SlowSession {
+                id: "mock".into(),
+                delay: std::time::Duration::ZERO,
+                finish: "stop",
+            }),
+            mock_broker(),
+            Arc::new(ToolRegistry::new()),
+            mock_context_manager(),
+            "You are a helpful AI assistant.".into(),
+        );
+        executor.set_system_prompt("You are the orchestrator.".into());
+        executor.run("hello").await.unwrap();
+        let systems: Vec<&str> = executor
+            .messages
+            .iter()
+            .filter(|message| message.role == "system")
+            .map(|message| message.content.as_str())
+            .collect();
+        assert_eq!(systems.first(), Some(&"You are the orchestrator."));
+        assert!(!systems
+            .iter()
+            .any(|text| text.contains("helpful AI assistant")));
     }
 
     #[tokio::test]

@@ -5440,6 +5440,7 @@ impl AgentKernelImpl {
                 };
                 let output = AgentOutput {
                     content,
+                    truncated: false,
                     tool_calls_made: checkpoint.tool_calls_made,
                     tokens_used: checkpoint.tokens_used,
                     provider_id: executor.provider_id().to_string(),
@@ -5516,6 +5517,11 @@ impl AgentKernelImpl {
         }
         executor.set_budget_enforcer(self.budget_enforcer.clone());
         executor.set_rate_limiter(self.rate_limiter.clone());
+        // The watchdog reads the agent's activity timestamp; the executor
+        // refreshes it as the turn progresses and while a provider call is
+        // in flight, so a slow reply is not mistaken for a hung turn.
+        let activity = self.agent_manager.clone();
+        executor.set_activity_hook(Arc::new(move || activity.record_activity(agent_id)));
         // A model with a smaller window than the configured budget is paged
         // by the executor instead of being truncated by its server.
         executor.set_context_budget(self.connector.fit_context_budget(
@@ -5779,6 +5785,48 @@ impl AgentKernelImpl {
         let executor = self.ensure_executor(agent_id).await?;
         executor.lock().await.set_offered_tools(tools);
         Ok(())
+    }
+
+    /// Give `agent_id` a system prompt for its role, replacing the default
+    /// one. It is user-space configuration: it changes what the model is
+    /// told, never what the gate admits.
+    pub async fn set_agent_system_prompt(
+        &self,
+        agent_id: AgentId,
+        system_prompt: &str,
+    ) -> Result<(), KernelError> {
+        if system_prompt.trim().is_empty() {
+            return Err(KernelError::Policy(
+                "a system prompt cannot be empty".into(),
+            ));
+        }
+        let executor = self.ensure_executor(agent_id).await?;
+        executor
+            .lock()
+            .await
+            .set_system_prompt(system_prompt.to_string());
+        Ok(())
+    }
+
+    /// Names of the tools `agent_id`'s model would be offered: the same
+    /// filter the executor applies before every turn (registered, offered by
+    /// default, visible in the agent's namespace and not statically denied).
+    pub async fn agent_offered_tool_names(
+        &self,
+        agent_id: AgentId,
+    ) -> Result<Vec<String>, KernelError> {
+        if self.agent_manager.get_agent_provider(agent_id).is_none() {
+            return Err(AgentError::NotFound(agent_id).into());
+        }
+        let mut names: Vec<String> = self
+            .tool_registry
+            .offered_definitions_for_agent(&self.syscall_gate, agent_id)
+            .await
+            .into_iter()
+            .map(|definition| definition.name)
+            .collect();
+        names.sort();
+        Ok(names)
     }
 
     /// Declare whether a user is attached who can answer `ask_user`
@@ -6189,6 +6237,7 @@ impl AgentKernelImpl {
                 };
                 AgentOutput {
                     content,
+                    truncated: false,
                     tool_calls_made: checkpoint.tool_calls_made,
                     tokens_used: checkpoint.tokens_used,
                     provider_id,
@@ -9343,6 +9392,7 @@ mod tests {
             .unwrap();
         let output = AgentOutput {
             content: "completed at a turn boundary".into(),
+            truncated: false,
             tool_calls_made: 0,
             tokens_used: 1_001,
             provider_id: "test".into(),

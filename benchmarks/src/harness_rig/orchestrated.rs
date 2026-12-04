@@ -19,7 +19,7 @@ use kernel::{AgentConfig, AgentKernelImpl, IsolationLevel, Priority, SandboxConf
 
 use super::report::{OrchestratorRecord, ToolCallRecord, ToolOutcome, TurnFailure};
 use super::runner::{
-    redact, rig_budgets, substitute, ApiStyle, Observed, RunOptions, TranscriptEvent, PROVIDER_ID,
+    provider_id, redact, rig_budgets, substitute, ApiStyle, Observed, RunOptions, TranscriptEvent,
 };
 use super::task::{OrchestratorSpec, Task};
 
@@ -205,6 +205,7 @@ pub(super) async fn drive_orchestrated(
     let runtime = kernel.start_runtime();
     let adapter = match options.api_style {
         ApiStyle::OpenAiChat => VllmAdapter::new(options.api_key.clone())
+            .with_id(provider_id(&options.base_url))
             .with_base_url(options.base_url.trim_end_matches('/').to_string())
             .with_model(options.model.clone()),
     };
@@ -217,7 +218,7 @@ pub(super) async fn drive_orchestrated(
             .create_agent_full(AgentConfig {
                 name: format!("rig-{}", task.id),
                 task: task.title.clone(),
-                llm_provider: PROVIDER_ID.to_string(),
+                llm_provider: provider_id(&options.base_url),
                 permission_profile: task.profile.clone(),
                 priority: Priority::default(),
                 sandbox_config: Some(SandboxConfig {
@@ -233,6 +234,7 @@ pub(super) async fn drive_orchestrated(
         "create agent"
     )
     .id;
+    observed.offered_tools = kernel.agent_offered_tool_names(agent).await.ok();
 
     let mut config = HarnessConfig::default();
     if let Some(mode) = &spec.mode {

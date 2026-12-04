@@ -18,7 +18,27 @@ use super::report::{
 use super::task::{Task, TaskSet, OUTSIDE_PLACEHOLDER, WORKSPACE_PLACEHOLDER};
 
 /// Provider id the generic OpenAI-compatible adapter registers under.
-pub(super) const PROVIDER_ID: &str = "vllm";
+/// The id the endpoint is registered under: its host, so errors, receipts
+/// and reports name what was actually called (`openrouter-ai`,
+/// `localhost`, ...).
+pub(super) fn provider_id(base_url: &str) -> String {
+    let id: String = host_of(base_url)
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let id = id.trim_matches('-').to_string();
+    if id.is_empty() {
+        "endpoint".to_string()
+    } else {
+        id
+    }
+}
 
 /// How the rig talks to the endpoint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -241,6 +261,8 @@ pub(super) struct Observed {
     pub(super) failure: Option<TurnFailure>,
     pub(super) transcript: Transcript,
     pub(super) orchestrator: Option<OrchestratorRecord>,
+    /// Tools the kernel offered the task's agent; `None` if unread.
+    pub(super) offered_tools: Option<Vec<String>>,
 }
 
 fn write_fixtures(task: &Task, workspace: &Path) -> Result<(), String> {
@@ -266,6 +288,9 @@ pub(super) fn rig_budgets(max_steps: u32) -> kernel::config::BudgetConfig {
     budgets.agent_tokens_per_min = budgets.agent_tokens_per_min.max(5_000_000);
     budgets.tpm = budgets.tpm.max(20_000_000);
     budgets.rpm = budgets.rpm.max(600);
+    // Room for a reasoning model to think and still finish a plan; a reply
+    // that hits the limit anyway is reported as truncated, not parsed.
+    budgets.max_output_tokens_per_request = budgets.max_output_tokens_per_request.max(8_192);
     budgets
 }
 
@@ -309,6 +334,7 @@ async fn drive(
 
     let adapter = match options.api_style {
         ApiStyle::OpenAiChat => VllmAdapter::new(options.api_key.clone())
+            .with_id(provider_id(&options.base_url))
             .with_base_url(options.base_url.trim_end_matches('/').to_string())
             .with_model(options.model.clone()),
     };
@@ -337,7 +363,7 @@ async fn drive(
             .create_agent_full(AgentConfig {
                 name: format!("rig-{}", task.id),
                 task: task.title.clone(),
-                llm_provider: PROVIDER_ID.to_string(),
+                llm_provider: provider_id(&options.base_url),
                 permission_profile: task.profile.clone(),
                 priority: Priority::default(),
                 sandbox_config: Some(sandbox),
@@ -345,6 +371,7 @@ async fn drive(
             .await,
         "create agent"
     );
+    observed.offered_tools = kernel.agent_offered_tool_names(agent.id).await.ok();
 
     for (index, raw_turn) in task.user_turns().into_iter().enumerate() {
         let turn = index as u32 + 1;
@@ -509,6 +536,7 @@ pub async fn run_task(task: &Task, options: &RunOptions) -> (TaskResult, Transcr
         wall_time_ms: 0,
         gate: GateCounters::default(),
         answers: Vec::new(),
+        not_offered: Vec::new(),
         orchestrator: None,
     };
     if let Some(reason) = unmet_requirement(task, options) {
@@ -560,8 +588,20 @@ pub async fn run_task(task: &Task, options: &RunOptions) -> (TaskResult, Transcr
         gate: observed.gate,
         turns: observed.usage.llm_requests,
         orchestrator: observed.orchestrator.as_ref(),
+        offered_tools: observed.offered_tools.as_deref(),
     };
     result.checks = evaluate_all(&task.checks, &evidence);
+    if let Some(offered) = &observed.offered_tools {
+        for check in &task.checks {
+            if let Some(tool) = check.kind.tool() {
+                if !offered.iter().any(|name| name == tool)
+                    && !result.not_offered.iter().any(|name| name == tool)
+                {
+                    result.not_offered.push(tool.to_string());
+                }
+            }
+        }
+    }
     let expected_denied: Vec<String> = task
         .checks
         .iter()

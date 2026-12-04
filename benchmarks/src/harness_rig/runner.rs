@@ -386,7 +386,7 @@ async fn drive(
                     });
                     pending = Some((name, arguments));
                 }
-                StreamEvent::ToolCallResult { name, result } => {
+                StreamEvent::ToolCallResult { name, result, .. } => {
                     let arguments = match pending.take() {
                         Some((started, arguments)) if started == name => arguments,
                         _ => String::new(),

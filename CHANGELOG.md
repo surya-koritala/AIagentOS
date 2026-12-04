@@ -10,6 +10,70 @@ moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
 
+- Capability-aware model router (#469): providers now describe each model,
+  and the runtime adapts to what a model can do instead of assuming a cloud
+  model. Provider-neutral; no vendor code is linked. Verified with local HTTP
+  mocks only: **no preset has been exercised against a live server**.
+  - `ProviderCapabilities` gains `context_window`, `max_output_tokens`,
+    `forced_tool_choice`, `json_schema_output` and `reasoning_content` (all
+    optional on the wire, so stored values are unchanged). `ModelInfo { id,
+    context_window, capabilities, source }` reports them per model, with
+    `source` one of `discovered`, `configured` or `default`.
+    `LlmProviderAdapter` gains `list_models()` (default: empty) and
+    `model_info(model_id)`; `LlmSession` gains `model_info()`.
+  - Model discovery: `GET {base}/models` for OpenAI-compatible endpoints (the
+    vLLM, llama.cpp, OpenRouter and Glyd field names, plus llama.cpp's
+    `/props`), and `/api/tags` + `/api/show` for Ollama. Discovery failure is
+    never fatal.
+  - New `llm_provider = "openai-compatible"` and the presets `glyd`,
+    `openrouter` and `llamacpp`, configured under a new `[provider]` table
+    (`base_url`, `api_key_env`, `tool_mode`, `max_offered_tools`,
+    `core_tools`) with `[provider.capabilities]` overrides that always win
+    over discovered values. `vllm` keeps working and also honours `base_url`.
+    When the local Glyd server is not listening, the error says so and how to
+    start it.
+  - **Behaviour change:** when a model's context window is known and the
+    agent's context budget does not fit in it, the budget is clamped (logged,
+    and audited as `context_budget_clamped`) so old turns are paged out by the
+    executor rather than truncated by the server. The executor budgets in
+    serialized bytes, so the window is converted with
+    `[provider] context_bytes_per_token` (default 3, an assumption that is not
+    calibrated against a live model; 1 can never overrun). If the offered tool
+    definitions alone do not fit, the turn fails with a `context pressure`
+    error before any provider request. For Ollama a configured
+    `context_window` is sent as `num_ctx`.
+  - **Behaviour change:** the interactive `starlings` CLI now uses the same
+    resilient connector session as the server, so the tool tiers, the tool
+    limit, reasoning handling, failover and the context clamp apply to it. It
+    still checks that the provider is reachable before the first prompt.
+  - **Behaviour change:** opening an agent session against vLLM, Ollama or an
+    OpenAI-compatible endpoint makes one bounded discovery request first.
+  - Tool calling has three tiers, chosen from the model's capabilities or
+    forced with `tool_mode = "auto" | "native" | "json-schema" | "prompt"`:
+    native tools; a new constrained-output tier (`response_format` JSON
+    schema of "final answer or one tool call", converted into an ordinary
+    tool call); and the existing plaintext prompt.
+    `UsageTelemetry` counts `native_tool_requests`,
+    `json_schema_tool_requests` and `prompt_tool_requests`, and
+    `ProviderToolDegradation` names the tier. Every tier goes through the
+    syscall gate.
+  - **Behaviour change:** reasoning is no longer user-visible or executable:
+    leading `<think>` blocks are removed from replies and streamed deltas,
+    `reasoning_content` is not read, and a plaintext tool call found only
+    inside a reasoning block is not executed.
+  - **Behaviour change:** the shared OpenAI-shaped parser (and the Ollama
+    adapter) accepts tool arguments as an object, a tool call without an `id`
+    or `type`, text-part `content`, and reports `finish_reason` as
+    `tool_calls` whenever calls are present. vLLM's non-streaming path now
+    uses this parser.
+  - **Behaviour change:** the CLI and server offer at most `max_offered_tools`
+    (default 25) tool definitions per request; `core_tools` are kept and the
+    rest are named in a short note. Loading a hidden tool's schema on demand
+    is not implemented.
+  - `starlings models [--config <file>] [--json]` lists the configured
+    provider's models and capabilities without booting a kernel.
+  - Code that builds `ProviderToolDegradation` with a struct literal must add
+    `tier`; code that matches `ConfigLoadError` exhaustively gains `Provider`.
 - General agent loop (#468): the executor's limits are now configurable and
   its stops are informative.
   - `[budgets]` gains `max_steps` (model rounds per turn, default 10 as

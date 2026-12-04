@@ -10,6 +10,48 @@ moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
 
+- Conversation protocol on the server, an ACP agent, and one runtime for every
+  surface (#488, #487). Verified with a scripted in-process model only: **no
+  live model has been run, the ACP agent has not been validated against a real
+  ACP client, and the desktop shell was not compiled**.
+  - Protocol 2 gains a conversation layer (12 operations; fixtures are now 100
+    v1 / 144 v2): `thread_start` / `thread_resume` / `thread_fork` /
+    `thread_list`, `turn_start` / `turn_attach` / `turn_steer` /
+    `turn_interrupt` / `turn_status`, `server_request_answer`, and
+    `thread_files_list` / `thread_files_read`. A turn streams typed, sequenced
+    items and runs detached from its connection, so a client can re-attach.
+    See `docs/PROTOCOL.md`.
+  - Server-initiated requests: `user_question`, `tool_approval` and
+    `plan_approval`, each with an id, a timeout and a stated timeout policy,
+    delivered again after a reconnect (not after a server restart). The turn
+    pauses only for the kinds the client declared it can answer; a client that
+    declares nothing gets the previous headless behaviour. Only the user who
+    started the turn, an administrator of its tenant, or the system operator
+    may answer; `approve_tool_call` stays off the wire and off MCP.
+  - New crate `starlings-harness-server` hosts the conversation hub and the
+    orchestrator per thread (`turn_start` mode `direct`, `orchestrate` or
+    `auto`); `starlings-server` installs it. Session files are readable over
+    the wire. The orchestrator is not available to a remote kernel client.
+  - SDK: `ThreadClient`, `TurnStream`, `TurnEvent`, `TurnOptions` and matching
+    `KernelClient` methods. `KernelClient` is otherwise unchanged.
+  - The `starlings` CLI no longer builds its own `AgentExecutor`; it runs on
+    the conversation hub, so direct turns use the kernel's `send_message` path
+    (budgets, receipts, memory, gate). REPL, `-c`, pipe and `--conversation`
+    are kept, and `--orchestrate --conversation <id>` resumes a run in a new
+    process. Behaviour changes: `--conversation` takes a thread (agent) id;
+    the interactive REPL now asks before a tool call that needs approval;
+    `/plan` and `/learn` are gone; the CLI no longer adds README or manifest
+    excerpts to the system prompt.
+  - `starlings acp`: an Agent Client Protocol (version 1) agent on stdio. See
+    `docs/ACP.md`.
+  - `starlings-tui` gains a conversation view (`t`): tool calls with status,
+    questions, approvals, reports and plan decisions, steering and interrupt.
+  - Desktop: turn commands and item forwarding in the Rust backend; the Svelte
+    UI does not use them yet.
+  - `docs/PARITY.md` is generated from each surface's `surface_capabilities()`
+    and checked by `tests/src/surface_parity.rs`. Rewind, dry-run, skills and
+    computer-control visibility are pending on every surface.
+
 - Signed run receipts (#480) and OpenTelemetry GenAI spans (#481). Verified
   with scripted in-process providers and local mock collectors only: **no live
   model run and no real collector has been exercised**.

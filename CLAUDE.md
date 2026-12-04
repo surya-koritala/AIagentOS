@@ -49,7 +49,8 @@ crates/
   adapters/    # LLM provider adapters (Azure OpenAI, OpenAI, Anthropic, local Ollama)
   resources/   # Resource providers (filesystem, network, application)
   harness/     # User-space orchestrator (package `starlings-harness`): understand → plan → report → approval
-  cli/         # `starlings` binary — headless terminal client
+  harness-server/ # Conversation hub (package `starlings-harness-server`): hosts threads/turns/server requests and the orchestrator for every surface
+  cli/         # `starlings` binary — terminal client on the conversation hub; also `starlings acp`
   tauri-app/   # Desktop app (Rust backend + Svelte/Vite frontend)
 tests/         # Property-based + e2e tests (proptest, wiremock); package name `integration-tests`
 benchmarks/    # OS-level benchmarks + SWE-bench harness
@@ -97,6 +98,17 @@ When adding a new tool, **classify it in `syscall_gate::classify_tool`** so it i
 ```bash
 cargo test --package starlings-harness
 cargo run --package starlings-cli -- --orchestrate
+```
+
+### Conversation protocol (one runtime for every surface)
+
+Threads, turns, typed items and server requests (`user_question`, `tool_approval`, `plan_approval`) are wire types in `crates/kernel/src/conversation.rs` (protocol 2; see `docs/PROTOCOL.md`). The kernel authorizes each operation and routes it to a registered `ConversationHost`; the host is `harness_server::ConversationHub` in `crates/harness-server`, which is user space because it runs `harness::Orchestrator` for orchestrated turns. `starlings-server` installs the hub for wire clients (SDK `ThreadClient`, TUI, desktop). **The `starlings` CLI no longer builds its own `AgentExecutor`**: it installs the same hub in process and drives it through `crates/cli/src/session.rs::run_turn`, so a direct turn is the kernel's `send_message` path with its budgets, receipts and gate. `starlings acp` (`crates/cli/src/acp/`, ACP protocol version 1, see `docs/ACP.md`) is another client of the hub.
+
+Rules that must hold: a turn pauses to ask only for the request kinds its client declared (`ClientCapabilities`; all-false is the unchanged headless behaviour); only `conversation::authorize_answer` decides who may answer, and `approve_tool_call` stays off the wire and off MCP so an agent can never approve its own call; an approved call still goes through `authorize_and_acquire_call`. Each surface crate exports `surface_capabilities()`; `tests/src/surface_parity.rs` renders `docs/PARITY.md` from them (regenerate with `STARLINGS_UPDATE_PARITY=1`).
+
+```bash
+cargo test --package starlings-harness-server     # wire, authorization, reconnect, orchestrator-over-wire
+cargo test --package starlings-cli --test acp
 ```
 
 ### Linux → Starlings mapping (load-bearing convention)

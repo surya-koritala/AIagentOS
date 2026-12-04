@@ -252,6 +252,17 @@ has been reported and records that in `decisions.md`.
 `starlings --orchestrate` (or `enabled = true`) routes the session through the
 orchestrator; the direct agent loop stays the default.
 
+The orchestrator is hosted per thread by the conversation hub
+(`crates/harness-server`), the same runtime `starlings-server` installs for
+wire clients. The CLI drives it in process; the TUI, the SDK and the ACP
+agent drive it through `turn_start` with mode `orchestrate` or `auto` (see
+[PROTOCOL.md](PROTOCOL.md#conversation-layer)). Session files are readable
+over the wire with `thread_files_list` / `thread_files_read`.
+
+`--orchestrate --conversation <thread id>` attaches to a stored run and
+resumes it, including in a new process: the report is shown and the approval
+is asked again.
+
 - Interactive: batched questions are asked with the same rendering as
   `ask_user`; the report is printed, then `approve/changes/reject ›`. Type `a`,
   `c <what to change>` or `r`. A bare "yes" or "no" is refused as ambiguous.
@@ -286,7 +297,9 @@ Everything that involves a real model:
 - token cost, latency and behaviour under the default rate limits;
 - the live-model rig (`benchmarks/harness`) has no orchestrator tasks.
 
-Also not done: resuming an orchestrated run across CLI invocations (the CLI
-creates a new agent each time; the harness itself resumes, see
-`a_run_waiting_for_approval_resumes_after_a_restart`), and any surface other
-than the CLI (TUI, desktop, server wire protocol).
+Also not done: a desktop view of an orchestrated run (the Tauri commands
+exist but the Svelte UI does not call them, and the desktop shell is not
+compiled in the default workspace run), and an orchestrator driven by a
+remote kernel client. Resuming across CLI invocations is covered by
+`an_orchestrated_conversation_resumes_in_a_new_process`; the server wire
+protocol and the TUI by `crates/harness-server/tests`.

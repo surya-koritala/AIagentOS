@@ -5,6 +5,7 @@
 //!   starlings --version              # Print the exact build version and exit
 //!   starlings --conversation ID      # Resume conversation
 //!   starlings -c "do something"      # One-shot command
+//!   starlings --dry-run -c "..."     # Plan only: no changing tool executes
 //!   echo "text" | starlings "prompt" # Pipe mode
 
 use std::io::{self, BufRead, Read, Write};
@@ -13,11 +14,15 @@ use std::sync::Arc;
 use kernel::config::Config;
 use kernel::connector::AgentConnector;
 use kernel::execution::{AgentExecutor, AgentOutput, StreamEvent, TurnResult, UserQuestion};
+use kernel::file_checkpoints::RewindOptions;
 use kernel::resources::ResourceBroker;
 use kernel::KernelError;
 use kernel::{AgentConfig, AgentKernelImpl, Priority};
 use starlings_cli::providers::register_providers;
 use starlings_cli::questions::{render_question, resolve_answer};
+use starlings_cli::rewind::{
+    latest_turn_start, parse as parse_rewind, render_checkpoints, render_report, RewindCommand,
+};
 use tokio::sync::mpsc;
 
 mod logging;
@@ -49,12 +54,15 @@ USAGE:
   starlings \"prompt\"                 One-shot prompt (also reads piped stdin)
   starlings -c \"do something\"        One-shot command
   starlings --conversation ID        Resume a stored conversation
+  starlings --dry-run -c \"...\"       Plan only: read-only tools run, no changing tool executes
   starlings policy <ARGS...>         Validate or dry-run a policy document (offline)
   starlings models [--json]          List the provider's models and capabilities
 
 OPTIONS:
   -c <COMMAND>                   Run one command and exit
   --conversation <ID>            Resume conversation <ID>
+  --dry-run                      Judge changing tool calls instead of executing them;
+                                 the output ends with a table of what would have happened
   -h, --help                     Print this help and exit
   -V, --version                  Print the exact build version and exit
 
@@ -65,7 +73,15 @@ canonical operator client for an already-running kernel.";
 /// Options `starlings` understands. Anything else beginning with `-` is a usage
 /// error: without this the argument fell through and was treated as a prompt,
 /// so a typo booted the kernel and persisted an agent row.
-const KNOWN_FLAGS: [&str; 6] = ["-c", "--conversation", "-h", "--help", "-V", "--version"];
+const KNOWN_FLAGS: [&str; 7] = [
+    "-c",
+    "--conversation",
+    "--dry-run",
+    "-h",
+    "--help",
+    "-V",
+    "--version",
+];
 
 /// First unrecognized option in `argv`, if any. `-c` and `--conversation`
 /// consume the following value, which may itself begin with `-`.
@@ -136,6 +152,11 @@ fn handle_slash(cmd: &str, executor: &AgentExecutor, kernel: &AgentKernelImpl) -
             println!("  /id          Show conversation ID");
             println!("  /history     List saved conversations");
             println!("  /usage       Show token usage and cost");
+            println!("  /checkpoints List file checkpoints of this conversation");
+            println!("  /rewind [ID] [--files|--conversation|--both] [--force]");
+            println!("               Restore files and/or fork the conversation to before step ID");
+            println!("               (default: the start of the latest turn, both)");
+            println!("  /undo        Undo the last changing step (files)");
             println!("  /learn T C   Add correction rule (trigger → correction)");
             println!("  /help        This message\x1b[0m");
             true
@@ -146,6 +167,82 @@ fn handle_slash(cmd: &str, executor: &AgentExecutor, kernel: &AgentKernelImpl) -
         }
         _ => false,
     }
+}
+
+/// Handle `/checkpoints`, `/rewind` and `/undo`. Returns true if handled.
+///
+/// These call the kernel's rewind API as the operator; they are not tools
+/// and never pass through the model.
+async fn handle_rewind(
+    input: &str,
+    executor: &mut AgentExecutor,
+    kernel: &AgentKernelImpl,
+) -> bool {
+    let command = match parse_rewind(input) {
+        Ok(Some(command)) => command,
+        Ok(None) => return false,
+        Err(usage) => {
+            println!("\x1b[90m{usage}\x1b[0m");
+            return true;
+        }
+    };
+    let agent = executor.agent_id;
+    let conversation = executor.conversation_id.clone();
+    let checkpoints = kernel.list_checkpoints(agent, Some(&conversation));
+    let result = match command {
+        RewindCommand::List => {
+            print!("\x1b[90m{}\x1b[0m", render_checkpoints(&checkpoints));
+            return true;
+        }
+        RewindCommand::Undo { force } => {
+            kernel
+                .undo_last_step(
+                    agent,
+                    Some(&conversation),
+                    RewindOptions {
+                        force,
+                        preview: false,
+                    },
+                )
+                .await
+        }
+        RewindCommand::Rewind { to, scope, force } => {
+            let Some(to) = to.or_else(|| latest_turn_start(&checkpoints)) else {
+                println!("\x1b[90mNo checkpoints in this conversation.\x1b[0m");
+                return true;
+            };
+            kernel
+                .rewind(
+                    agent,
+                    &conversation,
+                    to,
+                    scope,
+                    RewindOptions {
+                        force,
+                        preview: false,
+                    },
+                )
+                .await
+        }
+    };
+    match result {
+        Ok(report) => {
+            if let Some(fork) = &report.conversation {
+                // This session owns its executor: continue from the fork.
+                match kernel.context_manager.load_conversation(&fork.forked) {
+                    Ok(messages) => executor.restore_history(fork.forked.clone(), messages),
+                    Err(error) => {
+                        eprintln!(
+                            "\x1b[31m  Could not load the forked conversation: {error}\x1b[0m"
+                        )
+                    }
+                }
+            }
+            print!("\x1b[90m{}\x1b[0m", render_report(&report));
+        }
+        Err(error) => eprintln!("\x1b[31m  Rewind failed: {error}\x1b[0m"),
+    }
+    true
 }
 
 #[tokio::main]
@@ -286,6 +383,12 @@ async fn main() {
     );
 
     executor.set_context_budget(context_budget);
+    // `--dry-run`: the model plans and inspects, but no changing tool runs.
+    let dry_run = args.iter().any(|argument| argument == "--dry-run");
+    executor.set_dry_run(dry_run);
+    if dry_run {
+        eprintln!("\x1b[90mDry run: changing tool calls are judged, not executed.\x1b[0m");
+    }
 
     if let Some(ref conv_id) = conversation_id {
         executor = executor.with_conversation(conv_id);
@@ -356,6 +459,9 @@ async fn main() {
             continue;
         }
 
+        if handle_rewind(input, &mut executor, &kernel).await {
+            continue;
+        }
         if handle_slash(input, &executor, &kernel) {
             continue;
         }

@@ -1866,3 +1866,30 @@ async fn kernel_dry_run_turn_changes_nothing_and_is_marked_in_the_receipt() {
         "now for real"
     );
 }
+
+#[tokio::test]
+async fn erasing_an_agent_removes_its_checkpoints_and_content() {
+    let (kernel, agent) = kernel_with_agent("elevated").await;
+    let root = workspace(&kernel, agent);
+    std::fs::write(root.join("a.txt"), "before").unwrap();
+    install_script(
+        &kernel,
+        agent,
+        vec![
+            Ok(tool_call(
+                "c1",
+                "write_file",
+                json!({"path": "a.txt", "content": "after"}),
+            )),
+            Ok(text("done")),
+        ],
+    );
+    kernel.send_message(agent, "change it").await.unwrap();
+    assert_eq!(kernel.list_checkpoints(agent, None).len(), 1);
+    assert!(kernel.checkpoint_store().stats().blob_bytes > 0);
+
+    kernel.erase_agent_data(agent).await.unwrap();
+
+    assert!(kernel.list_checkpoints(agent, None).is_empty());
+    assert_eq!(kernel.checkpoint_store().stats().blob_bytes, 0);
+}

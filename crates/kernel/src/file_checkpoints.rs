@@ -94,7 +94,7 @@ pub struct CheckpointId(pub u64);
 
 impl std::fmt::Display for CheckpointId {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "{}", self.0)
+        std::fmt::Display::fmt(&self.0, formatter)
     }
 }
 

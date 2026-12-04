@@ -3288,6 +3288,7 @@ impl AgentKernelImpl {
                 .map_or(0, crate::storage::BackupErasureGuard::deleted_count);
             crash_live_erasure_after_step_for_test("agent.backups_purged");
             self.prepare_live_agent_for_erasure(agent_id).await?;
+            self.rewind.store.purge_agent(agent_id);
             crash_live_erasure_after_step_for_test("agent.live_resources_removed");
             let receipt = self
                 .context_manager
@@ -3397,6 +3398,7 @@ impl AgentKernelImpl {
             let agent_ids = self.context_manager.list_agents_for_tenant(tenant_id)?;
             for agent_id in agent_ids {
                 self.prepare_live_agent_for_erasure(agent_id).await?;
+                self.rewind.store.purge_agent(agent_id);
             }
             crash_live_erasure_after_step_for_test("tenant.live_agents_removed");
             let receipt = self
@@ -3893,6 +3895,7 @@ impl AgentKernelImpl {
         let _ = self.cleanup_agent_resources(agent_id).await;
         self.agent_manager.purge_agent(agent_id);
         self.syscall_gate.purge_agent_stats(agent_id);
+        self.rewind.store.purge_agent(agent_id);
         let _ = self.context_manager.purge_agent_data(agent_id);
         self.lifecycle_locks.remove(&agent_id);
     }

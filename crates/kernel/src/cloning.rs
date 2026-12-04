@@ -649,6 +649,7 @@ impl Drop for AbortClone<'_> {
         kernel.budget_enforcer.unregister_agent(self.child);
         kernel.observability.purge_agent(self.child);
         kernel.syscall_gate.purge_agent_stats(self.child);
+        kernel.rewind.store.purge_agent(self.child);
         if let Err(error) = kernel.reclaim_agent_cgroup(self.child) {
             tracing::error!("clone cgroup rollback failed: {error}");
         }

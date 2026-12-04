@@ -2039,6 +2039,7 @@ impl SyscallGate {
                 required_capabilities: &security.required_capabilities,
                 approval_policy: security.approval_policy,
                 approval_contract: Some(approval_contract),
+                read_only: security.is_read_only(),
             },
             false,
             true,

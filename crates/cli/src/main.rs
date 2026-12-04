@@ -80,7 +80,7 @@ canonical operator client for an already-running kernel.";
 /// Options `starlings` understands. Anything else beginning with `-` is a usage
 /// error: without this the argument fell through and was treated as a prompt,
 /// so a typo booted the kernel and persisted an agent row.
-const KNOWN_FLAGS: [&str; 7] = [
+const KNOWN_FLAGS: [&str; 8] = [
     "-c",
     "--conversation",
     "--orchestrate",

@@ -440,6 +440,9 @@ pub enum GateStage {
     Agent,
     /// The tool is tagged with a namespace the agent is not in.
     Namespace,
+    /// The agent is in research mode and the tool changes state before its
+    /// plan is approved.
+    RunMode,
     /// A required capability is missing.
     Capability,
     /// The MAC policy denies the action on the resource.
@@ -460,6 +463,7 @@ impl GateStage {
             GateDenial::MissingCapability(_) => Self::Capability,
             GateDenial::MacDeny { .. } => Self::Mac,
             GateDenial::NotInNamespace { .. } => Self::Namespace,
+            GateDenial::ChangeRequiresPlanApproval { .. } => Self::RunMode,
             GateDenial::CgroupQuota
             | GateDenial::CgroupUnavailable(_)
             | GateDenial::CgroupMembershipChanged

@@ -248,6 +248,7 @@ impl LlmSession for RestartToolSession {
                         "path": self.path,
                         "content": "written exactly once"
                     }),
+                    malformed: None,
                 }],
             }),
             1 => {

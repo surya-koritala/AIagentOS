@@ -102,20 +102,16 @@ pub(crate) fn parse(value: &Value, provider: &str) -> Result<LlmResponse, Connec
             if entry["type"] != "function" || !seen.insert(id) {
                 return Err(invalid("invalid or duplicate function call"));
             }
-            let arguments: Value = serde_json::from_str(
+            // Argument text is model output, not protocol framing: text that
+            // is not a JSON object is flagged on the call so the executor can
+            // report it back to the model instead of failing the turn.
+            calls.push(ToolCall::from_raw_arguments(
+                id,
+                name,
                 entry["function"]["arguments"]
                     .as_str()
                     .ok_or_else(|| invalid("missing function arguments"))?,
-            )
-            .map_err(|_| invalid("malformed function arguments"))?;
-            if !arguments.is_object() {
-                return Err(invalid("function arguments must be an object"));
-            }
-            calls.push(ToolCall {
-                id: id.to_string(),
-                name: name.to_string(),
-                arguments,
-            });
+            ));
         }
     }
     let usage_value = value

@@ -765,3 +765,156 @@ proptest! {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// Tool-offer filtering (#468)
+// ---------------------------------------------------------------------------
+//
+// `ToolRegistry::offered_definitions_for_agent` hides tools the gate reports
+// as statically uncallable. These properties pin that the filter is derived
+// from, and never weakens, call-time enforcement.
+
+fn arb_policy_rule() -> impl Strategy<Value = PolicyRule> {
+    (
+        proptest::sample::select(vec!["*", "subject", "other"]),
+        proptest::sample::select(vec!["*", "read", "write", "exec"]),
+        proptest::sample::select(vec![
+            "*",
+            "**",
+            "/etc/**",
+            "/tmp/*",
+            "filesystem",
+            "/bin/ls",
+        ]),
+        proptest::sample::select(vec!["allow", "deny", "audit", "bogus"]),
+    )
+        .prop_map(|(subject, action, object, decision)| PolicyRule {
+            subject: subject.into(),
+            action: action.into(),
+            object: object.into(),
+            decision: decision.into(),
+        })
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 256, .. ProptestConfig::default() })]
+
+    /// OFFERED ⊆ NOT-STATICALLY-DENIED, and exactly so for these postures: the
+    /// case's tool is offered iff the independent oracle says no namespace,
+    /// capability, or MAC check can refuse it. Approval-gated tools stay
+    /// offered. Computing the offer moves no gate counter, and a tool that was
+    /// hidden is still refused by the gate for every resource tried — filtering
+    /// can never turn a denied call into an allowed one.
+    #[test]
+    fn offered_tools_are_exactly_the_not_statically_denied(
+        case in arb_case(),
+        probes in proptest::collection::vec(arb_resource(), 1..4),
+    ) {
+        let rt = Runtime::new().unwrap();
+        let built = case.build();
+        let registry = ToolRegistry::new();
+        let catalog = registry.security_catalog();
+        rt.block_on(async {
+            if let MacPosture::EnforcingDenyAction(_) = case.mac {
+                let pid = built.gate.pid_of(built.kid).expect("registered");
+                built.gate.label_mac_agent(pid, "subject".into()).await;
+            }
+            let before = built.gate.stats();
+            let offered: std::collections::HashSet<String> = registry
+                .offered_definitions_for_agent(&built.gate, built.kid)
+                .await
+                .into_iter()
+                .map(|tool| tool.name)
+                .collect();
+            prop_assert_eq!(built.gate.stats(), before, "offering must be side-effect free");
+
+            let visible: std::collections::HashSet<String> = registry
+                .definitions_for_agent(&built.gate, built.kid)
+                .into_iter()
+                .map(|tool| tool.name)
+                .collect();
+            prop_assert!(offered.is_subset(&visible));
+
+            if catalog.contains_key(case.tool) {
+                let expected_offered =
+                    matches!(case.oracle(), Expected::Allowed | Expected::Approval);
+                prop_assert_eq!(
+                    offered.contains(case.tool),
+                    expected_offered,
+                    "offer for {} disagrees with oracle {:?} in {:?}",
+                    case.tool, case.oracle(), case
+                );
+            }
+
+            for (name, security) in &catalog {
+                let static_denial = built
+                    .gate
+                    .static_tool_denial(built.kid, name, security)
+                    .await;
+                prop_assert_eq!(offered.contains(name), static_denial.is_none());
+                if offered.contains(name) {
+                    continue;
+                }
+                // Hidden ⇒ denied at call time, on every path, for any resource.
+                for resource in probes.iter().chain(std::iter::once(&case.resource)) {
+                    let verdict = built
+                        .gate
+                        .check_tool_call_declared(built.kid, name, resource, 0, security)
+                        .await;
+                    prop_assert!(
+                        matches!(
+                            verdict,
+                            Err(GateDenial::NotInNamespace { .. }
+                                | GateDenial::MissingCapability(_)
+                                | GateDenial::MacDeny { .. })
+                        ),
+                        "hidden tool {} was not refused for {}: {:?}",
+                        name, resource, verdict
+                    );
+                    let executed = registry
+                        .authorize_and_acquire_call(
+                            &built.gate,
+                            built.kid,
+                            name,
+                            &serde_json::json!({
+                                "path": resource, "url": resource, "command": resource
+                            }),
+                        )
+                        .await;
+                    prop_assert!(executed.is_err(), "hidden tool {} was admitted", name);
+                }
+            }
+            Ok(())
+        })?;
+    }
+
+    /// The MAC half of the static check is sound for arbitrary policies: if
+    /// the engine says an action is denied for every resource, then `check`
+    /// denies it for any resource and any resource label.
+    #[test]
+    fn mac_static_denial_implies_denial_for_every_resource(
+        rules in proptest::collection::vec(arb_policy_rule(), 0..8),
+        enforcing in any::<bool>(),
+        labelled in any::<bool>(),
+        action in proptest::sample::select(vec!["read", "write", "exec", "net"]),
+        resource in arb_resource(),
+        resource_label in proptest::option::of(
+            proptest::sample::select(vec!["filesystem", "other"])
+        ),
+    ) {
+        let mut engine = MacEngine::new(enforcing);
+        engine.load_policy(rules);
+        if labelled {
+            engine.label_agent(7, "subject".into());
+        }
+        if let Some(label) = resource_label {
+            engine.label_resource(resource.clone(), label.into());
+        }
+        if engine.denies_action_for_every_resource(7, action) {
+            prop_assert_eq!(
+                engine.check(7, action, &resource),
+                kernel::mac::MacDecision::Deny
+            );
+        }
+    }
+}

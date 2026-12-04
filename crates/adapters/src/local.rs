@@ -228,6 +228,7 @@ impl LlmSession for LocalSession {
                                 .unwrap_or_else(|| format!("call_{index}")),
                             name,
                             arguments,
+                            malformed: None,
                         })
                     })
                     .collect::<Vec<_>>()

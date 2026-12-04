@@ -275,12 +275,14 @@ async fn native_adapters_assemble_interleaved_parallel_tool_arguments() {
                 ToolCall {
                     id: "first".into(),
                     name: "read".into(),
-                    arguments: json!({"path": "a.txt"})
+                    arguments: json!({"path": "a.txt"}),
+                    malformed: None,
                 },
                 ToolCall {
                     id: "second".into(),
                     name: "lookup".into(),
-                    arguments: json!({"id": 7})
+                    arguments: json!({"id": 7}),
+                    malformed: None,
                 },
             ]
         );
@@ -290,11 +292,40 @@ async fn native_adapters_assemble_interleaved_parallel_tool_arguments() {
 }
 
 #[tokio::test]
-async fn native_adapters_reject_oversized_streams_and_malformed_tool_calls() {
+async fn native_adapters_flag_malformed_streamed_tool_arguments() {
+    for (raw, error_prefix) in [
+        ("{broken", "invalid JSON"),
+        ("[1,2]", "arguments must be a JSON object"),
+    ] {
+        let server = MockServer::start().await;
+        let body = [
+            sse_event(json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "bad", "function": {"name": "read", "arguments": raw}}]}, "finish_reason": "tool_calls"}]})),
+            "data: [DONE]\n\n".into(),
+        ]
+        .concat();
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(body))
+            .expect(6)
+            .mount(&server)
+            .await;
+        for adapter in native_adapters(&server.uri()) {
+            let (response, _deltas) = collect(adapter.as_ref(), &[]).await.unwrap();
+            assert_eq!(response.tool_calls.len(), 1);
+            let call = &response.tool_calls[0];
+            assert_eq!((call.id.as_str(), call.name.as_str()), ("bad", "read"));
+            assert_eq!(call.arguments, json!({}));
+            let malformed = call.malformed.as_ref().expect("flagged malformed");
+            assert_eq!(malformed.raw, raw);
+            assert!(malformed.error.starts_with(error_prefix), "{malformed:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn native_adapters_reject_oversized_streams_and_broken_frames() {
     let bad_bodies = [
         " ".repeat(crate::streaming::MAX_OPENAI_STREAM_BYTES + 1),
         [sse_event(json!({"choices": [{"delta": {"tool_calls": [{"index": u64::MAX, "id": "bad"}]}, "finish_reason": "tool_calls"}]})), "data: [DONE]\n\n".into()].concat(),
-        [sse_event(json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "bad", "function": {"name": "read", "arguments": "{broken"}}]}, "finish_reason": "tool_calls"}]})), "data: [DONE]\n\n".into()].concat(),
         "data: {\"error\":{\"message\":\"sk-secret prompt-private\"}}\n\n".into(),
         "data: {\"choices\":[],\"x_groq\":{\"error\":\"sk-secret prompt-private\"}}\n\n".into(),
         "data: {broken}\n\n".into(),
@@ -554,6 +585,7 @@ async fn native_stream_without_event_sink_preserves_history_and_zero_usage() {
         id: "call".into(),
         name: "read".into(),
         arguments: json!({"path": "a.txt"}),
+        malformed: None,
     }]);
     for adapter in native_adapters(&server.uri()) {
         let session = adapter.create_session().await.unwrap();

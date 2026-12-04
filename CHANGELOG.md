@@ -10,6 +10,41 @@ moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
 
+- General agent loop (#468): the executor's limits are now configurable and
+  its stops are informative.
+  - `[budgets]` gains `max_steps` (model rounds per turn, default 10 as
+    before), `max_turn_seconds` (whole-turn wall clock, default 0 = unlimited,
+    checked before each round and each tool call), `max_malformed_tool_calls`
+    (default 3) and `summarize_on_budget_stop` (default `true`). The matching
+    `AgentExecutor` setters are `set_max_steps`, `set_turn_deadline`,
+    `set_max_malformed_tool_calls` and `set_budget_stop_summary`.
+  - **Behaviour change:** when the step, tool-call, or wall-clock budget ends a
+    turn, the executor makes one final model call with no tools offered and
+    returns its summary of what was done and what remains. Previously the turn
+    returned a fixed message, and a `max_tool_calls` stop made no further
+    provider request. Set `summarize_on_budget_stop = false` to keep that. The
+    fixed message is still used if the summary call fails; a USD-budget stop
+    never makes the extra call.
+  - **Behaviour change:** a tool call whose arguments are not a JSON object no
+    longer fails the turn with `chat completion malformed function arguments`.
+    Adapters return it flagged (`ToolCall::malformed`, a new optional field),
+    the executor answers it with an explanatory tool result so the model can
+    retry, and `UsageTelemetry::malformed_tool_calls` counts it. One call past
+    the limit ends the turn with a protocol error. Code that builds `ToolCall`
+    with a struct literal must add `malformed: None` or use `ToolCall::new`.
+  - The model is no longer offered tools it can never call: a tool is left out
+    when the agent lacks a required capability or MAC denies its action for
+    every resource (`ToolRegistry::offered_definitions_for_agent`,
+    `SyscallGate::static_tool_denial`). Approval-gated tools stay offered, and
+    call-time enforcement is unchanged.
+  - Mid-turn steering: `AgentExecutor::steering_handle()` and
+    `AgentKernelImpl::steer_request(agent_id, request_id, message)` queue a
+    user message that the running turn picks up before its next model call
+    (`StreamEvent::SteeringApplied`). In-process only; no wire syscall.
+  - `StreamEvent::ToolCallResult` carries a `ToolCallReceipt` with the gate
+    decision, duration, and SHA-256 digests of the full arguments and result.
+    The wire `MessageStreamEvent` is unchanged.
+
 - **Breaking:** renamed the project from AI Agent OS to Starlings end to end.
   Binaries are now `starlings`, `starlingsctl`, `starlings-server`,
   `starlings-tui` and `starlings-code`; `AGENT_SERVER_*`, `AGENT_LOG_FORMAT`

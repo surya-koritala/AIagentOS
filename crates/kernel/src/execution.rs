@@ -11,8 +11,24 @@ use crate::resources::ResourceBroker;
 use crate::tools::ToolRegistry;
 use crate::{AgentId, KernelError};
 
-/// Maximum tool call rounds before forcing termination.
-const MAX_ITERATIONS: usize = 10;
+/// Default number of model rounds ("steps") in one turn before the loop stops
+/// and asks for a final summary. Override per executor with
+/// [`AgentExecutor::set_max_steps`].
+pub const DEFAULT_MAX_STEPS: u32 = 10;
+
+/// Default number of malformed tool calls answered with an explanatory tool
+/// result in one turn before the turn ends with an error. Override with
+/// [`AgentExecutor::set_max_malformed_tool_calls`].
+pub const DEFAULT_MAX_MALFORMED_TOOL_CALLS: u32 = 3;
+
+/// Characters of a tool result carried in [`StreamEvent::ToolCallResult`] for
+/// display. The digest in the accompanying receipt covers the full result.
+const TOOL_RESULT_PREVIEW_CHARS: usize = 200;
+
+/// Canned final text when the step budget is reached and no model summary
+/// could be produced.
+const STEP_BUDGET_FALLBACK: &str =
+    "I've reached the maximum number of tool call iterations. Here's what I've done so far.";
 
 /// Maximum LLM retry attempts on transient failures.
 const LLM_RETRIES: usize = 3;
@@ -26,8 +42,17 @@ pub enum StreamEvent {
     Token(String),
     /// A tool call is starting.
     ToolCallStarted { name: String, arguments: String },
-    /// A tool call completed.
-    ToolCallResult { name: String, result: String },
+    /// A tool call completed. `result` is a display preview (the first 200
+    /// characters); `receipt` describes the whole call.
+    ToolCallResult {
+        name: String,
+        result: String,
+        receipt: ToolCallReceipt,
+    },
+    /// A steering message queued through a [`SteeringHandle`] was appended to
+    /// the conversation as a user message and will be seen by the next model
+    /// call.
+    SteeringApplied { message: String },
     /// Execution complete.
     Done(AgentOutput),
     /// Execution was cancelled.
@@ -46,6 +71,138 @@ pub enum StreamEvent {
     },
     /// An error occurred.
     Error(String),
+}
+
+/// How the syscall gate ruled on one tool call.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ToolGateDecision {
+    /// The gate admitted the call and the tool binding ran.
+    Allowed,
+    /// The call was refused before execution; `reason` is the text also
+    /// returned to the model.
+    Denied { reason: String },
+    /// The call never reached the gate (for example its arguments were
+    /// malformed), so nothing ran and no gate verdict exists.
+    NotEvaluated { reason: String },
+}
+
+/// Evidence about one completed tool call, carried on
+/// [`StreamEvent::ToolCallResult`] so a receipt layer does not have to rely on
+/// the truncated display preview.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ToolCallReceipt {
+    /// Provider-assigned id of the tool call.
+    pub call_id: String,
+    /// The gate verdict for this call.
+    pub decision: ToolGateDecision,
+    /// Wall-clock time from gate admission to the tool result, in
+    /// milliseconds. Zero for calls that were not evaluated.
+    pub duration_ms: u64,
+    /// `sha256:<hex>` of the full argument text, exactly as carried in the
+    /// matching [`StreamEvent::ToolCallStarted`] event.
+    pub arguments_digest: String,
+    /// `sha256:<hex>` of the full, untruncated result text returned to the
+    /// model.
+    pub result_digest: String,
+}
+
+/// Why a steering message was not queued.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SteeringError {
+    /// The message was empty.
+    #[error("steering message is empty")]
+    Empty,
+    /// The message exceeds [`SteeringHandle::MAX_MESSAGE_BYTES`].
+    #[error("steering message exceeds {max} bytes")]
+    TooLarge { max: usize },
+    /// [`SteeringHandle::MAX_PENDING`] messages are already waiting.
+    #[error("steering queue is full")]
+    QueueFull,
+    /// No turn with the given request id is running for the agent.
+    #[error("no active request to steer")]
+    NoActiveRequest,
+}
+
+/// Cloneable handle that queues user messages for a running turn.
+///
+/// Obtain one from [`AgentExecutor::steering_handle`]. Messages pushed while a
+/// turn runs are drained at the top of the next model round — after the
+/// current tool results, before the next model call — and appended to the
+/// conversation as user messages. A message that arrives while the model is
+/// producing its final answer makes the turn continue for another round
+/// instead of ending. Messages left over when a turn stops stay queued and are
+/// applied at the start of the executor's next turn.
+#[derive(Debug, Clone, Default)]
+pub struct SteeringHandle {
+    queue: Arc<std::sync::Mutex<std::collections::VecDeque<String>>>,
+}
+
+impl SteeringHandle {
+    /// Maximum bytes in one steering message.
+    pub const MAX_MESSAGE_BYTES: usize = 64 * 1024;
+    /// Maximum messages waiting to be applied.
+    pub const MAX_PENDING: usize = 32;
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, std::collections::VecDeque<String>> {
+        self.queue
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Queue a user message for the running turn.
+    pub fn push(&self, message: impl Into<String>) -> Result<(), SteeringError> {
+        let message = message.into();
+        if message.trim().is_empty() {
+            return Err(SteeringError::Empty);
+        }
+        if message.len() > Self::MAX_MESSAGE_BYTES {
+            return Err(SteeringError::TooLarge {
+                max: Self::MAX_MESSAGE_BYTES,
+            });
+        }
+        let mut queue = self.lock();
+        if queue.len() >= Self::MAX_PENDING {
+            return Err(SteeringError::QueueFull);
+        }
+        queue.push_back(message);
+        Ok(())
+    }
+
+    /// Number of messages waiting to be applied.
+    pub fn pending(&self) -> usize {
+        self.lock().len()
+    }
+
+    fn drain(&self) -> Vec<String> {
+        self.lock().drain(..).collect()
+    }
+}
+
+/// The budget that ended a turn before the model finished on its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BudgetStop {
+    Steps,
+    ToolCalls,
+    WallTime,
+}
+
+/// Mutable accounting for one logical turn, shared by the loop and its helpers.
+struct TurnState {
+    user_message: String,
+    tool_calls_made: usize,
+    total_tokens: u32,
+    usage: UsageTelemetry,
+    started: std::time::Instant,
+}
+
+/// What a batch of tool calls did to the turn.
+enum BatchOutcome {
+    /// Every call has a result; ask the model again.
+    Continue,
+    /// The turn was paused at a tool boundary.
+    Paused(Box<GenerationCheckpoint>),
+    /// A budget was reached; the remaining calls carry synthetic results.
+    Stop(BudgetStop),
 }
 
 /// A checkpoint of an in-flight turn, captured when a running turn is paused at
@@ -146,6 +303,11 @@ pub struct UsageTelemetry {
     pub dropped_native_tool_definitions: u32,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub shim_recovered_tool_calls: u32,
+    /// Tool calls whose arguments were not a JSON object. Each one below the
+    /// per-turn limit was answered with an explanatory tool result instead of
+    /// being executed. Older checkpoints deserialize this as zero.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub malformed_tool_calls: u32,
 }
 
 fn is_zero(value: &u32) -> bool {
@@ -224,6 +386,17 @@ pub struct AgentExecutor {
     /// Per-attempt provider timeout. `None` preserves direct-executor
     /// compatibility; production kernel wiring installs a finite bound.
     provider_request_timeout: Option<std::time::Duration>,
+    /// Model rounds allowed in one turn (always at least 1).
+    max_steps: usize,
+    /// Whole-turn wall-clock budget. `None` means unlimited.
+    turn_deadline: Option<std::time::Duration>,
+    /// Malformed tool calls answered per turn before the turn fails.
+    max_malformed_tool_calls: u32,
+    /// Whether a step, tool-call, or wall-time stop asks the model for a final
+    /// tool-free summary.
+    summarize_on_budget_stop: bool,
+    /// User messages queued for the running turn.
+    steering: SteeringHandle,
     messages: Vec<StandardMessage>,
     cancel_token: CancellationToken,
     event_tx: Option<mpsc::Sender<StreamEvent>>,
@@ -283,6 +456,11 @@ impl AgentExecutor {
             max_tool_calls_per_turn: 0,
             max_output_tokens_per_request: 0,
             provider_request_timeout: None,
+            max_steps: DEFAULT_MAX_STEPS as usize,
+            turn_deadline: None,
+            max_malformed_tool_calls: DEFAULT_MAX_MALFORMED_TOOL_CALLS,
+            summarize_on_budget_stop: true,
+            steering: SteeringHandle::default(),
             messages: vec![StandardMessage::system(&system_prompt)],
             cancel_token: CancellationToken::new(),
             event_tx: None,
@@ -379,6 +557,54 @@ impl AgentExecutor {
 
     pub fn set_provider_request_timeout(&mut self, timeout: std::time::Duration) {
         self.provider_request_timeout = Some(timeout);
+    }
+
+    /// Set how many model rounds ("steps") one turn may take. Each round is
+    /// one model call plus the tool calls it requests. When the budget is used
+    /// up the turn ends with a final summary (see
+    /// [`set_budget_stop_summary`](Self::set_budget_stop_summary)). The default
+    /// is [`DEFAULT_MAX_STEPS`]; `0` is treated as `1`. A resumed checkpoint
+    /// starts a fresh step budget.
+    pub fn set_max_steps(&mut self, max_steps: u32) {
+        self.max_steps = max_steps.max(1) as usize;
+    }
+
+    /// Bound the wall-clock time of a whole turn.
+    ///
+    /// The budget is checked only at safe boundaries — before each model round
+    /// and before each tool call — so an in-flight model request or tool is
+    /// never interrupted mid-write; the turn can therefore overrun by the
+    /// length of the step in progress. Tool calls skipped by the stop receive
+    /// an explicit "not executed" result. The clock restarts when a checkpoint
+    /// is resumed. A zero duration disables the budget.
+    pub fn set_turn_deadline(&mut self, deadline: std::time::Duration) {
+        self.turn_deadline = (!deadline.is_zero()).then_some(deadline);
+    }
+
+    /// Set how many malformed tool calls (arguments that are not a JSON
+    /// object) one turn may make. Each one up to the limit is answered with a
+    /// tool result explaining the error so the model can retry; the next one
+    /// ends the turn with an error. `0` restores fail-on-first behaviour. The
+    /// default is [`DEFAULT_MAX_MALFORMED_TOOL_CALLS`].
+    pub fn set_max_malformed_tool_calls(&mut self, max_malformed: u32) {
+        self.max_malformed_tool_calls = max_malformed;
+    }
+
+    /// Choose what happens when the step, tool-call, or wall-time budget ends
+    /// a turn. When enabled (the default) the executor makes one final model
+    /// call that offers no tools and asks for a summary of what was done and
+    /// what remains; that text is the turn's output. If the call is refused by
+    /// the USD budget, fails, or returns no text, a fixed message is used
+    /// instead. When disabled the fixed message is always used and no extra
+    /// model call is made. A USD-budget stop never makes the extra call.
+    pub fn set_budget_stop_summary(&mut self, enabled: bool) {
+        self.summarize_on_budget_stop = enabled;
+    }
+
+    /// Get a handle that queues user messages for a running turn. Every handle
+    /// from one executor shares the same queue.
+    pub fn steering_handle(&self) -> SteeringHandle {
+        self.steering.clone()
     }
 
     fn estimate_prompt_tokens(&self, messages: &[StandardMessage]) -> u32 {
@@ -842,18 +1068,33 @@ impl AgentExecutor {
     /// carried-forward counts for a resume) so a completed `AgentOutput` always
     /// reflects the entire turn. A cancellation at a boundary returns
     /// `TurnResult::Paused(checkpoint)` with the accumulated state preserved.
+    ///
+    /// The loop ends when the model answers without tool calls, or when a
+    /// budget is reached: model rounds ([`set_max_steps`](Self::set_max_steps)),
+    /// cumulative tool calls ([`set_max_tool_calls`](Self::set_max_tool_calls)),
+    /// wall-clock time ([`set_turn_deadline`](Self::set_turn_deadline)), or the
+    /// USD ceiling. The first three finish through
+    /// [`finish_at_budget`](Self::finish_at_budget).
     async fn drive_loop(
         &mut self,
         user_message: String,
         seed_tool_calls: usize,
         seed_tokens: u32,
-        mut usage: UsageTelemetry,
+        usage: UsageTelemetry,
     ) -> Result<TurnResult, KernelError> {
+        // Offer only tools the gate could admit for this agent. Every call is
+        // still authorized by the gate when it is made.
         let tools = self
             .tool_registry
-            .definitions_for_agent(&self.syscall_gate, self.agent_id);
-        let mut total_tokens: u32 = seed_tokens;
-        let mut tool_calls_made: usize = seed_tool_calls;
+            .offered_definitions_for_agent(&self.syscall_gate, self.agent_id)
+            .await;
+        let mut turn = TurnState {
+            user_message,
+            tool_calls_made: seed_tool_calls,
+            total_tokens: seed_tokens,
+            usage,
+            started: std::time::Instant::now(),
+        };
 
         // A pause can land after an assistant response declared several tool
         // calls but before all of them ran. Completed results are already in
@@ -862,60 +1103,25 @@ impl AgentExecutor {
         // crash inside an external side effect is necessarily at-least-once
         // unless that tool implements its own idempotency key.
         let pending_tool_calls = self.pending_tool_calls();
-        for (index, tool_call) in pending_tool_calls.iter().enumerate() {
-            if self.cancel_token.is_cancelled() {
-                return Ok(TurnResult::Paused(
-                    self.checkpoint(
-                        &user_message,
-                        tool_calls_made,
-                        total_tokens,
-                        usage,
-                        String::new(),
-                    )
-                    .await,
-                ));
-            }
-            if self.tool_call_limit_reached(tool_calls_made) {
-                return self
-                    .stop_at_tool_call_limit(
-                        &pending_tool_calls[index..],
-                        tool_calls_made,
-                        total_tokens,
-                        usage,
-                    )
-                    .await;
-            }
-            tool_calls_made += 1;
-            self.emit(StreamEvent::ToolCallStarted {
-                name: tool_call.name.clone(),
-                arguments: tool_call.arguments.to_string(),
-            })
-            .await;
-            let result = self.execute_tool(tool_call).await;
-            self.emit(StreamEvent::ToolCallResult {
-                name: tool_call.name.clone(),
-                result: result.chars().take(200).collect(),
-            })
-            .await;
-            self.messages
-                .push(StandardMessage::tool_result(&tool_call.id, &result));
+        match self.run_tool_batch(&pending_tool_calls, &mut turn).await? {
+            BatchOutcome::Continue => {}
+            BatchOutcome::Paused(checkpoint) => return Ok(TurnResult::Paused(*checkpoint)),
+            BatchOutcome::Stop(stop) => return self.finish_at_budget(stop, turn).await,
         }
 
-        for _ in 0..MAX_ITERATIONS {
+        for _ in 0..self.max_steps {
             // Pause boundary: between LLM rounds. Capture a checkpoint of the
             // work so far instead of discarding it.
             if self.cancel_token.is_cancelled() {
-                return Ok(TurnResult::Paused(
-                    self.checkpoint(
-                        &user_message,
-                        tool_calls_made,
-                        total_tokens,
-                        usage,
-                        String::new(),
-                    )
-                    .await,
-                ));
+                return Ok(TurnResult::Paused(self.pause(&turn).await));
             }
+            if self.turn_deadline_passed(&turn) {
+                return self.finish_at_budget(BudgetStop::WallTime, turn).await;
+            }
+
+            // Steering boundary: after the previous round's tool results,
+            // before the next model call.
+            self.apply_steering().await;
 
             // Page out old context to keep the active window within the token
             // budget before each LLM call (no-op when the budget is 0).
@@ -931,9 +1137,9 @@ impl AgentExecutor {
                     Err(exceeded) => {
                         let output = self.output(
                             format!("Stopped before LLM call: {}.", exceeded.message()),
-                            tool_calls_made,
-                            total_tokens,
-                            usage,
+                            turn.tool_calls_made,
+                            turn.total_tokens,
+                            turn.usage,
                         );
                         self.emit(StreamEvent::Done(output.clone())).await;
                         self.save_conversation()?;
@@ -949,35 +1155,11 @@ impl AgentExecutor {
                 Ok(call) => call,
                 Err(_error) if self.cancel_token.is_cancelled() => {
                     drop(budget_call);
-                    return Ok(TurnResult::Paused(
-                        self.checkpoint(
-                            &user_message,
-                            tool_calls_made,
-                            total_tokens,
-                            usage,
-                            String::new(),
-                        )
-                        .await,
-                    ));
+                    return Ok(TurnResult::Paused(self.pause(&turn).await));
                 }
                 Err(error) => return Err(error),
             };
-            usage.record(&call);
-            let call_tokens = call.usage.total();
-            let response = call.response;
-            total_tokens = total_tokens.saturating_add(call_tokens);
-
-            // Price this response against the agent's provider and accrue spend.
-            if let Some(ref budget) = self.budget_enforcer {
-                let (_charged_usd, charged_micros) = budget.record_usage_charge(
-                    self.agent_id,
-                    &call.provider_id,
-                    &call.model_id,
-                    call.usage,
-                );
-                usage.charged_cost_micros =
-                    usage.charged_cost_micros.saturating_add(charged_micros);
-            }
+            let response = self.account_provider_call(call, &mut turn);
             drop(budget_call);
 
             // Function-calling shim: models without native structured
@@ -988,7 +1170,8 @@ impl AgentExecutor {
             let mut tool_calls = response.tool_calls.clone();
             if tool_calls.is_empty() && response.provider_metadata.is_none() {
                 tool_calls = crate::function_calling::parse_tool_calls(&response.content);
-                usage.shim_recovered_tool_calls = usage
+                turn.usage.shim_recovered_tool_calls = turn
+                    .usage
                     .shim_recovered_tool_calls
                     .saturating_add(u32::try_from(tool_calls.len()).unwrap_or(u32::MAX));
             }
@@ -998,6 +1181,13 @@ impl AgentExecutor {
                 let mut assistant_msg = StandardMessage::assistant(&response.content);
                 assistant_msg.provider_metadata = response.provider_metadata.clone();
                 self.messages.push(assistant_msg);
+
+                // A steering message that arrived while the model was writing
+                // this answer has not been seen yet: run another round rather
+                // than end the turn with it unanswered.
+                if self.steering.pending() > 0 {
+                    continue;
+                }
 
                 // Store as fact if response is substantial (>100 chars)
                 if response.content.len() > 100 {
@@ -1012,7 +1202,12 @@ impl AgentExecutor {
                     let _ = self.context_manager.store_fact(self.agent_id, fact).await;
                 }
 
-                let output = self.output(response.content, tool_calls_made, total_tokens, usage);
+                let output = self.output(
+                    response.content,
+                    turn.tool_calls_made,
+                    turn.total_tokens,
+                    turn.usage,
+                );
                 self.emit(StreamEvent::Done(output.clone())).await;
                 self.save_conversation()?;
                 return Ok(TurnResult::Completed(output));
@@ -1027,89 +1222,285 @@ impl AgentExecutor {
             assistant_msg.provider_metadata = response.provider_metadata.clone();
             self.messages.push(assistant_msg);
 
-            for (index, tool_call) in tool_calls.iter().enumerate() {
-                // Pause boundary: between tool iterations. The assistant turn is
-                // already committed to `messages`; the as-yet-unexecuted call is
-                // re-issued on resume (its result simply isn't in `messages`
-                // yet), so no progress is lost.
-                if self.cancel_token.is_cancelled() {
-                    return Ok(TurnResult::Paused(
-                        self.checkpoint(
-                            &user_message,
-                            tool_calls_made,
-                            total_tokens,
-                            usage,
-                            String::new(),
-                        )
-                        .await,
+            match self.run_tool_batch(&tool_calls, &mut turn).await? {
+                BatchOutcome::Continue => {}
+                BatchOutcome::Paused(checkpoint) => return Ok(TurnResult::Paused(*checkpoint)),
+                BatchOutcome::Stop(stop) => return self.finish_at_budget(stop, turn).await,
+            }
+        }
+
+        self.finish_at_budget(BudgetStop::Steps, turn).await
+    }
+
+    /// Record one provider response against the turn (tokens, telemetry, USD
+    /// charge) and hand back the response.
+    fn account_provider_call(
+        &self,
+        call: ProviderCall,
+        turn: &mut TurnState,
+    ) -> crate::connector::LlmResponse {
+        turn.usage.record(&call);
+        turn.total_tokens = turn.total_tokens.saturating_add(call.usage.total());
+        // Price this response against the agent's provider and accrue spend.
+        if let Some(ref budget) = self.budget_enforcer {
+            let (_charged_usd, charged_micros) = budget.record_usage_charge(
+                self.agent_id,
+                &call.provider_id,
+                &call.model_id,
+                call.usage,
+            );
+            turn.usage.charged_cost_micros = turn
+                .usage
+                .charged_cost_micros
+                .saturating_add(charged_micros);
+        }
+        call.response
+    }
+
+    /// Execute one assistant response's tool calls in order.
+    ///
+    /// Before each call this checks, in order: pause, the cumulative tool-call
+    /// limit, and the wall-clock budget. A budget stop gives every remaining
+    /// call an explicit "not executed" result so none can be mistaken for
+    /// unfinished checkpoint work. A malformed call is answered with an
+    /// explanatory tool result and never reaches the gate.
+    async fn run_tool_batch(
+        &mut self,
+        tool_calls: &[crate::connector::ToolCall],
+        turn: &mut TurnState,
+    ) -> Result<BatchOutcome, KernelError> {
+        for (index, tool_call) in tool_calls.iter().enumerate() {
+            // Pause boundary: between tool iterations. The assistant turn is
+            // already committed to `messages`; the as-yet-unexecuted call is
+            // re-issued on resume (its result simply isn't in `messages`
+            // yet), so no progress is lost.
+            if self.cancel_token.is_cancelled() {
+                return Ok(BatchOutcome::Paused(Box::new(self.pause(turn).await)));
+            }
+            if self.tool_call_limit_reached(turn.tool_calls_made) {
+                let reason = self.budget_stop_text(BudgetStop::ToolCalls);
+                self.skip_tool_calls(&tool_calls[index..], &reason);
+                return Ok(BatchOutcome::Stop(BudgetStop::ToolCalls));
+            }
+            if self.turn_deadline_passed(turn) {
+                let reason = self.budget_stop_text(BudgetStop::WallTime);
+                self.skip_tool_calls(&tool_calls[index..], &reason);
+                return Ok(BatchOutcome::Stop(BudgetStop::WallTime));
+            }
+
+            if let Some(malformed) = &tool_call.malformed {
+                turn.usage.malformed_tool_calls = turn.usage.malformed_tool_calls.saturating_add(1);
+                if turn.usage.malformed_tool_calls > self.max_malformed_tool_calls {
+                    let reason = format!(
+                        "turn ended: the model produced {} malformed tool calls (limit {}); last error for tool '{}': {}",
+                        turn.usage.malformed_tool_calls,
+                        self.max_malformed_tool_calls,
+                        tool_call.name,
+                        malformed.error
+                    );
+                    self.skip_tool_calls(&tool_calls[index..], &reason);
+                    self.save_conversation()?;
+                    return Err(KernelError::Connector(
+                        crate::ConnectorError::ProtocolError(reason),
                     ));
                 }
-                if self.tool_call_limit_reached(tool_calls_made) {
-                    return self
-                        .stop_at_tool_call_limit(
-                            &tool_calls[index..],
-                            tool_calls_made,
-                            total_tokens,
-                            usage,
-                        )
-                        .await;
-                }
-                tool_calls_made += 1;
+                let result = format!(
+                    "Tool '{}' was not executed: its arguments were not a valid JSON object ({}). Received: {}\nCall the tool again with the arguments encoded as one JSON object that matches the tool's schema.",
+                    tool_call.name, malformed.error, malformed.raw
+                );
                 self.emit(StreamEvent::ToolCallStarted {
                     name: tool_call.name.clone(),
-                    arguments: tool_call.arguments.to_string(),
+                    arguments: malformed.raw.clone(),
                 })
                 .await;
-                let result = self.execute_tool(tool_call).await;
                 self.emit(StreamEvent::ToolCallResult {
                     name: tool_call.name.clone(),
-                    result: result.chars().take(200).collect(),
+                    result: result.chars().take(TOOL_RESULT_PREVIEW_CHARS).collect(),
+                    receipt: ToolCallReceipt {
+                        call_id: tool_call.id.clone(),
+                        decision: ToolGateDecision::NotEvaluated {
+                            reason: format!("malformed arguments: {}", malformed.error),
+                        },
+                        duration_ms: 0,
+                        arguments_digest: crate::resources::opaque_identity(
+                            malformed.raw.as_bytes(),
+                        ),
+                        result_digest: crate::resources::opaque_identity(result.as_bytes()),
+                    },
                 })
                 .await;
                 self.messages
                     .push(StandardMessage::tool_result(&tool_call.id, &result));
+                continue;
             }
-        }
 
-        // Max iterations reached
-        Ok(TurnResult::Completed(self.output(
-            "I've reached the maximum number of tool call iterations. Here's what I've done so far."
-                .to_string(),
-            tool_calls_made,
-            total_tokens,
-            usage,
-        )))
+            turn.tool_calls_made += 1;
+            let arguments = tool_call.arguments.to_string();
+            let arguments_digest = crate::resources::opaque_identity(arguments.as_bytes());
+            self.emit(StreamEvent::ToolCallStarted {
+                name: tool_call.name.clone(),
+                arguments,
+            })
+            .await;
+            let started = std::time::Instant::now();
+            let (result, decision) = self.execute_tool(tool_call).await;
+            let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            self.emit(StreamEvent::ToolCallResult {
+                name: tool_call.name.clone(),
+                result: result.chars().take(TOOL_RESULT_PREVIEW_CHARS).collect(),
+                receipt: ToolCallReceipt {
+                    call_id: tool_call.id.clone(),
+                    decision,
+                    duration_ms,
+                    arguments_digest,
+                    result_digest: crate::resources::opaque_identity(result.as_bytes()),
+                },
+            })
+            .await;
+            self.messages
+                .push(StandardMessage::tool_result(&tool_call.id, &result));
+        }
+        Ok(BatchOutcome::Continue)
+    }
+
+    /// Append queued steering messages as user messages and announce each one.
+    async fn apply_steering(&mut self) {
+        for message in self.steering.drain() {
+            self.messages.push(StandardMessage::user(&message));
+            self.emit(StreamEvent::SteeringApplied { message }).await;
+        }
     }
 
     fn tool_call_limit_reached(&self, tool_calls_made: usize) -> bool {
         self.max_tool_calls_per_turn > 0 && tool_calls_made >= self.max_tool_calls_per_turn
     }
 
-    /// Finish a logical turn before any over-limit tool reaches authorization
-    /// or a resource provider. Every skipped call receives an explicit tool
-    /// result so it cannot be mistaken for unfinished checkpoint work and
-    /// executed at the beginning of the next turn.
-    async fn stop_at_tool_call_limit(
-        &mut self,
-        skipped_calls: &[crate::connector::ToolCall],
-        tool_calls_made: usize,
-        tokens_used: u32,
-        usage: UsageTelemetry,
-    ) -> Result<TurnResult, KernelError> {
-        let content = format!(
-            "Stopped before tool call: per-turn tool-call limit of {} reached.",
-            self.max_tool_calls_per_turn
-        );
+    fn turn_deadline_passed(&self, turn: &TurnState) -> bool {
+        self.turn_deadline
+            .is_some_and(|deadline| turn.started.elapsed() >= deadline)
+    }
+
+    /// The fixed text describing a budget stop. It is the turn's output when
+    /// no model summary is available, and the reason given to skipped calls.
+    fn budget_stop_text(&self, stop: BudgetStop) -> String {
+        match stop {
+            BudgetStop::Steps => STEP_BUDGET_FALLBACK.to_string(),
+            BudgetStop::ToolCalls => format!(
+                "Stopped before tool call: per-turn tool-call limit of {} reached.",
+                self.max_tool_calls_per_turn
+            ),
+            BudgetStop::WallTime => format!(
+                "Stopped: turn wall-clock budget of {:?} reached.",
+                self.turn_deadline.unwrap_or_default()
+            ),
+        }
+    }
+
+    /// Give every skipped call an explicit tool result before any over-budget
+    /// tool reaches authorization or a resource provider, so it cannot be
+    /// mistaken for unfinished checkpoint work and executed at the beginning
+    /// of the next turn.
+    fn skip_tool_calls(&mut self, skipped_calls: &[crate::connector::ToolCall], reason: &str) {
         for tool_call in skipped_calls {
             self.messages.push(StandardMessage::tool_result(
                 &tool_call.id,
-                format!("Tool '{}' was not executed: {content}", tool_call.name),
+                format!("Tool '{}' was not executed: {reason}", tool_call.name),
             ));
         }
-        let output = self.output(content, tool_calls_made, tokens_used, usage);
+    }
+
+    /// Finish a turn that ran out of steps, tool calls, or wall-clock time.
+    ///
+    /// Unless disabled, this makes one final model call that offers no tools
+    /// and asks for a summary of what was done and what remains; that text
+    /// becomes the turn's output. The fixed budget text is used instead when
+    /// the summary is disabled, the turn is being cancelled, the USD ceiling
+    /// refuses the call, the call fails, or it returns no text.
+    async fn finish_at_budget(
+        &mut self,
+        stop: BudgetStop,
+        mut turn: TurnState,
+    ) -> Result<TurnResult, KernelError> {
+        let fallback = self.budget_stop_text(stop);
+        let summary = if self.summarize_on_budget_stop && !self.cancel_token.is_cancelled() {
+            self.forced_summary(stop, &mut turn).await
+        } else {
+            None
+        };
+        let output = self.output(
+            summary.unwrap_or(fallback),
+            turn.tool_calls_made,
+            turn.total_tokens,
+            turn.usage,
+        );
         self.emit(StreamEvent::Done(output.clone())).await;
         self.save_conversation()?;
         Ok(TurnResult::Completed(output))
+    }
+
+    /// Ask the model, with no tools offered, to summarise the turn. Returns
+    /// `None` (leaving the conversation as it was) when no usable summary was
+    /// produced.
+    async fn forced_summary(&mut self, stop: BudgetStop, turn: &mut TurnState) -> Option<String> {
+        let budget = match stop {
+            BudgetStop::Steps => "the step budget for this turn is used up",
+            BudgetStop::ToolCalls => "the tool-call budget for this turn is used up",
+            BudgetStop::WallTime => "the time budget for this turn is used up",
+        };
+        let instruction = format!(
+            "[Turn budget reached: {budget}.] No tools are available now; do not request any. Reply with a final summary for the user: what you completed in this turn, and what remains to be done."
+        );
+        self.messages.push(StandardMessage::user(&instruction));
+
+        let summary = self.request_summary(turn).await;
+        match summary {
+            Some(response) => {
+                self.messages
+                    .push(StandardMessage::assistant(&response.content));
+                Some(response.content)
+            }
+            None => {
+                // Withdraw the instruction so a failed attempt leaves no
+                // unanswered kernel prompt in the saved conversation.
+                // Compaction may have rewritten history, so remove it only
+                // when it is still the final message.
+                if self
+                    .messages
+                    .last()
+                    .is_some_and(|last| last.role == "user" && last.content == instruction)
+                {
+                    self.messages.pop();
+                }
+                None
+            }
+        }
+    }
+
+    async fn request_summary(
+        &mut self,
+        turn: &mut TurnState,
+    ) -> Option<crate::connector::LlmResponse> {
+        self.compact_to_token_budget(&[]).await.ok()?;
+        let budget_call = match &self.budget_enforcer {
+            Some(budget) => Some(budget.begin_call(self.agent_id).await.ok()?),
+            None => None,
+        };
+        let call = self.send_with_retry(&[]).await.ok()?;
+        let response = self.account_provider_call(call, turn);
+        drop(budget_call);
+        (!response.content.trim().is_empty()).then_some(response)
+    }
+
+    /// Capture a checkpoint of the turn at a pause boundary.
+    async fn pause(&self, turn: &TurnState) -> GenerationCheckpoint {
+        self.checkpoint(
+            &turn.user_message,
+            turn.tool_calls_made,
+            turn.total_tokens,
+            turn.usage,
+            String::new(),
+        )
+        .await
     }
 
     /// Build a checkpoint of the in-flight turn at a pause boundary and emit a
@@ -1501,7 +1892,10 @@ impl AgentExecutor {
     /// and concurrent-tool capacity. A denial is surfaced to the LLM as a tool
     /// error so the model can recover without the kernel trusting it to obey
     /// policy.
-    async fn execute_tool(&self, tool_call: &crate::connector::ToolCall) -> String {
+    async fn execute_tool(
+        &self,
+        tool_call: &crate::connector::ToolCall,
+    ) -> (String, ToolGateDecision) {
         // Resolve action, capabilities, and resource using the binding's
         // validated declaration. Unknown tools and malformed resource arguments
         // fail before policy evaluation or provider execution.
@@ -1519,17 +1913,31 @@ impl AgentExecutor {
             Err(crate::tools::ToolAuthorizationError::InvalidDeclaration(error))
                 if error == crate::tools::TOOL_NOT_FOUND_ERROR =>
             {
-                return format!(
+                let message = format!(
                     "Tool not found. Available tools: {}",
                     self.tool_registry
-                        .definitions_for_agent(&self.syscall_gate, self.agent_id)
+                        .offered_definitions_for_agent(&self.syscall_gate, self.agent_id)
+                        .await
                         .iter()
                         .map(|tool| tool.name.as_str())
                         .collect::<Vec<_>>()
                         .join(", ")
+                );
+                return (
+                    message,
+                    ToolGateDecision::Denied {
+                        reason: "tool not found".into(),
+                    },
+                );
+            }
+            Err(error) => {
+                return (
+                    format!("Tool '{}' denied by kernel: {error}", tool_call.name),
+                    ToolGateDecision::Denied {
+                        reason: error.to_string(),
+                    },
                 )
             }
-            Err(error) => return format!("Tool '{}' denied by kernel: {error}", tool_call.name),
         };
 
         let result = match self.resource_broker.execute(prepared_tool.request).await {
@@ -1549,7 +1957,7 @@ impl AgentExecutor {
             }
         };
 
-        result
+        (result, ToolGateDecision::Allowed)
     }
 
     /// Get the current message history.
@@ -1668,6 +2076,7 @@ mod tests {
                         id: "call_1".into(),
                         name: "read_file".into(),
                         arguments: serde_json::json!({"path": "/tmp/test.txt"}),
+                        malformed: None,
                     }],
                 })
             } else {
@@ -1714,6 +2123,7 @@ mod tests {
                     id: "call_x".into(),
                     name: "read_file".into(),
                     arguments: serde_json::json!({"path": "/x"}),
+                    malformed: None,
                 }],
             })
         }
@@ -1832,6 +2242,7 @@ mod tests {
                     id: (*id).into(),
                     name: "read_file".into(),
                     arguments: serde_json::json!({"path": format!("/tmp/{id}")}),
+                    malformed: None,
                 })
                 .collect(),
         }
@@ -1918,15 +2329,19 @@ mod tests {
                 id: "adversarial-guess".into(),
                 name: "does_not_exist".into(),
                 arguments: serde_json::json!({}),
+                malformed: None,
             })
-            .await;
+            .await
+            .0;
         let foreign = executor
             .execute_tool(&ToolCall {
                 id: "foreign-exact-guess".into(),
                 name: "read_file".into(),
                 arguments: serde_json::json!({"path": "/tmp/foreign"}),
+                malformed: None,
             })
-            .await;
+            .await
+            .0;
         assert_eq!(missing, foreign);
         let visible_names = missing
             .strip_prefix("Tool not found. Available tools: ")
@@ -1989,8 +2404,10 @@ mod tests {
                 id: "c1".into(),
                 name: "write_file".into(),
                 arguments: serde_json::json!({"path": "/tmp/x", "content": "y"}),
+                malformed: None,
             })
-            .await;
+            .await
+            .0;
         assert!(
             denied.contains("denied by kernel"),
             "write_file should be denied by the gate, got: {denied}"
@@ -2002,8 +2419,10 @@ mod tests {
                 id: "c2".into(),
                 name: "read_file".into(),
                 arguments: serde_json::json!({"path": "/tmp/x"}),
+                malformed: None,
             })
-            .await;
+            .await
+            .0;
         assert!(
             !allowed.contains("denied by kernel"),
             "read_file should pass the gate, got: {allowed}"
@@ -2046,8 +2465,10 @@ mod tests {
                 id: "c1".into(),
                 name: "read_file".into(),
                 arguments: serde_json::json!({"path": "/tmp/x"}),
+                malformed: None,
             })
-            .await;
+            .await
+            .0;
         assert!(
             result.contains("denied by kernel"),
             "an unregistered agent must be denied by the gate, got: {result}"
@@ -2077,8 +2498,10 @@ mod tests {
                 id: "c1".into(),
                 name: "read_file".into(),
                 arguments: serde_json::json!({"path": "/tmp/x"}),
+                malformed: None,
             })
-            .await;
+            .await
+            .0;
         assert!(
             !result.contains("denied by kernel"),
             "an unconfined executor should not deny, got: {result}"
@@ -2336,6 +2759,7 @@ mod tests {
                 id: "earlier-call".into(),
                 name: "search".into(),
                 arguments: serde_json::json!({"query": "history"}),
+                malformed: None,
             }]),
         });
         executor.messages.push(StandardMessage::tool_result(
@@ -2357,6 +2781,7 @@ mod tests {
                 id: "required-call".into(),
                 name: "read_file".into(),
                 arguments: serde_json::json!({"path": "/required"}),
+                malformed: None,
             }]),
         });
         executor.messages.push(StandardMessage::tool_result(
@@ -2666,6 +3091,8 @@ content: "I'll read it.\n```json\n{\"tool\": \"read_file\", \"arguments\": {\"pa
             "test".into(),
         );
         executor.set_max_tool_calls(1);
+        // This test pins the fixed-message stop: no summary call is made.
+        executor.set_budget_stop_summary(false);
 
         let output = executor.run("make two calls").await.unwrap();
 
@@ -2702,6 +3129,8 @@ content: "I'll read it.\n```json\n{\"tool\": \"read_file\", \"arguments\": {\"pa
             "test".into(),
         );
         executor.set_max_tool_calls(1);
+        // This test pins the fixed-message stop: no summary call is made.
+        executor.set_budget_stop_summary(false);
 
         let output = executor.run("keep calling").await.unwrap();
 
@@ -2816,6 +3245,8 @@ content: "I'll read it.\n```json\n{\"tool\": \"read_file\", \"arguments\": {\"pa
             "test".into(),
         );
         executor.set_max_tool_calls(1);
+        // This test pins the fixed-message stop: no summary call is made.
+        executor.set_budget_stop_summary(false);
 
         let output = match executor.resume(checkpoint).await.unwrap() {
             TurnResult::Completed(output) => output,
@@ -2848,7 +3279,7 @@ content: "I'll read it.\n```json\n{\"tool\": \"read_file\", \"arguments\": {\"pa
         );
 
         let output = executor.run("Do something forever").await.unwrap();
-        assert_eq!(output.tool_calls_made, MAX_ITERATIONS);
+        assert_eq!(output.tool_calls_made, DEFAULT_MAX_STEPS as usize);
         assert!(output.content.contains("maximum"));
     }
 
@@ -3564,6 +3995,7 @@ content: "I'll read it.\n```json\n{\"tool\": \"read_file\", \"arguments\": {\"pa
             id: "large-call".into(),
             name: "read_file".into(),
             arguments: serde_json::json!({"payload": "x".repeat(10_000)}),
+            malformed: None,
         }]);
         executor.messages.push(assistant);
         executor
@@ -3697,6 +4129,7 @@ content: "I'll read it.\n```json\n{\"tool\": \"read_file\", \"arguments\": {\"pa
                         id: "c1".into(),
                         name: "nonexistent_tool".into(),
                         arguments: serde_json::json!({}),
+                        malformed: None,
                     }],
                 })
             } else {
@@ -4136,6 +4569,7 @@ content: "This is a very long response that exceeds one hundred characters in le
             id: "call_1".into(),
             name: "read_file".into(),
             arguments: serde_json::json!({"path": "/tmp/x"}),
+            malformed: None,
         }]);
 
         assistant.provider_metadata = Some(
@@ -4173,5 +4607,634 @@ content: "This is a very long response that exceeds one hundred characters in le
         let json = serde_json::to_string(&checkpoint).unwrap();
         let restored: GenerationCheckpoint = serde_json::from_str(&json).unwrap();
         assert_eq!(checkpoint, restored);
+    }
+
+    // ---- Loop budgets, forced summary, malformed calls, steering, receipts ----
+
+    /// What one provider call was shown: the conversation and the tool names.
+    type SeenCall = (Vec<StandardMessage>, Vec<String>);
+
+    /// Scripted session that records every request it receives. Calls past the
+    /// end of the script answer `"done"`.
+    struct RecordingSession {
+        responses: Vec<LlmResponse>,
+        seen: Arc<std::sync::Mutex<Vec<SeenCall>>>,
+        delay: std::time::Duration,
+        fail_from_call: Option<usize>,
+        id: String,
+    }
+
+    impl RecordingSession {
+        fn new(responses: Vec<LlmResponse>) -> (Self, Arc<std::sync::Mutex<Vec<SeenCall>>>) {
+            let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+            (
+                Self {
+                    responses,
+                    seen: seen.clone(),
+                    delay: std::time::Duration::ZERO,
+                    fail_from_call: None,
+                    id: "mock".into(),
+                },
+                seen,
+            )
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl LlmSession for RecordingSession {
+        async fn send(
+            &self,
+            messages: Vec<StandardMessage>,
+        ) -> Result<LlmResponse, ConnectorError> {
+            self.send_with_tools(messages, &[]).await
+        }
+
+        async fn send_with_tools(
+            &self,
+            messages: Vec<StandardMessage>,
+            tools: &[ToolDefinition],
+        ) -> Result<LlmResponse, ConnectorError> {
+            let index = {
+                let mut seen = self.seen.lock().unwrap();
+                seen.push((
+                    messages,
+                    tools.iter().map(|tool| tool.name.clone()).collect(),
+                ));
+                seen.len() - 1
+            };
+            if !self.delay.is_zero() {
+                tokio::time::sleep(self.delay).await;
+            }
+            if self.fail_from_call.is_some_and(|from| index >= from) {
+                return Err(ConnectorError::ProtocolError("scripted failure".into()));
+            }
+            Ok(self
+                .responses
+                .get(index)
+                .cloned()
+                .unwrap_or_else(|| content_response("done")))
+        }
+
+        fn provider_id(&self) -> &crate::ProviderId {
+            &self.id
+        }
+    }
+
+    fn malformed_response(id: &str, raw: &str) -> LlmResponse {
+        LlmResponse {
+            provider_metadata: None,
+            content: String::new(),
+            finish_reason: Some("tool_calls".into()),
+            tokens_used: 1,
+            usage: LlmUsage::reported(0, 1, 0),
+            tool_calls: vec![ToolCall::from_raw_arguments(id, "read_file", raw)],
+        }
+    }
+
+    fn recording_executor(session: RecordingSession) -> AgentExecutor {
+        AgentExecutor::new_unconfined(
+            uuid::Uuid::new_v4(),
+            Box::new(session),
+            mock_broker(),
+            Arc::new(ToolRegistry::new()),
+            mock_context_manager(),
+            "test".into(),
+        )
+    }
+
+    #[tokio::test]
+    async fn configurable_step_budget_allows_more_than_the_default() {
+        let rounds = DEFAULT_MAX_STEPS as usize + 2;
+        let mut responses: Vec<LlmResponse> = (0..rounds)
+            .map(|round| tool_response(&[&format!("step-{round}")]))
+            .collect();
+        responses.push(content_response("all steps finished"));
+        let (session, seen) = RecordingSession::new(responses);
+        let mut executor = recording_executor(session);
+        executor.set_max_steps(DEFAULT_MAX_STEPS + 5);
+
+        let output = executor.run("work through many steps").await.unwrap();
+
+        assert_eq!(output.content, "all steps finished");
+        assert_eq!(output.tool_calls_made, rounds);
+        assert_eq!(seen.lock().unwrap().len(), rounds + 1);
+    }
+
+    #[tokio::test]
+    async fn step_budget_forces_tool_free_summary_as_final_output() {
+        let (session, seen) = RecordingSession::new(vec![
+            tool_response(&["a"]),
+            tool_response(&["b"]),
+            content_response("Read two files; the third is still unread."),
+        ]);
+        let mut executor = recording_executor(session);
+        executor.set_max_steps(2);
+        let (event_tx, mut event_rx) = mpsc::channel(64);
+        executor.set_event_channel(event_tx);
+
+        let output = executor.run("read three files").await.unwrap();
+
+        assert_eq!(output.content, "Read two files; the third is still unread.");
+        assert_eq!(output.tool_calls_made, 2);
+        assert_eq!(output.usage.llm_requests, 3);
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 3, "two steps plus exactly one summary call");
+        assert!(!seen[0].1.is_empty() && !seen[1].1.is_empty());
+        assert!(seen[2].1.is_empty(), "the summary call must offer no tools");
+        let instruction = seen[2].0.last().unwrap();
+        assert_eq!(instruction.role, "user");
+        assert!(instruction.content.contains("step budget"));
+        assert!(instruction.content.contains("what remains"));
+        // The summary is committed to the conversation and announced as Done.
+        assert_eq!(
+            executor.messages().last().unwrap().content,
+            "Read two files; the third is still unread."
+        );
+        let mut done = None;
+        while let Ok(event) = event_rx.try_recv() {
+            if let StreamEvent::Done(output) = event {
+                done = Some(output.content);
+            }
+        }
+        assert_eq!(
+            done.as_deref(),
+            Some("Read two files; the third is still unread.")
+        );
+    }
+
+    #[tokio::test]
+    async fn forced_summary_falls_back_to_fixed_text_when_the_call_fails() {
+        let (mut session, seen) = RecordingSession::new(vec![tool_response(&["a"])]);
+        session.fail_from_call = Some(1);
+        let mut executor = recording_executor(session);
+        executor.set_max_steps(1);
+
+        let output = executor.run("loop").await.unwrap();
+
+        assert_eq!(output.content, STEP_BUDGET_FALLBACK);
+        assert_eq!(seen.lock().unwrap().len(), 2);
+        // The unanswered summary instruction is withdrawn from history.
+        assert_eq!(executor.messages().last().unwrap().role, "tool");
+    }
+
+    #[tokio::test]
+    async fn tool_call_budget_forces_summary_after_skipping_remaining_calls() {
+        let (session, seen) = RecordingSession::new(vec![
+            tool_response(&["first", "second"]),
+            content_response("Ran one call; one was skipped."),
+        ]);
+        let mut executor = recording_executor(session);
+        executor.set_max_tool_calls(1);
+
+        let output = executor.run("make two calls").await.unwrap();
+
+        assert_eq!(output.content, "Ran one call; one was skipped.");
+        assert_eq!(output.tool_calls_made, 1);
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 2);
+        assert!(seen[1].1.is_empty());
+        assert!(seen[1].0.iter().any(|message| {
+            message.tool_call_id.as_deref() == Some("second")
+                && message.content.contains("was not executed")
+        }));
+    }
+
+    #[tokio::test]
+    async fn usd_budget_stop_makes_no_summary_call() {
+        let agent_id = uuid::Uuid::new_v4();
+        let budgets = crate::config::BudgetConfig {
+            per_agent_max_usd: 0.000_001,
+            usd_per_1k_tokens: 1.0,
+            ..Default::default()
+        };
+        let (session, seen) = RecordingSession::new(vec![
+            tool_response(&["a"]),
+            content_response("must not be requested"),
+        ]);
+        let mut executor = AgentExecutor::new_unconfined(
+            agent_id,
+            Box::new(session),
+            mock_broker(),
+            Arc::new(ToolRegistry::new()),
+            mock_context_manager(),
+            "test".into(),
+        );
+        executor.set_budget_enforcer(Arc::new(crate::budget::BudgetEnforcer::from_config(
+            &budgets,
+        )));
+
+        let output = executor.run("spend").await.unwrap();
+
+        assert!(
+            output.content.starts_with("Stopped before LLM call"),
+            "unexpected output: {}",
+            output.content
+        );
+        assert_eq!(
+            seen.lock().unwrap().len(),
+            1,
+            "a USD stop must not issue another provider request"
+        );
+    }
+
+    #[tokio::test]
+    async fn wall_time_budget_stops_at_round_boundary_with_summary() {
+        let (mut session, seen) = RecordingSession::new(vec![
+            tool_response(&["slow-1"]),
+            content_response("Ran out of time after the first read."),
+        ]);
+        session.delay = std::time::Duration::from_millis(60);
+        let mut executor = recording_executor(session);
+        executor.set_turn_deadline(std::time::Duration::from_millis(20));
+
+        let output = executor.run("slow work").await.unwrap();
+
+        // The first round overran the budget. Its already-requested tool call
+        // is skipped at the next checkpoint rather than started late.
+        assert_eq!(output.content, "Ran out of time after the first read.");
+        assert_eq!(output.tool_calls_made, 0);
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 2);
+        assert!(seen[1].1.is_empty());
+        assert!(seen[1].0.last().unwrap().content.contains("time budget"));
+        assert!(seen[1].0.iter().any(|message| {
+            message.tool_call_id.as_deref() == Some("slow-1")
+                && message.content.contains("wall-clock budget")
+        }));
+    }
+
+    #[tokio::test]
+    async fn wall_time_budget_without_summary_returns_fixed_text() {
+        let (mut session, seen) = RecordingSession::new(vec![content_response("unused")]);
+        session.delay = std::time::Duration::from_millis(5);
+        let mut executor = recording_executor(session);
+        executor.set_budget_stop_summary(false);
+        executor.set_turn_deadline(std::time::Duration::from_nanos(1));
+
+        let output = executor.run("no time at all").await.unwrap();
+
+        assert!(output.content.contains("wall-clock budget"));
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn malformed_tool_call_is_returned_to_the_model_then_succeeds() {
+        let (session, seen) = RecordingSession::new(vec![
+            malformed_response("bad-1", "{\"path\": \"/tmp/x\""),
+            tool_response(&["good-1"]),
+            content_response("recovered"),
+        ]);
+        let mut executor = recording_executor(session);
+        let (event_tx, mut event_rx) = mpsc::channel(64);
+        executor.set_event_channel(event_tx);
+
+        let output = executor.run("read a file").await.unwrap();
+
+        assert_eq!(output.content, "recovered");
+        assert_eq!(output.tool_calls_made, 1, "only the valid call executed");
+        assert_eq!(output.usage.malformed_tool_calls, 1);
+        let seen = seen.lock().unwrap();
+        let explanation = seen[1]
+            .0
+            .iter()
+            .find(|message| message.tool_call_id.as_deref() == Some("bad-1"))
+            .expect("the malformed call must be answered with a tool result");
+        assert!(explanation.content.contains("not a valid JSON object"));
+        assert!(explanation.content.contains("invalid JSON"));
+        assert!(explanation.content.contains("{\"path\": \"/tmp/x\""));
+        let mut not_evaluated = 0;
+        while let Ok(event) = event_rx.try_recv() {
+            if let StreamEvent::ToolCallResult { receipt, .. } = event {
+                if matches!(receipt.decision, ToolGateDecision::NotEvaluated { .. }) {
+                    assert_eq!(receipt.call_id, "bad-1");
+                    not_evaluated += 1;
+                }
+            }
+        }
+        assert_eq!(not_evaluated, 1);
+    }
+
+    #[tokio::test]
+    async fn non_object_tool_arguments_are_malformed() {
+        let call = ToolCall::from_raw_arguments("id", "read_file", "[1, 2]");
+        let malformed = call.malformed.expect("an array is not an argument object");
+        assert_eq!(malformed.error, "arguments must be a JSON object");
+        assert_eq!(call.arguments, serde_json::json!({}));
+        assert!(
+            ToolCall::from_raw_arguments("id", "read_file", "{\"path\":\"/x\"}")
+                .malformed
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn malformed_tool_call_limit_ends_the_turn_with_an_error() {
+        let responses = (0..5)
+            .map(|index| malformed_response(&format!("bad-{index}"), "not json"))
+            .collect();
+        let (session, seen) = RecordingSession::new(responses);
+        let mut executor = recording_executor(session);
+        executor.set_max_malformed_tool_calls(2);
+
+        let error = executor.run("keep failing").await.unwrap_err();
+
+        match error {
+            KernelError::Connector(ConnectorError::ProtocolError(message)) => {
+                assert!(
+                    message.contains("3 malformed tool calls (limit 2)"),
+                    "{message}"
+                );
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
+        assert_eq!(
+            seen.lock().unwrap().len(),
+            3,
+            "two malformed calls are answered; the third ends the turn"
+        );
+        // Every declared call still has a result, so no later turn re-runs it.
+        assert!(executor.pending_tool_calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn steering_message_is_seen_by_the_next_model_call() {
+        let (mut session, seen) = RecordingSession::new(vec![
+            tool_response(&["first"]),
+            content_response("switched to the new goal"),
+        ]);
+        // Keep each model call in flight long enough for the push to land
+        // while the first round is still running.
+        session.delay = std::time::Duration::from_millis(40);
+        let mut executor = recording_executor(session);
+        let handle = executor.steering_handle();
+        let (event_tx, mut event_rx) = mpsc::channel(64);
+        executor.set_event_channel(event_tx);
+        let seen_for_task = seen.clone();
+        let steer = handle.clone();
+        let pusher = tokio::spawn(async move {
+            while seen_for_task.lock().unwrap().is_empty() {
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            }
+            steer.push("actually, focus on the tests").unwrap();
+        });
+
+        let output = executor.run("start on the docs").await.unwrap();
+        pusher.await.unwrap();
+
+        assert_eq!(output.content, "switched to the new goal");
+        let seen = seen.lock().unwrap();
+        let steered_call = seen
+            .iter()
+            .position(|(messages, _)| {
+                messages.iter().any(|message| {
+                    message.role == "user" && message.content == "actually, focus on the tests"
+                })
+            })
+            .expect("a model call must see the steering message");
+        assert_eq!(
+            steered_call, 1,
+            "it is applied after the first round's tool result, before the next call"
+        );
+        let steered = &seen[1].0;
+        let tool_result = steered
+            .iter()
+            .position(|message| message.tool_call_id.as_deref() == Some("first"))
+            .unwrap();
+        let steering = steered
+            .iter()
+            .position(|message| message.content == "actually, focus on the tests")
+            .unwrap();
+        assert!(tool_result < steering);
+        assert_eq!(handle.pending(), 0);
+        let mut applied = Vec::new();
+        while let Ok(event) = event_rx.try_recv() {
+            if let StreamEvent::SteeringApplied { message } = event {
+                applied.push(message);
+            }
+        }
+        assert_eq!(applied, vec!["actually, focus on the tests".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn steering_message_during_final_answer_continues_the_turn() {
+        let (mut session, seen) = RecordingSession::new(vec![
+            content_response("first answer"),
+            content_response("answer after steering"),
+        ]);
+        session.delay = std::time::Duration::from_millis(40);
+        let mut executor = recording_executor(session);
+        let handle = executor.steering_handle();
+        let pusher = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            handle.push("one more thing").unwrap();
+        });
+
+        let output = executor.run("question").await.unwrap();
+        pusher.await.unwrap();
+
+        assert_eq!(output.content, "answer after steering");
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 2);
+        assert!(seen[1]
+            .0
+            .iter()
+            .any(|message| message.role == "user" && message.content == "one more thing"));
+    }
+
+    #[test]
+    fn steering_handle_rejects_empty_oversized_and_overflowing_messages() {
+        let handle = SteeringHandle::default();
+        assert_eq!(handle.push("  "), Err(SteeringError::Empty));
+        assert_eq!(
+            handle.push("x".repeat(SteeringHandle::MAX_MESSAGE_BYTES + 1)),
+            Err(SteeringError::TooLarge {
+                max: SteeringHandle::MAX_MESSAGE_BYTES
+            })
+        );
+        for _ in 0..SteeringHandle::MAX_PENDING {
+            handle.push("ok").unwrap();
+        }
+        assert_eq!(handle.push("one too many"), Err(SteeringError::QueueFull));
+        assert_eq!(handle.pending(), SteeringHandle::MAX_PENDING);
+    }
+
+    #[tokio::test]
+    async fn uncallable_tools_are_not_offered_but_approval_gated_tools_are() {
+        use crate::agent_struct::CapabilitySet;
+        use crate::cgroups::CgroupManager;
+        use crate::syscall_gate::SyscallGate;
+
+        let agent_id = uuid::Uuid::new_v4();
+        let gate = Arc::new(SyscallGate::with_mac(
+            Arc::new(CgroupManager::new()),
+            false,
+            Vec::new(),
+        ));
+        // May delete (which additionally needs approval) but may not write.
+        let mut caps = CapabilitySet::none();
+        caps.grant(CapabilitySet::CAP_FILE_DELETE);
+        gate.register_agent(agent_id, caps, None);
+        let registry = Arc::new(ToolRegistry::new());
+        crate::editing::register_edit_tools(&registry);
+        assert_ne!(
+            registry.security("delete_file").unwrap().approval_policy,
+            crate::tools::ApprovalPolicy::None
+        );
+        let (session, seen) = RecordingSession::new(vec![content_response("done")]);
+        let mut executor = AgentExecutor::new(
+            agent_id,
+            Box::new(session),
+            mock_broker(),
+            registry.clone(),
+            mock_context_manager(),
+            gate.clone(),
+            "test".into(),
+        );
+
+        executor.run("what can you do").await.unwrap();
+
+        let offered = seen.lock().unwrap()[0].1.clone();
+        assert!(offered.iter().any(|tool| tool == "read_file"));
+        assert!(
+            !offered.iter().any(|tool| tool == "write_file"),
+            "a tool whose capability the agent lacks must not be offered"
+        );
+        assert!(
+            offered.iter().any(|tool| tool == "delete_file"),
+            "an approval-gated tool the agent could be granted stays offered"
+        );
+        // Hiding the tool changes nothing about enforcement.
+        let before = gate.stats();
+        let (denied, decision) = executor
+            .execute_tool(&ToolCall::new(
+                "c",
+                "write_file",
+                serde_json::json!({"path": "/tmp/x", "content": "y"}),
+            ))
+            .await;
+        assert!(denied.contains("denied by kernel"), "{denied}");
+        assert!(matches!(decision, ToolGateDecision::Denied { .. }));
+        assert_eq!(gate.stats().denied_capability, before.denied_capability + 1);
+    }
+
+    #[tokio::test]
+    async fn mac_static_denial_hides_tool_but_resource_dependent_policy_keeps_it() {
+        use crate::agent_struct::CapabilitySet;
+        use crate::cgroups::CgroupManager;
+        use crate::mac::PolicyRule;
+        use crate::syscall_gate::SyscallGate;
+
+        let rule = |action: &str, object: &str, decision: &str| PolicyRule {
+            subject: "*".into(),
+            action: action.into(),
+            object: object.into(),
+            decision: decision.into(),
+        };
+        let agent_id = uuid::Uuid::new_v4();
+        let gate = SyscallGate::with_mac(
+            Arc::new(CgroupManager::new()),
+            true,
+            vec![
+                // Writes are denied outright; reads only under /etc.
+                rule("write", "*", "deny"),
+                rule("read", "/etc/**", "deny"),
+                rule("*", "*", "allow"),
+            ],
+        );
+        gate.register_agent(agent_id, CapabilitySet::all(), None);
+        let registry = ToolRegistry::new();
+
+        let before = gate.stats();
+        let offered: Vec<String> = registry
+            .offered_definitions_for_agent(&gate, agent_id)
+            .await
+            .into_iter()
+            .map(|tool| tool.name)
+            .collect();
+        assert_eq!(
+            gate.stats(),
+            before,
+            "offering tools must not move counters"
+        );
+
+        assert!(!offered.iter().any(|tool| tool == "write_file"));
+        assert!(
+            offered.iter().any(|tool| tool == "read_file"),
+            "a verdict that depends on the resource keeps the tool offered"
+        );
+        // The resource-dependent rule is still enforced at call time.
+        assert!(matches!(
+            gate.check_tool_call(agent_id, "read_file", "/etc/passwd", 0)
+                .await,
+            Err(crate::syscall_gate::GateDenial::MacDeny { .. })
+        ));
+        assert!(gate
+            .check_tool_call(agent_id, "read_file", "/tmp/ok", 0)
+            .await
+            .is_ok());
+    }
+
+    #[tokio::test]
+    async fn tool_call_events_carry_gate_decision_duration_and_digests() {
+        let (session, _seen) = RecordingSession::new(vec![
+            tool_response(&["receipt-1"]),
+            content_response("done"),
+        ]);
+        let mut executor = recording_executor(session);
+        let (event_tx, mut event_rx) = mpsc::channel(64);
+        executor.set_event_channel(event_tx);
+
+        executor.run("read").await.unwrap();
+
+        let mut started_arguments = None;
+        let mut result_event = None;
+        while let Ok(event) = event_rx.try_recv() {
+            match event {
+                StreamEvent::ToolCallStarted { arguments, .. } => {
+                    started_arguments = Some(arguments)
+                }
+                StreamEvent::ToolCallResult {
+                    result, receipt, ..
+                } => result_event = Some((result, receipt)),
+                _ => {}
+            }
+        }
+        let arguments = started_arguments.expect("started event");
+        let (preview, receipt) = result_event.expect("result event");
+        let full_result = executor
+            .messages()
+            .iter()
+            .find(|message| message.tool_call_id.as_deref() == Some("receipt-1"))
+            .unwrap()
+            .content
+            .clone();
+        assert_eq!(receipt.call_id, "receipt-1");
+        assert_eq!(receipt.decision, ToolGateDecision::Allowed);
+        assert_eq!(
+            receipt.arguments_digest,
+            crate::resources::opaque_identity(arguments.as_bytes())
+        );
+        assert_eq!(
+            receipt.result_digest,
+            crate::resources::opaque_identity(full_result.as_bytes())
+        );
+        assert!(receipt.arguments_digest.starts_with("sha256:"));
+        assert_eq!(receipt.arguments_digest.len(), "sha256:".len() + 64);
+        assert!(preview.chars().count() <= TOOL_RESULT_PREVIEW_CHARS);
+        assert!(full_result.starts_with(&preview));
+    }
+
+    #[test]
+    fn usage_telemetry_without_malformed_count_deserializes_as_zero() {
+        let legacy = serde_json::json!({
+            "input_tokens": 1, "output_tokens": 2, "cached_tokens": 0,
+            "llm_requests": 1, "retries": 0, "provider_latency_ms": 0,
+            "provider_reported_requests": 1, "estimated_requests": 0
+        });
+        let usage: UsageTelemetry = serde_json::from_value(legacy).unwrap();
+        assert_eq!(usage.malformed_tool_calls, 0);
+        assert!(!serde_json::to_string(&usage)
+            .unwrap()
+            .contains("malformed_tool_calls"));
     }
 }

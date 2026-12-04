@@ -104,6 +104,7 @@ fn value_to_tool_call(value: &serde_json::Value, index: usize) -> Option<ToolCal
         id: format!("shim_call_{}", index),
         name: name.to_string(),
         arguments,
+        malformed: None,
     })
 }
 

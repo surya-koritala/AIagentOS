@@ -165,6 +165,7 @@ fn parse_bounded_parts(
                     id,
                     name: name.to_string(),
                     arguments,
+                    malformed: None,
                 });
                 native_ids.push(native_id);
             }

@@ -163,6 +163,70 @@ reconsider where it belongs.
    as execution entry points.
 3. **Observe** — feed results back, loop until the turn completes.
 
+**Tools offered to the model.** The loop offers
+`ToolRegistry::offered_definitions_for_agent`: the tools visible in the agent's
+namespaces, minus any that `SyscallGate::static_tool_denial` reports as
+uncallable whatever the arguments — a missing required capability, or a MAC
+policy that denies the tool's action for every resource. Tools that only need
+an approval, and tools whose MAC verdict depends on the resource, stay offered.
+The filter reads the gate's own records and is advisory: a hidden tool that is
+called anyway is still denied by the gate.
+
+**Loop limits.** A turn ends when the model answers without tool calls, or at
+one of these budgets (`[budgets]` in `config.toml`, or the matching
+`AgentExecutor` setter):
+
+| Budget | Config key | Default | Setter |
+|---|---|---|---|
+| Model rounds ("steps") | `max_steps` | 10 | `set_max_steps` |
+| Cumulative tool calls | `max_tool_calls` | 0 (unlimited) | `set_max_tool_calls` |
+| Whole-turn wall clock | `max_turn_seconds` | 0 (unlimited) | `set_turn_deadline` |
+| Malformed tool calls | `max_malformed_tool_calls` | 3 | `set_max_malformed_tool_calls` |
+| USD spend | `max_usd`, `per_agent_max_usd`, `per_tenant_max_usd` | 0 (unlimited) | `set_budget_enforcer` |
+
+- The wall-clock budget is checked before each model round and before each
+  tool call. A model request or tool already in flight finishes first, so a
+  turn can overrun by the length of that step. The clock and the step count
+  restart when a paused checkpoint is resumed; the tool-call and
+  malformed-call counts are carried in the checkpoint.
+- When the step, tool-call, or wall-clock budget is reached, tool calls that
+  were requested but not started get an explicit "was not executed" result.
+  The executor then makes **one final model call with no tools offered**,
+  asking for a summary of what was done and what remains; that text is the
+  turn's output. If the call is refused by the USD ceiling, fails, or returns
+  no text, the output is a fixed message instead ("I've reached the maximum
+  number of tool call iterations…" for the step budget). Set
+  `summarize_on_budget_stop = false` to always use the fixed message and skip
+  the extra call. A USD stop never makes an extra call.
+- A tool call whose arguments are not a JSON object is not a provider error.
+  The adapter returns it flagged (`ToolCall::malformed`, raw text kept), and
+  the executor answers it with a tool result that explains the JSON error so
+  the model can retry. It never reaches the gate and is counted in
+  `UsageTelemetry::malformed_tool_calls`, not `tool_calls_made`. One call past
+  `max_malformed_tool_calls` ends the turn with a protocol error. This covers
+  the OpenAI-shaped unary and streaming parsers, Anthropic streamed
+  `input_json_delta` text, and Ollama string arguments. Gemini and unary
+  Anthropic deliver arguments as structured JSON, so a non-object there is
+  still a protocol error.
+
+**Steering.** `AgentExecutor::steering_handle()` returns a cloneable
+`SteeringHandle` that queues user messages for a running turn (at most 32
+pending, 64 KiB each). The loop drains the queue at the top of each round —
+after the previous round's tool results, before the next model call — appends
+each as a user message, and emits `StreamEvent::SteeringApplied`. A message that
+arrives while the model is writing its final answer makes the turn run another
+round. Surfaces reach it through
+`AgentKernelImpl::steer_request(agent_id, request_id, message)`, which is keyed
+like `cancel_request` and works only while that request is active. There is no
+wire syscall for it yet.
+
+**Tool-call receipts.** `StreamEvent::ToolCallResult` keeps its 200-character
+display preview and adds a `ToolCallReceipt`: the call id, the gate decision
+(`Allowed`, `Denied { reason }`, or `NotEvaluated { reason }` for calls that
+never reached the gate), the duration in milliseconds, and `sha256:<hex>`
+digests of the full argument text and the full result. The wire
+`MessageStreamEvent` is unchanged.
+
 **Mid-generation context switch.** A turn is resumable: `run_resumable`/`resume`
 with a `GenerationCheckpoint` let the scheduler pause a turn at a boundary and
 resume it later (`TurnResult::{Completed, Paused}`, `StreamEvent::Paused`). This

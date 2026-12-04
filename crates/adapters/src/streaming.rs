@@ -269,16 +269,13 @@ impl StreamState {
             {
                 return Err(protocol("incomplete or duplicate tool identity"));
             }
-            let arguments: Value = serde_json::from_str(&pending.arguments)
-                .map_err(|_| protocol("malformed tool arguments"))?;
-            if !arguments.is_object() {
-                return Err(protocol("tool arguments must be a JSON object"));
-            }
-            tool_calls.push(ToolCall {
-                id: pending.id,
-                name: pending.name,
-                arguments,
-            });
+            // See `openai_chat::parse`: malformed argument text is returned to
+            // the model by the executor rather than failing the stream.
+            tool_calls.push(ToolCall::from_raw_arguments(
+                pending.id,
+                pending.name,
+                &pending.arguments,
+            ));
         }
         Ok(LlmResponse {
             content: self.content,

@@ -885,6 +885,71 @@ impl SyscallGate {
             .is_none_or(|namespace| record.namespaces.contains(namespace.value()))
     }
 
+    /// Report why `kid` could **never** call this tool, whatever arguments it
+    /// supplies, or `None` when a call might be authorized.
+    ///
+    /// This is the argument-independent projection of the call-time checks in
+    /// the same order — registration, namespace visibility, required
+    /// capabilities, then MAC — reading the same agent record, tool-namespace
+    /// table, and MAC engine that enforcement reads. It exists so a caller can
+    /// avoid *offering* a tool that is certain to be refused. It is advisory:
+    ///
+    /// - it never authorizes anything, reserves no slot, consumes no approval,
+    ///   and touches no counter or audit sink;
+    /// - a MAC verdict that depends on the resource is treated as "might be
+    ///   allowed" (the tool stays offered);
+    /// - approval requirements are not denials — an approval-gated tool stays
+    ///   offered so the model can ask for it;
+    /// - cgroup and lifecycle state are transient and are not considered.
+    ///
+    /// Every real call still goes through
+    /// [`ToolRegistry::authorize_and_acquire_call`](crate::tools::ToolRegistry::authorize_and_acquire_call),
+    /// so hiding a tool can only remove calls that would have been denied.
+    pub async fn static_tool_denial(
+        &self,
+        kid: uuid::Uuid,
+        tool_name: &str,
+        security: &crate::tools::ToolSecurity,
+    ) -> Option<GateDenial> {
+        if self.unconfined {
+            return None;
+        }
+        let (pid, caps, namespaces) = {
+            let Some(record) = self.records.get(&kid) else {
+                return Some(GateDenial::UnknownAgent);
+            };
+            (record.pid, record.caps.clone(), record.namespaces.clone())
+        };
+        if let Some(namespace) = self.tool_namespaces.get(tool_name).map(|entry| *entry) {
+            if !namespaces.contains(&namespace) {
+                return Some(GateDenial::NotInNamespace {
+                    tool: tool_name.to_string(),
+                    namespace,
+                });
+            }
+        }
+        if let Some(&missing) = security
+            .required_capabilities
+            .iter()
+            .find(|&&required| !caps.has(required))
+        {
+            return Some(GateDenial::MissingCapability(missing));
+        }
+        let action = security.action.as_str();
+        if self
+            .mac
+            .lock()
+            .await
+            .denies_action_for_every_resource(pid, action)
+        {
+            return Some(GateDenial::MacDeny {
+                action,
+                resource: "*".to_string(),
+            });
+        }
+        None
+    }
+
     /// Return whether a tool is global or belongs to the supplied tool
     /// namespace. This supports fail-closed package preflight before an agent
     /// record exists, without exposing the namespace assignment itself.

@@ -797,6 +797,55 @@ impl ToolRegistry {
             .collect()
     }
 
+    /// Generate the tool definitions worth offering to `agent_id`'s model:
+    /// those visible to it ([`definitions_for_agent`](Self::definitions_for_agent))
+    /// minus any the gate reports as statically uncallable — a missing
+    /// required capability, or a MAC policy that denies the tool's action for
+    /// every resource (see
+    /// [`SyscallGate::static_tool_denial`](crate::syscall_gate::SyscallGate::static_tool_denial)).
+    ///
+    /// Tools that only need an approval, and tools whose MAC verdict depends on
+    /// the resource argument, stay offered. The filter is advisory: it changes
+    /// what the model is shown, never what
+    /// [`authorize_and_acquire_call`](Self::authorize_and_acquire_call)
+    /// enforces, so a hidden tool that is called anyway is still denied by the
+    /// gate.
+    pub async fn offered_definitions_for_agent(
+        &self,
+        gate: &crate::syscall_gate::SyscallGate,
+        agent_id: AgentId,
+    ) -> Vec<ToolDefinition> {
+        // Snapshot under the publication lock, then consult the gate without
+        // holding a registry lock across an await.
+        let candidates: Vec<(ToolSecurity, ToolDefinition)> = {
+            let _publication = self
+                .publication
+                .read()
+                .expect("tool registry publication lock poisoned");
+            self.tools
+                .iter()
+                .filter(|binding| gate.tool_visible_to_agent(agent_id, binding.key()))
+                .map(|binding| {
+                    (
+                        binding.value().security.clone(),
+                        Self::definition(binding.value()),
+                    )
+                })
+                .collect()
+        };
+        let mut offered = Vec::with_capacity(candidates.len());
+        for (security, definition) in candidates {
+            if gate
+                .static_tool_denial(agent_id, &definition.name, &security)
+                .await
+                .is_none()
+            {
+                offered.push(definition);
+            }
+        }
+        offered
+    }
+
     fn definition(binding: &ToolBinding) -> ToolDefinition {
         ToolDefinition {
             name: binding.name.clone(),
@@ -918,6 +967,7 @@ impl ToolRegistry {
             id: "prepared".into(),
             name: name.to_string(),
             arguments: arguments.clone(),
+            malformed: None,
         };
         let mut request = self
             .resolve_locked(agent_id, &call)
@@ -2014,6 +2064,7 @@ mod tests {
                     id: "read".into(),
                     name: "read_file".into(),
                     arguments: serde_json::json!({"path": "/tmp/target"}),
+                    malformed: None,
                 },
             )
             .unwrap();
@@ -2051,6 +2102,7 @@ mod tests {
                     id: "process".into(),
                     name,
                     arguments: serde_json::json!({"command": "attacker-controlled"}),
+                    malformed: None,
                 },
             )
             .unwrap();
@@ -2087,6 +2139,7 @@ mod tests {
                     arguments: serde_json::json!({
                         "command": "attacker-controlled"
                     }),
+                    malformed: None,
                 },
             );
             sender.send(resolved).unwrap();
@@ -2355,6 +2408,7 @@ mod tests {
             id: "call_1".into(),
             name: "read_file".into(),
             arguments: serde_json::json!({"path": "/tmp/test.txt"}),
+            malformed: None,
         };
 
         let req = reg.resolve(agent_id, &tool_call).unwrap();
@@ -2374,6 +2428,7 @@ mod tests {
                     id: "mkdir".into(),
                     name: "create_directory".into(),
                     arguments: serde_json::json!({"path": "nested"}),
+                    malformed: None,
                 },
             )
             .unwrap();
@@ -2389,6 +2444,7 @@ mod tests {
             id: "x".into(),
             name: "nonexistent".into(),
             arguments: serde_json::json!({}),
+            malformed: None,
         };
         assert!(reg.resolve(uuid::Uuid::new_v4(), &tool_call).is_none());
     }
@@ -2446,6 +2502,7 @@ mod tests {
             id: "e".into(),
             name: "edit_file".into(),
             arguments: serde_json::json!({"path": "/tmp/x", "search": "a", "replace": "b"}),
+            malformed: None,
         };
         let req = reg.resolve(uuid::Uuid::new_v4(), &tc).unwrap();
         assert_eq!(req.resource_type, ResourceType::Filesystem);
@@ -2468,6 +2525,7 @@ mod tests {
                     id: "s".into(),
                     name: "send_agent_message".into(),
                     arguments: serde_json::json!({"to": to.to_string(), "message": {"hi": 1}}),
+                    malformed: None,
                 },
             )
             .unwrap();
@@ -2485,6 +2543,7 @@ mod tests {
                     id: "c".into(),
                     name: "check_inbox".into(),
                     arguments: serde_json::json!({}),
+                    malformed: None,
                 },
             )
             .unwrap();

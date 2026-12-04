@@ -1121,6 +1121,15 @@ pub struct AgentKernelImpl {
     /// Cumulative tool-call ceiling for one logical turn, including calls made
     /// before a durable pause/resume boundary. `0` means unlimited.
     max_tool_calls_per_turn: u32,
+    /// Model rounds allowed in one turn (`budgets.max_steps`).
+    max_steps_per_turn: u32,
+    /// Whole-turn wall-clock budget (`budgets.max_turn_seconds`); zero means
+    /// unlimited.
+    turn_deadline: std::time::Duration,
+    /// Malformed tool calls answered per turn before the turn fails.
+    max_malformed_tool_calls_per_turn: u32,
+    /// Whether a budget stop asks the model for a final tool-free summary.
+    summarize_on_budget_stop: bool,
     /// Provider-enforced completion allowance reserved with every prompt.
     max_output_tokens_per_request: u32,
     /// Finite timeout applied to every hosted or local provider attempt.
@@ -1228,6 +1237,7 @@ pub(crate) struct ActiveRequestFence {
 
 struct ActiveRequestHandle {
     cancellation: tokio_util::sync::CancellationToken,
+    steering: crate::execution::SteeringHandle,
     fence: Option<ActiveRequestFence>,
 }
 
@@ -1674,6 +1684,10 @@ impl AgentKernelImpl {
                 },
             )),
             max_tool_calls_per_turn: budgets.max_tool_calls,
+            max_steps_per_turn: budgets.max_steps,
+            turn_deadline: std::time::Duration::from_secs(budgets.max_turn_seconds),
+            max_malformed_tool_calls_per_turn: budgets.max_malformed_tool_calls,
+            summarize_on_budget_stop: budgets.summarize_on_budget_stop,
             max_output_tokens_per_request: budgets.max_output_tokens_per_request,
             provider_request_timeout: std::time::Duration::from_secs(120),
             turn_admission: Arc::new(if budgets.max_waiting_turns == 0 {
@@ -5293,6 +5307,10 @@ impl AgentKernelImpl {
             .unwrap_or_else(|| crate::context::DEFAULT_TENANT.to_string());
         executor.set_context_admission(self.context_admission.clone(), tenant_id);
         executor.set_max_tool_calls(self.max_tool_calls_per_turn);
+        executor.set_max_steps(self.max_steps_per_turn);
+        executor.set_turn_deadline(self.turn_deadline);
+        executor.set_max_malformed_tool_calls(self.max_malformed_tool_calls_per_turn);
+        executor.set_budget_stop_summary(self.summarize_on_budget_stop);
         executor.set_max_output_tokens_per_request(self.max_output_tokens_per_request);
         executor.set_provider_request_timeout(self.provider_request_timeout);
         if let Some(pid) = self.syscall_gate.pid_of(agent_id) {
@@ -5360,6 +5378,10 @@ impl AgentKernelImpl {
                 .usage
                 .shim_recovered_tool_calls
                 .saturating_sub(baseline_usage.shim_recovered_tool_calls),
+            malformed_tool_calls: output
+                .usage
+                .malformed_tool_calls
+                .saturating_sub(baseline_usage.malformed_tool_calls),
         };
         self.agent_manager.record_activity(agent_id);
         ObservabilityEngine::record_metrics(
@@ -5469,6 +5491,34 @@ impl AgentKernelImpl {
         true
     }
 
+    /// Queue a user message for one exact active streaming request.
+    ///
+    /// The message is appended to the running turn's conversation at its next
+    /// round boundary — after the current tool results and before the next
+    /// model call — and announced with
+    /// [`StreamEvent::SteeringApplied`](crate::execution::StreamEvent::SteeringApplied).
+    /// It does not interrupt a model request or tool that is in flight.
+    ///
+    /// Like [`cancel_request`](Self::cancel_request) this is keyed by agent id
+    /// and request id, refuses fenced (cluster-routed) requests, and expects
+    /// the caller to have authorized the agent first. It is an in-process API;
+    /// no wire syscall exposes it.
+    pub fn steer_request(
+        &self,
+        agent_id: AgentId,
+        request_id: &str,
+        message: &str,
+    ) -> Result<(), crate::execution::SteeringError> {
+        let key = (agent_id, request_id.to_string());
+        let Some(handle) = self.active_requests.get(&key) else {
+            return Err(crate::execution::SteeringError::NoActiveRequest);
+        };
+        if handle.fence.is_some() {
+            return Err(crate::execution::SteeringError::NoActiveRequest);
+        }
+        handle.steering.push(message)
+    }
+
     pub(crate) fn cancel_request_fenced(
         &self,
         agent_id: AgentId,
@@ -5539,6 +5589,7 @@ impl AgentKernelImpl {
                             (agent_id, request_id.clone()),
                             ActiveRequestHandle {
                                 cancellation,
+                                steering: executor_guard.steering_handle(),
                                 fence: request_fence.clone(),
                             },
                         );

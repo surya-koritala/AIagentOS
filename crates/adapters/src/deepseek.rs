@@ -161,6 +161,7 @@ impl LlmSession for DeepseekSession {
                                         tc["function"]["arguments"].as_str()?,
                                     )
                                     .unwrap_or(serde_json::Value::Null),
+                                    malformed: None,
                                 })
                             })
                             .collect()

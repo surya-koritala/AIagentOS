@@ -67,6 +67,7 @@ impl OneToolSession {
                     id: "parity-call".into(),
                     name: self.tool.clone(),
                     arguments: self.args.clone(),
+                    malformed: None,
                 }],
             }
         } else {

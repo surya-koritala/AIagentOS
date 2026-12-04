@@ -345,6 +345,79 @@ pub struct ToolCall {
     pub id: String,
     pub name: String,
     pub arguments: serde_json::Value,
+    /// Set when the provider returned arguments that were not a JSON object.
+    /// `arguments` is then an empty object so the call can be replayed to any
+    /// provider, and the executor answers the call with an explanatory tool
+    /// result instead of dispatching it. Absent for every well-formed call, so
+    /// existing serialized calls round-trip unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub malformed: Option<MalformedToolArguments>,
+}
+
+/// The unparsed argument text of a tool call the model emitted incorrectly,
+/// together with why it was rejected.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MalformedToolArguments {
+    /// The argument text as the provider returned it, truncated to
+    /// [`MalformedToolArguments::MAX_RAW_BYTES`].
+    pub raw: String,
+    /// Why the text is not a usable argument object.
+    pub error: String,
+}
+
+impl MalformedToolArguments {
+    /// Upper bound on retained raw argument text.
+    pub const MAX_RAW_BYTES: usize = 4096;
+}
+
+impl ToolCall {
+    /// Build a well-formed tool call.
+    pub fn new(
+        id: impl Into<String>,
+        name: impl Into<String>,
+        arguments: serde_json::Value,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            arguments,
+            malformed: None,
+        }
+    }
+
+    /// Build a tool call whose arguments could not be used. The executor
+    /// reports `error` back to the model rather than failing the turn.
+    pub fn malformed(
+        id: impl Into<String>,
+        name: impl Into<String>,
+        raw: &str,
+        error: impl Into<String>,
+    ) -> Self {
+        let mut end = raw.len().min(MalformedToolArguments::MAX_RAW_BYTES);
+        while !raw.is_char_boundary(end) {
+            end -= 1;
+        }
+        Self {
+            id: id.into(),
+            name: name.into(),
+            arguments: serde_json::Value::Object(serde_json::Map::new()),
+            malformed: Some(MalformedToolArguments {
+                raw: raw[..end].to_string(),
+                error: error.into(),
+            }),
+        }
+    }
+
+    /// Decode provider argument text. Text that is not valid JSON, or is valid
+    /// JSON but not an object, yields a call flagged
+    /// [`malformed`](Self::malformed) instead of an error.
+    pub fn from_raw_arguments(id: impl Into<String>, name: impl Into<String>, raw: &str) -> Self {
+        match serde_json::from_str::<serde_json::Value>(raw) {
+            Ok(arguments) if arguments.is_object() => Self::new(id, name, arguments),
+            Ok(_) => Self::malformed(id, name, raw, "arguments must be a JSON object"),
+            Err(error) => Self::malformed(id, name, raw, format!("invalid JSON: {error}")),
+        }
+    }
 }
 
 /// A tool definition provided to the LLM.

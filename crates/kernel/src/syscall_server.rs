@@ -5863,6 +5863,9 @@ fn public_stream_event(event: crate::execution::StreamEvent) -> Option<MessageSt
         crate::execution::StreamEvent::Done(_)
         | crate::execution::StreamEvent::Cancelled { .. }
         | crate::execution::StreamEvent::Paused { .. }
+        // Steering is an in-process surface; the wire protocol has no event
+        // for it.
+        | crate::execution::StreamEvent::SteeringApplied { .. }
         | crate::execution::StreamEvent::Error(_) => None,
     }
 }
@@ -8995,6 +8998,7 @@ mod tests {
             (created.id, request_id.clone()),
             crate::ActiveRequestHandle {
                 cancellation: old_cancellation.clone(),
+                steering: crate::execution::SteeringHandle::default(),
                 fence: Some(crate::ActiveRequestFence {
                     cluster_id: cluster_id.clone(),
                     owner_node_id: owner_node_id.clone(),
@@ -9083,6 +9087,7 @@ mod tests {
             (created.id, request_id.clone()),
             crate::ActiveRequestHandle {
                 cancellation: new_cancellation.clone(),
+                steering: crate::execution::SteeringHandle::default(),
                 fence: Some(crate::ActiveRequestFence {
                     cluster_id,
                     owner_node_id,

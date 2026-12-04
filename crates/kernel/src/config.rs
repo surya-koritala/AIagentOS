@@ -1076,6 +1076,26 @@ pub struct BudgetConfig {
     /// turn. `0` means unlimited.
     #[serde(default)]
     pub max_tool_calls: u32,
+    /// Maximum model rounds ("steps") in one agent turn. Each step is one
+    /// model call plus the tool calls it requests. Must be greater than zero.
+    #[serde(default = "default_max_steps")]
+    pub max_steps: u32,
+    /// Wall-clock budget for one whole agent turn, in seconds. It is checked
+    /// before each model round and before each tool call, so a step already in
+    /// flight finishes first. `0` means unlimited.
+    #[serde(default)]
+    pub max_turn_seconds: u64,
+    /// Malformed tool calls (arguments that are not a JSON object) answered
+    /// with an explanatory tool result in one turn. The next one ends the turn
+    /// with an error. `0` fails the turn on the first malformed call.
+    #[serde(default = "default_max_malformed_tool_calls")]
+    pub max_malformed_tool_calls: u32,
+    /// When a turn stops at `max_steps`, `max_tool_calls`, or
+    /// `max_turn_seconds`, make one final model call with no tools offered to
+    /// summarise what was done and what remains. Set to `false` to return a
+    /// fixed message without the extra call.
+    #[serde(default = "default_summarize_on_budget_stop")]
+    pub summarize_on_budget_stop: bool,
     /// Maximum tool calls that may execute concurrently for one agent's
     /// cgroup. This is independent from the cumulative per-turn limit above;
     /// `0` means unlimited.
@@ -1162,6 +1182,10 @@ impl Default for BudgetConfig {
             agent_tokens_per_min: default_agent_tokens_per_min(),
             tenant_tokens_per_min: 0,
             max_tool_calls: 0,
+            max_steps: default_max_steps(),
+            max_turn_seconds: 0,
+            max_malformed_tool_calls: default_max_malformed_tool_calls(),
+            summarize_on_budget_stop: true,
             max_concurrent_tool_calls: 0,
             max_context_tokens: default_max_context_tokens(),
             tenant_max_context_tokens: default_tenant_max_context_tokens(),
@@ -1195,6 +1219,9 @@ impl BudgetConfig {
     /// configured USD ceiling. Low-level legacy constructors retain their
     /// historical clamping behavior, but config-backed startup never does.
     pub fn validate(&self) -> Result<(), String> {
+        if self.max_steps == 0 {
+            return Err("max_steps must be greater than zero".into());
+        }
         if self.max_output_tokens_per_request == 0 {
             return Err(
                 "max_output_tokens_per_request must be greater than zero so bounded token quotas can reserve a provider-enforced completion allowance"
@@ -1337,6 +1364,18 @@ fn default_mac_rules() -> Vec<crate::mac::PolicyRule> {
         decision: "allow".into(),
     });
     rules
+}
+
+fn default_summarize_on_budget_stop() -> bool {
+    true
+}
+
+fn default_max_steps() -> u32 {
+    crate::execution::DEFAULT_MAX_STEPS
+}
+
+fn default_max_malformed_tool_calls() -> u32 {
+    crate::execution::DEFAULT_MAX_MALFORMED_TOOL_CALLS
 }
 
 fn default_agent_tokens_per_min() -> u64 {

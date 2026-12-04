@@ -146,6 +146,7 @@ impl LlmSession for AnthropicSession {
                                         id: block["id"].as_str()?.to_string(),
                                         name: block["name"].as_str()?.to_string(),
                                         arguments: block["input"].clone(),
+                                        malformed: None,
                                     })
                                 } else {
                                     None

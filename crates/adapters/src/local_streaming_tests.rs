@@ -347,3 +347,28 @@ async fn ollama_failed_and_cancelled_template_retries_still_count_both_requests(
         assert_eq!(session.last_attempts(), Some(2));
     }
 }
+
+#[tokio::test]
+async fn ollama_malformed_string_arguments_are_flagged_not_fatal() {
+    let server = MockServer::start().await;
+    let body = [
+        line(json!({"message": {"tool_calls": [{"function": {"index": 0, "name": "read", "arguments": "{\"path\":"}}]}, "done": false})),
+        line(json!({"message": {"content": ""}, "done": true, "eval_count": 2})),
+    ]
+    .concat();
+    Mock::given(method("POST"))
+        .and(path("/api/chat"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(body))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let adapter = LocalLlmAdapter::new(server.uri(), "fixture".into());
+    let (response, _deltas) = collect(&adapter, &[tool()]).await.unwrap();
+    assert_eq!(response.tool_calls.len(), 1);
+    let call = &response.tool_calls[0];
+    assert_eq!(call.name, "read");
+    assert_eq!(call.arguments, json!({}));
+    let malformed = call.malformed.as_ref().expect("flagged malformed");
+    assert_eq!(malformed.raw, "{\"path\":");
+    assert!(malformed.error.starts_with("invalid JSON"));
+}

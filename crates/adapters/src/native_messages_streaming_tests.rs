@@ -301,6 +301,39 @@ async fn cancellation_stops_mid_stream_without_further_deltas() {
 }
 
 #[tokio::test]
+async fn anthropic_malformed_streamed_tool_arguments_are_flagged_and_replayable() {
+    let server = MockServer::start().await;
+    let body = [
+        event(json!({"type": "message_start", "message": {"usage": {"input_tokens": 3}}})),
+        event(json!({"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": "bad", "name": "read", "input": {}}})),
+        event(json!({"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": "{\"path\": \"/tmp"}})),
+        event(json!({"type": "content_block_stop", "index": 0})),
+        event(json!({"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 2}})),
+        event(json!({"type": "message_stop"})),
+    ]
+    .concat();
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(body))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let (response, _deltas) = collect(adapters(&server.uri()).remove(0).as_ref(), &[])
+        .await
+        .unwrap();
+    assert_eq!(response.tool_calls.len(), 1);
+    let call = &response.tool_calls[0];
+    assert_eq!(call.id, "bad");
+    assert_eq!(call.arguments, json!({}));
+    let malformed = call.malformed.as_ref().expect("flagged malformed");
+    assert_eq!(malformed.raw, "{\"path\": \"/tmp");
+    assert!(malformed.error.starts_with("invalid JSON"));
+    // The replay block carries a valid (empty) input, so the assistant turn
+    // can be sent back to the provider alongside the explanatory tool result.
+    let metadata = response.provider_metadata.expect("native replay metadata");
+    assert_eq!(metadata.payload()["blocks"][0]["input"], json!({}));
+}
+
+#[tokio::test]
 async fn incomplete_native_tools_are_errors() {
     let fixtures = [
         [event(json!({"type": "message_start", "message": {}})), event(json!({"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": "one", "name": "read", "input": {}}}))].concat(),

@@ -165,6 +165,7 @@ impl LlmSession for VllmSession {
                                         tc["function"]["arguments"].as_str()?,
                                     )
                                     .unwrap_or(serde_json::Value::Null),
+                                    malformed: None,
                                 })
                             })
                             .collect()

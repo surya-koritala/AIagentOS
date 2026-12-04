@@ -121,6 +121,7 @@ fn tools_resolve_with_missing_arguments() {
         id: "1".into(),
         name: "read_file".into(),
         arguments: serde_json::json!({}),
+        malformed: None,
     };
     let req = reg.resolve(agent_id, &tc);
     assert!(req.is_some()); // Should resolve (missing path handled by provider)
@@ -134,6 +135,7 @@ fn tools_resolve_with_null_arguments() {
         id: "1".into(),
         name: "read_file".into(),
         arguments: serde_json::Value::Null,
+        malformed: None,
     };
     let req = reg.resolve(agent_id, &tc);
     assert!(req.is_some());
@@ -163,6 +165,7 @@ fn tools_custom_template_with_missing_param() {
         id: "1".into(),
         name: "custom".into(),
         arguments: serde_json::json!({"other": "val"}),
+        malformed: None,
     };
     let req = reg.resolve(uuid::Uuid::new_v4(), &tc).unwrap();
     // Missing param should remain as literal {missing_param}

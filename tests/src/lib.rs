@@ -82,6 +82,9 @@ mod edge_cases;
 mod os_enforcement;
 
 #[cfg(test)]
+mod agent_loop;
+
+#[cfg(test)]
 mod governance_e2e;
 
 #[cfg(test)]

@@ -1186,6 +1186,28 @@ pub struct Config {
     /// See `docs/SANDBOX.md`.
     #[serde(default)]
     pub sandbox: crate::process_sandbox::ProcessSandboxSettings,
+    /// Settings for the user-space orchestrator (the `harness` crate). The
+    /// kernel only carries them; it enforces the approval boundary whatever
+    /// they say. See `docs/HARNESS.md`.
+    #[serde(default)]
+    pub orchestrator: OrchestratorSettings,
+}
+
+/// `[orchestrator]`: how the user-space orchestrator behaves. Every field is
+/// optional; an absent section leaves the orchestrator off.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct OrchestratorSettings {
+    /// Route first-party surfaces through the orchestrator by default.
+    pub enabled: bool,
+    /// `auto` (triage each request), `direct`, `light` or `full`.
+    pub mode: Option<String>,
+    /// `never` (default), `read_only_plans` or `always`.
+    pub auto_approve: Option<String>,
+    /// How deep sub-agents may nest.
+    pub max_depth: Option<u32>,
+    /// Sub-agents one agent may run at a time.
+    pub max_fan_out: Option<u32>,
 }
 
 /// Resource budgets applied at agent creation and to the shared rate limiter.
@@ -1447,6 +1469,7 @@ impl Default for Config {
             storage_encryption: StorageEncryptionConfig::default(),
             cluster_raft: ClusterRaftConfig::default(),
             sandbox: crate::process_sandbox::ProcessSandboxSettings::default(),
+            orchestrator: OrchestratorSettings::default(),
         }
     }
 }

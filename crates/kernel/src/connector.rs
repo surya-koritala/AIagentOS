@@ -512,6 +512,45 @@ pub struct StandardMessage {
     /// This state is durable and belongs to the exact provider and model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_metadata: Option<ProviderMessageMetadata>,
+    /// Images that belong to this message (a screenshot returned by a tool,
+    /// an image a user attached). Each is a reference to a blob in the
+    /// kernel's attachment store, so a persisted conversation holds digests,
+    /// not image bytes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<ImagePart>,
+}
+
+/// One image attached to a [`StandardMessage`].
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ImagePart {
+    /// MIME type (`image/png`, `image/jpeg`, `image/webp`, `image/gif`).
+    pub media_type: String,
+    /// `sha256:<hex>` of the image bytes in the kernel's attachment store
+    /// ([`crate::vision::AttachmentStore`]).
+    pub data_ref: String,
+    /// The image bytes, base64. The connector fills this in immediately
+    /// before a request to a model that accepts images and it is never
+    /// serialised, so it reaches neither the conversation store nor a log.
+    #[serde(skip)]
+    pub data: Option<Arc<str>>,
+}
+
+impl ImagePart {
+    /// A reference to a stored image.
+    pub fn reference(media_type: impl Into<String>, data_ref: impl Into<String>) -> Self {
+        Self {
+            media_type: media_type.into(),
+            data_ref: data_ref.into(),
+            data: None,
+        }
+    }
+
+    /// The image as a `data:` URL, when its bytes were resolved.
+    pub fn data_url(&self) -> Option<String> {
+        self.data
+            .as_deref()
+            .map(|data| format!("data:{};base64,{data}", self.media_type))
+    }
 }
 
 /// Bounded provider replay state. It grants no tool authority and must never be
@@ -614,6 +653,7 @@ impl StandardMessage {
             tool_call_id: None,
             tool_calls: None,
             provider_metadata: None,
+            attachments: Vec::new(),
         }
     }
     pub fn assistant(content: impl Into<String>) -> Self {
@@ -623,6 +663,7 @@ impl StandardMessage {
             tool_call_id: None,
             tool_calls: None,
             provider_metadata: None,
+            attachments: Vec::new(),
         }
     }
     pub fn system(content: impl Into<String>) -> Self {
@@ -632,6 +673,7 @@ impl StandardMessage {
             tool_call_id: None,
             tool_calls: None,
             provider_metadata: None,
+            attachments: Vec::new(),
         }
     }
     pub fn tool_result(tool_call_id: impl Into<String>, content: impl Into<String>) -> Self {
@@ -641,6 +683,7 @@ impl StandardMessage {
             tool_call_id: Some(tool_call_id.into()),
             tool_calls: None,
             provider_metadata: None,
+            attachments: Vec::new(),
         }
     }
 }
@@ -1168,6 +1211,14 @@ pub trait LlmProviderAdapter: Send + Sync {
     }
     /// Effective information for `model_id`. Never fails: a model that was
     /// not discovered is described by the adapter's own capabilities.
+    /// Whether this adapter translates [`StandardMessage::attachments`] into
+    /// its provider's image content. The connector sends images only to
+    /// adapters that do, and only for models whose capabilities report
+    /// `vision`; everywhere else an attachment becomes a text note.
+    fn sends_image_attachments(&self) -> bool {
+        false
+    }
+
     async fn model_info(&self, model_id: &str) -> ModelInfo {
         let capabilities = self.capabilities();
         if capabilities.model_discovery {
@@ -1305,6 +1356,8 @@ pub struct AgentConnectorImpl {
     /// Operator capability values, keyed by provider. They replace whatever
     /// the adapter reports or discovers.
     capability_overrides: DashMap<ProviderId, CapabilityOverrides>,
+    /// Where image attachments are resolved from before a request.
+    attachment_store: std::sync::OnceLock<Arc<crate::vision::AttachmentStore>>,
     degradation_audit: RwLock<Option<Arc<dyn crate::observability::ObservabilityEngine>>>,
 }
 
@@ -1326,8 +1379,15 @@ impl AgentConnectorImpl {
             routing_policies: DashMap::new(),
             tool_settings: DashMap::new(),
             capability_overrides: DashMap::new(),
+            attachment_store: std::sync::OnceLock::new(),
             degradation_audit: RwLock::new(None),
         }
+    }
+
+    /// Install the store image attachments are resolved from. Only the
+    /// first installation takes effect.
+    pub fn set_attachment_store(&self, store: Arc<crate::vision::AttachmentStore>) {
+        let _ = self.attachment_store.set(store);
     }
 
     /// Override the retry/backoff policy (builder-style).
@@ -1941,6 +2001,26 @@ impl AgentConnectorImpl {
             };
             if !system_note.is_empty() {
                 messages.insert(0, StandardMessage::system(system_note));
+            }
+            if messages
+                .iter()
+                .any(|message| !message.attachments.is_empty())
+            {
+                // Images go only to a model that reports vision through an
+                // adapter that can carry them; otherwise each becomes a note.
+                let vision = adapter.sends_image_attachments()
+                    && match session.model_info() {
+                        Some(mut info) => {
+                            self.apply_capability_overrides(adapter.id(), &mut info);
+                            info.capabilities.vision
+                        }
+                        None => self.effective_capabilities(adapter.as_ref()).vision,
+                    };
+                crate::vision::prepare_attachments(
+                    &mut messages,
+                    vision,
+                    self.attachment_store.get().map(Arc::as_ref),
+                );
             }
             let tools: &[ToolDefinition] = match request.tier {
                 Some(ToolCallTier::Native) => &offered,

@@ -569,6 +569,8 @@ pub struct AgentExecutor {
     session: Box<dyn LlmSession>,
     resource_broker: Arc<dyn ResourceBroker>,
     tool_registry: Arc<ToolRegistry>,
+    /// Where images a tool returned are kept; set by the kernel.
+    attachment_store: Option<Arc<crate::vision::AttachmentStore>>,
     context_manager: Arc<SqliteContextManager>,
     rule_store: Option<Arc<crate::learning::RuleStore>>,
     /// The syscall gate every tool call is checked against. **Mandatory** — it is
@@ -688,6 +690,7 @@ impl AgentExecutor {
             session,
             resource_broker,
             tool_registry,
+            attachment_store: None,
             context_manager,
             rule_store: None,
             syscall_gate,
@@ -750,6 +753,45 @@ impl AgentExecutor {
             gate,
             system_prompt,
         )
+    }
+
+    /// Install the store images returned by tools are kept in. With it, a
+    /// screenshot a desktop tool returns is attached to its tool result so
+    /// a model that accepts images sees it.
+    pub fn set_attachment_store(&mut self, store: Arc<crate::vision::AttachmentStore>) {
+        self.attachment_store = Some(store);
+    }
+
+    /// The conversation message for one executed tool call. A desktop
+    /// screenshot result names an image the kernel stored for this agent;
+    /// that image is attached by reference. Nothing else can attach an
+    /// image: the reference must be one this agent owns in the store.
+    fn tool_result_message(
+        &self,
+        tool_call: &crate::connector::ToolCall,
+        result: &str,
+        executed: bool,
+    ) -> StandardMessage {
+        let mut message = StandardMessage::tool_result(&tool_call.id, result);
+        let Some(store) = self.attachment_store.as_ref().filter(|_| {
+            executed && crate::tools::DESKTOP_TOOL_NAMES.contains(&tool_call.name.as_str())
+        }) else {
+            return message;
+        };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(result) else {
+            return message;
+        };
+        let image = &value["image"];
+        if let (Some(media_type), Some(data_ref)) =
+            (image["media_type"].as_str(), image["data_ref"].as_str())
+        {
+            if store.owns(self.agent_id, data_ref) {
+                message
+                    .attachments
+                    .push(crate::connector::ImagePart::reference(media_type, data_ref));
+            }
+        }
+        message
     }
 
     /// Install a budget enforcer. Once set, the loop refuses to make a further
@@ -1855,8 +1897,8 @@ impl AgentExecutor {
                 },
             })
             .await;
-            self.messages
-                .push(StandardMessage::tool_result(&tool_call.id, &result));
+            let message = self.tool_result_message(tool_call, &result, executed);
+            self.messages.push(message);
         }
         Ok(BatchOutcome::Continue)
     }
@@ -2590,6 +2632,15 @@ impl AgentExecutor {
                 "tool" if message.content.contains(crate::web::UNTRUSTED_WEB_CONTENT) => {
                     taint = Some(crate::context::MemorySource::ToolResult { tool: "web".into() });
                 }
+                "tool"
+                    if message
+                        .content
+                        .contains(crate::desktop::UNTRUSTED_SCREEN_CONTENT) =>
+                {
+                    taint = Some(crate::context::MemorySource::ToolResult {
+                        tool: "desktop".into(),
+                    });
+                }
                 _ => {}
             }
         }
@@ -2637,8 +2688,10 @@ impl AgentExecutor {
 /// or on any item of a top-level array (search results).
 fn carries_untrusted_marker(data: &serde_json::Value) -> bool {
     let marked = |value: &serde_json::Value| {
-        value.get("trust").and_then(serde_json::Value::as_str)
-            == Some(crate::web::UNTRUSTED_WEB_CONTENT)
+        matches!(
+            value.get("trust").and_then(serde_json::Value::as_str),
+            Some(crate::web::UNTRUSTED_WEB_CONTENT | crate::desktop::UNTRUSTED_SCREEN_CONTENT)
+        )
     };
     marked(data)
         || data.as_object().is_some_and(|object| {
@@ -2669,6 +2722,24 @@ fn untrusted_source(tool_call: &crate::connector::ToolCall) -> crate::context::M
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn screen_and_web_results_carry_the_untrusted_marker() {
+        for marker in [
+            crate::web::UNTRUSTED_WEB_CONTENT,
+            crate::desktop::UNTRUSTED_SCREEN_CONTENT,
+        ] {
+            assert!(super::carries_untrusted_marker(
+                &serde_json::json!({"outline": "- push button \"OK\"", "trust": marker})
+            ));
+        }
+        assert!(!super::carries_untrusted_marker(
+            &serde_json::json!({"outline": "untrusted_screen_content", "trust": "other"})
+        ));
+        assert!(!super::carries_untrusted_marker(
+            &serde_json::json!({"ok": true})
+        ));
+    }
+
     use super::*;
     use crate::connector::{LlmResponse, LlmUsage, ToolCall, ToolDefinition};
     use crate::context::{ContextManager, Fact, FactCategory};
@@ -3426,6 +3497,7 @@ mod tests {
             .messages
             .push(StandardMessage::system("REQUIRED POLICY"));
         executor.messages.push(StandardMessage {
+            attachments: Vec::new(),
             provider_metadata: None,
             role: "assistant".into(),
             content: "earlier tool transaction".into(),
@@ -3448,6 +3520,7 @@ mod tests {
             )));
         }
         executor.messages.push(StandardMessage {
+            attachments: Vec::new(),
             provider_metadata: None,
             role: "assistant".into(),
             content: "calling tool".into(),

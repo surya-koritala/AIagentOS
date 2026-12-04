@@ -212,6 +212,11 @@ impl LlmProviderAdapter for VllmAdapter {
     fn provider_type(&self) -> ProviderType {
         ProviderType::Local
     }
+    fn sends_image_attachments(&self) -> bool {
+        // The shared request builder turns attachments into image content.
+        true
+    }
+
     fn capabilities(&self) -> kernel::connector::ProviderCapabilities {
         kernel::connector::ProviderCapabilities {
             native_streaming: true,
@@ -276,6 +281,7 @@ impl LlmProviderAdapter for VllmAdapter {
 
     fn translate_from_provider(&self, value: &serde_json::Value) -> Option<StandardMessage> {
         Some(StandardMessage {
+            attachments: Vec::new(),
             provider_metadata: None,
             role: value.get("role")?.as_str()?.to_string(),
             content: value.get("content")?.as_str().unwrap_or("").to_string(),

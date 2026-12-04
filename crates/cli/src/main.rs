@@ -154,6 +154,33 @@ fn handle_slash(cmd: &str, executor: &AgentExecutor, kernel: &AgentKernelImpl) -
             }
             true
         }
+        "/desktop" => {
+            // The operator's kill switch and its release. Nothing an agent
+            // can call reaches either.
+            match cmd.split_whitespace().nth(1) {
+                Some("stop") => {
+                    tokio::task::block_in_place(|| {
+                        tokio::runtime::Handle::current()
+                            .block_on(kernel.desktop_stop("operator command /desktop stop"));
+                    });
+                    println!(
+                        "\x1b[90mDesktop control stopped. /desktop resume re-enables it.\x1b[0m"
+                    );
+                }
+                Some("resume") => {
+                    kernel.desktop_resume();
+                    println!("\x1b[90mDesktop control resumed.\x1b[0m");
+                }
+                _ => {
+                    let state = match kernel.desktop().availability() {
+                        Ok(()) => "available".to_string(),
+                        Err(reason) => reason,
+                    };
+                    println!("\x1b[90m{state}\nUse: /desktop stop | /desktop resume\x1b[0m");
+                }
+            }
+            true
+        }
         "/help" => {
             println!("\x1b[90mCommands:");
             println!("  /quit        Exit");
@@ -165,6 +192,8 @@ fn handle_slash(cmd: &str, executor: &AgentExecutor, kernel: &AgentKernelImpl) -
             println!("               Restore files and/or fork the conversation to before step ID");
             println!("               (default: the start of the latest turn, both)");
             println!("  /undo        Undo the last changing step (files)");
+            println!("  /desktop stop|resume");
+            println!("               Kill switch for desktop control, and its release");
             println!("  /learn T C   Add correction rule (trigger → correction)");
             println!("  /help        This message\x1b[0m");
             true
@@ -309,7 +338,14 @@ async fn main() {
     // it the kernel answers "browser unavailable" and offers no browser tools.
     #[cfg(feature = "browser")]
     kernel.install_browser_driver(Arc::new(resources::cdp::ChromiumDriver::new()));
+    // Desktop control likewise: the kernel only ever talks to the helper
+    // process this launcher starts, and kills it to stop.
+    #[cfg(feature = "desktop")]
+    kernel.install_desktop_driver(Arc::new(kernel::desktop::helper::HelperLauncher::new(
+        config.desktop.resolved_helper(),
+    )));
     register_providers(&kernel, &config);
+    starlings_cli::providers::register_desktop_grounding(&kernel, &config);
 
     // Parse args
     let args: Vec<String> = std::env::args().collect();
@@ -414,6 +450,8 @@ async fn main() {
     );
 
     executor.set_context_budget(context_budget);
+    // Screenshots a tool returns are attached to its result by reference.
+    executor.set_attachment_store(kernel.attachments().clone());
     // `--dry-run`: the model plans and inspects, but no changing tool runs.
     let dry_run = args.iter().any(|argument| argument == "--dry-run");
     executor.set_dry_run(dry_run);
@@ -473,6 +511,9 @@ async fn main() {
     // Only this interactive session has a user to answer `ask_user`; the
     // one-shot and pipe modes above stay headless.
     executor.set_user_interactive(true);
+    // The same user can approve desktop actions, so the current session
+    // may be controlled; headless modes are limited to an isolated one.
+    kernel.set_desktop_attended(true);
 
     let stdin = io::stdin();
     let mut stdout = io::stdout();

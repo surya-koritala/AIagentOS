@@ -419,6 +419,7 @@ fn canonical_resource_label(resource_type: &crate::resources::ResourceType) -> &
         ResourceType::Network => "network",
         ResourceType::Application => "application",
         ResourceType::Browser => "browser",
+        ResourceType::Desktop => "desktop",
         ResourceType::Peripheral => "peripheral",
         ResourceType::Ipc => "ipc",
         ResourceType::Memory => "memory",
@@ -439,6 +440,7 @@ fn representative_resource(binding: &crate::tools::ToolBinding) -> String {
         }
         ResourceType::Application => "__starlings_policy_probe_command__".to_string(),
         ResourceType::Peripheral => "__starlings_policy_probe_device__".to_string(),
+        ResourceType::Desktop => "desktop:seat".to_string(),
         ResourceType::Ipc => "__starlings_policy_probe_agent__".to_string(),
         ResourceType::Memory => "__starlings_policy_probe_key__".to_string(),
     }

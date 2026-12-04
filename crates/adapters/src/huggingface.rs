@@ -290,6 +290,11 @@ impl LlmProviderAdapter for HuggingFaceAdapter {
     fn provider_type(&self) -> ProviderType {
         ProviderType::Cloud
     }
+    fn sends_image_attachments(&self) -> bool {
+        // The shared request builder turns attachments into image content.
+        self.chat_completions
+    }
+
     fn capabilities(&self) -> kernel::connector::ProviderCapabilities {
         kernel::connector::ProviderCapabilities {
             prompt_cancellation: true,
@@ -356,6 +361,7 @@ impl LlmProviderAdapter for HuggingFaceAdapter {
                 )
                 .ok()?;
                 return Some(StandardMessage {
+                    attachments: Vec::new(),
                     role: role.into(),
                     content: response.content,
                     tool_call_id: None,
@@ -364,6 +370,7 @@ impl LlmProviderAdapter for HuggingFaceAdapter {
                 });
             }
             return Some(StandardMessage {
+                attachments: Vec::new(),
                 role: role.into(),
                 content: value.get("content")?.as_str()?.into(),
                 tool_call_id: value
@@ -375,6 +382,7 @@ impl LlmProviderAdapter for HuggingFaceAdapter {
             });
         }
         Some(StandardMessage {
+            attachments: Vec::new(),
             provider_metadata: None,
             role: value
                 .get("role")

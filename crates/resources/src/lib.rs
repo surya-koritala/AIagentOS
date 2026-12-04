@@ -21,3 +21,9 @@ pub mod playwright;
 /// Chromium driver for the kernel's browser subsystem (`browser_*` tools).
 #[cfg(feature = "browser")]
 pub mod cdp;
+
+/// Desktop accessibility backend served by `starlings-desktop-helper`
+/// (`ui_*` tools). Linux AT-SPI2 is implemented; other platforms report
+/// that they are not.
+#[cfg(feature = "desktop")]
+pub mod desktop;

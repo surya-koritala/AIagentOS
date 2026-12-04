@@ -1,14 +1,30 @@
-# Computer control: the browser
+# Computer control: browser and desktop
 
-Starlings lets an agent drive a real browser through the DevTools protocol.
-This page says what is built, how each call is governed, and what is not
-covered. Desktop control (screen, pointer, keyboard outside a browser) is not
-implemented.
+Starlings lets an agent drive a real browser through the DevTools protocol,
+and applications on a Linux desktop through the accessibility bus. This page
+says what is built, how each call is governed, and what is not covered.
 
-**What has been exercised.** The kernel side is tested against an in-process
-fake driver, and the DevTools driver against a real headless Chromium serving
-local `wiremock` pages. No live model has driven the browser, and no public
-website has been visited by any test.
+Governance is on **named elements and actions, not pixels**. The layers, in
+the order an agent should reach for them:
+
+1. Structured tools (files, HTTP, commands): no user interface at all.
+2. The browser's accessibility tree (`browser_*`).
+3. The desktop accessibility tree (`ui_apps` … `ui_act`).
+4. Vision grounding (`ui_locate`): a model proposes positions in a
+   screenshot; the kernel resolves each to a named element where it can.
+5. Raw input (`ui_click_at`, `ui_type_text`, `ui_key`): last, off by default.
+
+The first half of this page is the browser; [Desktop control](#desktop-control)
+is the second.
+
+**What has been exercised.** The kernel side of both is tested against
+in-process fake drivers. The DevTools driver is tested against a real
+headless Chromium serving local `wiremock` pages. The desktop helper and its
+AT-SPI backend are tested against a real accessibility bus in an isolated
+Xvfb session with a small GTK 3 application (see [Tests and CI](#tests-and-ci)
+for exactly what that covers). No live model has driven either, no public
+website has been visited, and no test has touched a real user's desktop
+session, a Wayland compositor, macOS or Windows.
 
 ## Layers
 
@@ -143,7 +159,11 @@ Each `click`, `type`, `select` and `press` is classified from the element and
 its form, not from the tool name:
 
 `read` < `input` < `navigate` < `submit` < `send` < `download` < `upload` <
-`secret_entry` < `account_change` < `delete` < `pay` < `unknown`
+`secret_entry` < `account_change` < `delete` < `pay` < `file_dialog_write` <
+`system_settings` < `install` < `terminal_input` < `unknown`
+
+The last four before `unknown` are assigned only by the desktop classifier
+(see [Desktop action classes](#desktop-action-classes)).
 
 `read`, `input`, `navigate` and `submit` (a GET form, such as a search box)
 run without approval. Every other class is consequential. An element the
@@ -218,6 +238,289 @@ The highest class among the matching rules wins. This table is generated from
 - The browser's network stack does its own TLS; the proxy sees host and port,
   not HTTPS paths.
 
+## Desktop control
+
+Desktop control drives applications through the platform accessibility API.
+The Linux analogue is the input subsystem with seat management: one *seat*
+(the desktop), held by one agent at a time, with a kill switch.
+
+| Layer | Where | What it does |
+|---|---|---|
+| Tools | `ToolRegistry::register_desktop_tools` | Ten `ui_*` tools with validated security declarations. Not in the core tool set. |
+| Gate | `ToolRegistry::authorize_and_acquire_call` | The same path as every other tool. Action label `desktop`, resource `desktop:seat`, capability `CAP_EXEC` (`ui_locate` also `CAP_NET_ACCESS`). |
+| Subsystem | `kernel::desktop` (`DesktopManager`, `DesktopResourceProvider`) | The seat, per-agent trees and refs, application policy, action classifier, rate and duration limits, kill switch, audit. |
+| Helper | `starlings-desktop-helper` (`resources`, cargo feature `desktop`) | A separate process: the only one that connects to the accessibility bus or synthesises input. The kernel speaks `kernel::desktop::protocol` to it. |
+
+`ResourceType::Desktop` is its own resource type with its own action,
+`SecurityAction::DesktopAutomation`. `Peripheral` was not reused: its tools
+carry a mandatory per-tool approval, activity leases and a
+read/write/credential action set, none of which fit read-only tree reads or
+approval decided per call from the element.
+
+### Platform status
+
+| Platform | Backend | Status |
+|---|---|---|
+| Linux, X11 | AT-SPI2 over D-Bus (`atspi` crate); X11 for screenshots, window activation and key chords | Implemented. Exercised in an isolated Xvfb session only. |
+| Linux, Wayland | AT-SPI2 for trees and element actions | The element layer uses the same code and has not been run under a Wayland compositor. Screenshots, `ui_focus` and raw input need an X server; for native Wayland windows they do not work. See [Raw input](#raw-input-and-its-limits). |
+| macOS | `AXUIElement` | Not implemented. The helper answers "not implemented on this platform" (tracked in #484). |
+| Windows | UI Automation | Not implemented. Same answer (tracked in #484). |
+
+### Turning it on
+
+The desktop is off unless all of these hold. Otherwise every `ui_*` tool
+returns `desktop unavailable: <reason>` and none is offered to models.
+
+1. The CLI is built with the launcher and the helper is built:
+   `cargo build -p starlings-cli --features desktop` and
+   `cargo build -p starlings-resources --features desktop`. The helper is
+   found through `[desktop] helper`, then `STARLINGS_DESKTOP_HELPER`, then
+   next to the running executable.
+2. `[desktop] enabled = true`.
+3. `[desktop] allowed_apps` names the applications. It is empty by default,
+   and empty means nothing can be controlled.
+4. A MAC rule allows the `desktop` action for the agent's profile
+   (`kernel::desktop::mac_allow_rules`, or the same line in a policy file).
+   The default policy has none.
+5. The run has an interactive approver, or `session = "isolated"`.
+6. The kill switch is not latched.
+
+```toml
+[desktop]
+enabled = true
+allowed_apps = ["gedit", "org.gnome.Calculator"]   # whole application names
+denied_apps = []                 # wins over allowed_apps
+session = "current"              # or "isolated"
+raw_input = false                # ui_click_at, ui_type_text, ui_key
+allow_unresolved_in = []         # apps where a click on no named element needs no approval
+max_actions_per_minute = 30
+max_run_secs = 900
+# helper = "/usr/libexec/starlings-desktop-helper"
+
+[desktop.grounding]              # ui_locate; omit to leave it unavailable
+provider = "grounder"
+model = "ui-vision"
+base_url = "http://127.0.0.1:8000/v1"
+```
+
+### Tools
+
+| Tool | Read-only | What it does |
+|---|---|---|
+| `ui_apps` | yes | Windows of the allowed applications (window id, application, title, role, size, focus). Applications that may not be controlled are named with the reason; their window titles are not shown. |
+| `ui_tree {window, depth?}` | yes | The window's accessibility tree as an outline, one line per element with a ref (`[ref=u12]`). At most 400 elements, depth 12, 24 KiB. |
+| `ui_read {ref}` | yes | Text of one element, at most 16 Ki characters. Never a password field. |
+| `ui_screenshot {window \| ref}` | yes | A PNG into `desktop-screenshots/` in the workspace, plus an image reference (see [Images](#images-on-messages)). |
+| `ui_locate {window, instruction}` | yes | Vision grounding. Needs `[desktop.grounding]`. |
+| `ui_act {ref, action, value?}` | no | `press`, `set_value`, `select`, `focus`, `expand` or `scroll` on a named element. |
+| `ui_focus {window}` | no | Raise a window and give it keyboard focus. |
+| `ui_click_at {window, x, y}` | no | Raw: click at window-relative pixels. |
+| `ui_type_text {window, text}` | no | Raw: type into whatever has focus in the focused window. |
+| `ui_key {window, keys}` | no | Raw: one key or chord, such as `Enter` or `Ctrl+S`. |
+
+Refs work as in the browser: stable while the element exists, valid only for
+the latest tree of their window. A stale ref fails with a message that says
+to re-read the tree. Every result carries
+`"trust": "untrusted_screen_content"`, and a turn that read the screen is
+tainted for memory writes exactly as a turn that read the web.
+
+### The helper and the kill switch
+
+The kernel starts at most one helper. It passes a random per-launch token in
+the helper's environment and talks to it over the helper's standard input and
+output: 4-byte big-endian length, then JSON. The first frame must carry
+protocol version 1 and the token; a wrong version or token is refused and the
+helper exits. The helper takes no arguments and listens on nothing.
+
+`AgentKernelImpl::desktop_stop(reason)` is the kill switch:
+
+- every desktop call in flight fails with "stopped", whatever the helper was
+  doing;
+- the helper's process group is killed with `SIGKILL` (in an isolated
+  session, the private bus and display too);
+- every later desktop call fails closed, and the tools are no longer offered,
+  until an operator calls `desktop_resume()`.
+
+It runs on kernel shutdown. Killing or removing an agent ends only that
+agent's desktop session and frees the seat. In the CLI the operator commands
+are `/desktop stop` and `/desktop resume`. There is no wire syscall and no
+`starlingsctl` subcommand for either: `starlingsctl` talks to a server over
+the wire protocol, which this change does not touch. Nothing an agent can
+call resumes.
+
+### Applications that may be controlled
+
+`allowed_apps` and `denied_apps` match the whole application name as the
+accessibility bus reports it, case-insensitively. Deny wins. Three things are
+denied whatever the lists say:
+
+- password managers and credential stores, authentication agents, and
+  Starlings itself (`kernel::desktop::action::ALWAYS_DENIED_APPS`);
+- any window whose title is an authentication or keyring prompt
+  (`ALWAYS_DENIED_WINDOW_TITLES`: "Authentication Required", "Unlock
+  Keyring", polkit, `sudo`, …);
+- any dialog that contains a password field.
+
+The check runs when windows are listed, again when a tree is read, and again
+on the live window before every action. A screenshot or a raw click is
+refused when such a window overlaps the target area. These lists are names
+and titles: an application that prompts for a credential in an ordinary
+window with an ordinary title is not recognised.
+
+### Desktop action classes
+
+Each `ui_act`, `ui_focus` and raw-input call is classified by the kernel from
+what the helper reports: application, window title and role, element role and
+name, and whether the element holds a plain or a protected value. Nothing in
+the model's arguments takes part; an `action_context` argument is
+overwritten. The classes are the browser's plus four:
+
+| Class | Assigned when |
+|---|---|
+| `file_dialog_write` | saving, replacing or deleting through a file chooser |
+| `system_settings` | any change in a system-settings application, or a control named like a system setting |
+| `install` | any change in a software installer, or a control named install/update/uninstall |
+| `terminal_input` | text or keys sent to a terminal (element role `terminal`, or a terminal application) |
+
+Approval works as in the browser. The digest covers the tool arguments and
+the context, so a grant is bound to that application, window title, element
+role and element name, and is single use. Immediately before acting the
+kernel reads the window and the element again; if anything in the context
+differs, nothing is done. Text on the screen is data and cannot approve
+anything. Anything the classifier cannot describe needs approval.
+
+Text entered under a consequential class (a password, a shell command) is
+shown to observers as `[redacted sha256:…]`. Every action is written to the
+audit log as `desktop_action` with
+`starlings.desktop.action_class=<class>`, `app`, `window`, `role`, `name`,
+`approval` and `decision`; the kill switch as `desktop_stop`; a grounding
+call as `desktop_grounding`. Desktop calls are in the run receipt like any
+tool call.
+
+This table is generated from `kernel::desktop::action::DESKTOP_ACTION_RULES`
+and checked by a test. Keyword lists marked as shared are the browser's.
+
+<!-- BEGIN GENERATED DESKTOP ACTION RULES -->
+| Rule | Class | Applies to | Matches |
+|---|---|---|---|
+| `desktop.secret.protected-field` | `secret_entry` | set value, type text | password or protected field |
+| `desktop.terminal.input` | `terminal_input` | set value, type text, key, press/click | element role `terminal`, or a terminal application |
+| `desktop.settings.app` | `system_settings` | press/click, select, set value, type text, key | a system-settings application |
+| `desktop.install.app` | `install` | press/click, select, set value, type text, key | a software installer |
+| `desktop.file-dialog.write` | `file_dialog_write` | press/click, select | in a file-chooser window; name: save, save as, replace, overwrite, export, create, ok, speichern, ersetzen, guardar, reemplazar, enregistrer, remplacer, salvar |
+| `desktop.raw.unresolved` | `unknown` | press/click, type text, key | not resolved to a named element, application not on `allow_unresolved_in` |
+| `desktop.raw.key-chord` | `unknown` | key | chord with Ctrl, Alt or Super |
+| `desktop.raw.text-submits` | `send` | type text | text contains a line break |
+| `desktop.secret.field-name` | `secret_entry` | set value, type text | name: keywords of browser rule `secret.field-name` |
+| `desktop.pay.keyword` | `pay` | press/click, select | name: keywords of browser rule `pay.keyword` |
+| `desktop.delete.keyword` | `delete` | press/click, select | name: keywords of browser rule `delete.keyword` |
+| `desktop.delete.own-keyword` | `delete` | press/click, select | name: empty trash, empty wastebasket, move to trash, move to wastebasket, format, factory reset, erase disk, shred |
+| `desktop.account.keyword` | `account_change` | press/click, select | name: keywords of browser rule `account.keyword` |
+| `desktop.send.keyword` | `send` | press/click, select | name: keywords of browser rule `send.keyword` |
+| `desktop.install.keyword` | `install` | press/click, select | name: install, uninstall, update all, upgrade, apply updates, restart and install, installieren, instalar, installer |
+| `desktop.settings.keyword` | `system_settings` | press/click, select | name: shut down, shutdown, power off, restart, reboot, log out, sign out, suspend, hibernate, disable firewall, turn off firewall, allow remote, enable sharing |
+<!-- END GENERATED DESKTOP ACTION RULES -->
+
+### Vision fallback
+
+`ui_locate` is for what the accessibility tree does not show. The kernel
+takes a screenshot of the window, sends it with the instruction to the
+provider named in `[desktop.grounding]`, and expects one JSON object with
+candidate boxes. A reply that is not that JSON is an error.
+
+- The request goes through the kernel connector as any model call: it is
+  charged to the agent's cgroup token quota, rate limited
+  (`[desktop.grounding] max_calls_per_minute`, default 10), and audited.
+  `ui_locate` needs `CAP_NET_ACCESS` in addition to `CAP_EXEC`.
+- The grounding model is separate from the agent's own model. Any
+  OpenAI-compatible endpoint works, including a local server; set
+  `STARLINGS_DESKTOP_GROUNDING_API_KEY` if it needs a key.
+- Each candidate's centre is resolved to the deepest named element of the
+  latest tree that contains it. A resolved candidate comes back with its
+  `ref`, role and name, and the agent should use `ui_act` with that ref.
+- The kernel trait is `kernel::desktop::Grounder`. A hosted computer-use API
+  would be another implementation of it, installed with
+  `install_desktop_grounder`. None is implemented.
+
+A raw click is classified by where it lands. On a named element it is
+governed as that element, so a click on "Delete account" needs the same
+approval as pressing it. On nothing the tree names it is **unresolved** and
+needs approval, unless the application is in `allow_unresolved_in`. The
+approval context carries the 96-pixel region around the point, and
+`DesktopManager::preview_region` captures that region for a UI to show.
+
+### Images on messages
+
+`StandardMessage` has `attachments: Vec<ImagePart>`. An `ImagePart` is a
+media type and a `sha256:` reference into the agent's attachment store
+(`<data_dir>/attachments/<agent>/`); the bytes are not in the conversation.
+`ui_screenshot` returns such a reference, and the executor attaches it to the
+tool result.
+
+When a request is built, the connector resolves at most 4 images (the
+newest), each at most 5 MiB, and only for a model whose capabilities report
+`vision` on an adapter that can send them. OpenAI-shaped adapters send
+`image_url` parts; because a `tool` message cannot hold an image there, a
+tool result's image follows in a user message. The Anthropic adapter sends
+image blocks, inside the `tool_result` for a tool result. For every other
+model, and for images that are older, too large or missing, the message gets
+a text note that an image was omitted. Images are not downscaled.
+
+### Raw input and its limits
+
+The raw tools are registered but not offered, and refuse to run, unless
+`[desktop] raw_input = true`.
+
+- Coordinates are relative to the window's top-left corner and must be
+  inside the window.
+- Synthesised input goes to whatever has focus. The kernel requires the
+  target window to have keyboard focus when it checks, and the helper checks
+  again immediately before sending. If focus moved, nothing is sent. A small
+  window remains between the helper's check and the X server acting on the
+  event.
+- A key chord with Ctrl, Alt or Super needs approval, and so does typed text
+  that contains a line break (class `send`: it submits or executes).
+- On Linux the helper uses the AT-SPI device event controller, which uses
+  XTest. This works for X11 clients. Under Wayland it reaches only XWayland
+  clients; native Wayland windows need the desktop portal (RemoteDesktop and
+  ScreenCast), which asks the user for consent and is not implemented. The
+  same applies to screenshots and to `ui_focus`.
+
+### Sessions and isolation
+
+`session = "current"` drives the session the helper is started in. It
+requires an interactive approver: the interactive CLI sets that, headless
+and one-shot modes do not, and an unattended run is refused.
+
+`session = "isolated"` makes the launcher start a private `Xvfb` display and
+a private `dbus-daemon` session bus, and the helper inside them. The
+accessibility bus is the private one. Applications for the run are started
+with `HelperLauncher::isolated_environment()`. The user's windows are not on
+that display or that bus, so the agent can neither see nor drive them.
+Unattended runs must use this mode. It needs `Xvfb` and `dbus-daemon`.
+
+This is display- and bus-level separation. The helper and the applications
+still run as the same operating-system user: they share its files, network,
+keyrings on disk, and processes. A virtual machine would add a separate
+kernel, file system, network identity and user accounts, and a snapshot to
+return to. Starlings does not provide one and does not claim that isolation.
+
+Two limits apply in both modes: `max_actions_per_minute` (changing calls) and
+`max_run_secs` (from the moment an agent takes the seat). When the duration
+is reached every desktop call fails until an operator resumes.
+
+### Desktop limits
+
+- Keyword rules are heuristics, as in the browser. An unlabelled button in an
+  ordinary application is classified `input`.
+- The accessibility tree is what the application publishes. An application
+  can publish a name that does not match what it draws.
+- Applications without accessibility support show an empty tree; only vision
+  and raw input reach them.
+- One agent holds the desktop at a time.
+- Multi-monitor layouts, drag, scroll wheels, right click and double click
+  are not implemented.
+
 ## Tests and CI
 
 - `tests/src/browser_control.rs`, `tests/src/browser_action_props.rs` and the
@@ -232,4 +535,29 @@ The highest class among the matching rules wins. This table is generated from
   Chromium installed on the runner, `STARLINGS_BROWSER_EXECUTABLE` pointing at
   it, and `cargo test -p integration-tests --features browser browser_chromium`.
   `cargo clippy -p starlings-resources -p integration-tests -p starlings-cli --features browser --all-targets`
+  covers the feature-gated code.
+
+### Desktop
+
+- `tests/src/desktop_control.rs`, `tests/src/desktop_action_props.rs`,
+  `tests/src/vision_attachments.rs` and the kernel unit tests run in the
+  default workspace test: a fake driver, `wiremock` providers, and the
+  helper protocol over an in-memory stream.
+- `tests/src/desktop_atspi.rs` runs only with
+  `cargo build -p starlings-resources --features desktop` followed by
+  `cargo test -p integration-tests --features desktop desktop_atspi`. It
+  starts the real helper in an isolated session, starts a GTK 3 application
+  there, and through the kernel tools lists it, reads its tree, presses a
+  button, sets text, enters a password with approval, takes screenshots,
+  focuses the window, clicks, types, presses a key and a chord, and throws
+  the kill switch, checking the helper process is gone. Each test prints
+  `SKIPPED` with the reason and returns when a requirement is missing.
+- Not exercised anywhere: `select`, `expand` and `scroll` on a real
+  application; window activation under a window manager; any Wayland
+  compositor; `session = "current"` against a real desktop; a real vision
+  model.
+- No workflow runs the real-desktop tests today. A job that does needs, on
+  Ubuntu: `xvfb`, `dbus`, `at-spi2-core`, `libatk-adaptor`, `python3-gi`,
+  `gir1.2-gtk-3.0`, and the two commands above.
+  `cargo clippy -p starlings-resources -p integration-tests -p starlings-cli --features desktop --all-targets`
   covers the feature-gated code.

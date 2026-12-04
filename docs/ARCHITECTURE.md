@@ -136,6 +136,7 @@ which CI verifies against every public kernel module.
 | `agentpkg`, `package`, `agent_package`, `marketplace`, `agent_hub`, `tool_registry_share` | apt-like packages and registry | `package-trust` |
 | `execution` | resumable think→act→observe loop | `turn-checkpoints` |
 | `browser` | Device class with a pluggable low-level driver (as `drivers/input`): per-agent browser sessions, action classifier, egress proxy. The DevTools driver lives in `resources::cdp`. See [COMPUTER_CONTROL.md](COMPUTER_CONTROL.md) | `tool-governance` |
+| `desktop` | Input subsystem with seat management (as `drivers/input` + logind seats): one seat held by one agent at a time, a kill switch, accessibility trees from a helper process, action classifier. The AT-SPI backend and the helper live in `resources::desktop`. See [COMPUTER_CONTROL.md](COMPUTER_CONTROL.md) | `tool-governance` |
 | `connector`, `memory_manager`, `models` | LLM/model/retrieval backends | `llm-memory-backends` |
 | `database` | Durable external data access helper | `durable-state` |
 | `github`, `vision`, `voice` | External and multimodal providers | `resource-providers` |

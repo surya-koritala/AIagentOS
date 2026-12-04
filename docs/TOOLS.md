@@ -84,6 +84,16 @@ UPDATE_TOOL_DOCS=1 cargo test -p starlings-kernel --lib tool_reference_doc
 | `stat_path` | Read bounded file or directory metadata inside your workspace | read | none | none | yes | no |
 | `todo_read` | Read your todo list | read | none | none | yes | yes |
 | `todo_write` | Replace your todo list (your working plan) | write | CAP_FILE_WRITE | none | no | yes |
+| `ui_act` | Act on the element with the given ref: press (its default action), set_value (replace its text; needs value), select, focus, expand or scroll | desktop | CAP_EXEC | none | no | no |
+| `ui_apps` | List the application windows you may control: window id, application, title, focus and size | desktop | CAP_EXEC | none | yes | no |
+| `ui_click_at` | Last resort: click at window-relative pixel coordinates in the focused window | desktop | CAP_EXEC | none | no | no |
+| `ui_focus` | Bring a window to the front and give it keyboard focus | desktop | CAP_EXEC | none | no | no |
+| `ui_key` | Last resort: press one key or chord in the focused window, for example enter, tab, escape, shift+tab or ctrl+s | desktop | CAP_EXEC | none | no | no |
+| `ui_locate` | Find something in a window by description using a vision model, when the accessibility outline does not show it | desktop | CAP_EXEC, CAP_NET_ACCESS | none | yes | no |
+| `ui_read` | Read the text of one element given its ref | desktop | CAP_EXEC | none | yes | no |
+| `ui_screenshot` | Save a PNG of a window, or of one element given its ref, into the workspace | desktop | CAP_EXEC | none | yes | no |
+| `ui_tree` | Read one window as an accessibility outline: one line per element with its role, name, value, state and a ref such as [ref=u12] | desktop | CAP_EXEC | none | yes | no |
+| `ui_type_text` | Last resort: type text with the keyboard into whatever has focus in the focused window | desktop | CAP_EXEC | none | no | no |
 | `web_fetch` | Fetch a URL | net | CAP_NET_ACCESS | none | yes | yes |
 | `web_search` | Search the web | net | CAP_NET_ACCESS | none | yes | yes |
 | `write_file` | Write content to a file at the given path | write | CAP_FILE_WRITE | none | no | yes |

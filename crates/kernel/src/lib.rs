@@ -22,6 +22,7 @@ pub mod context_paging;
 pub mod custom_tools;
 pub mod data_inventory;
 pub mod database;
+pub mod desktop;
 pub mod docker_sandbox;
 pub mod editing;
 pub mod execution;
@@ -1154,6 +1155,8 @@ pub struct AgentKernelImpl {
     pub resource_broker: Arc<ResourceBrokerImpl>,
     pub tool_registry: Arc<ToolRegistry>,
     browser: Arc<crate::browser::BrowserManager>,
+    desktop: Arc<crate::desktop::DesktopManager>,
+    attachments: Arc<crate::vision::AttachmentStore>,
     pub tool_vfs: crate::vfs::ToolVfs,
     /// Signed, tenant-scoped package supply chain backed by the same durable
     /// SQLite boundary as agents, auth, quotas, and operator state.
@@ -1583,6 +1586,7 @@ impl AgentKernelImpl {
             .web_config()
             .set_search_url(web_search_url);
         kernel.configure_browser(config.browser.clone());
+        kernel.configure_desktop(config.desktop.clone());
         Ok(kernel)
     }
 
@@ -1748,6 +1752,43 @@ impl AgentKernelImpl {
             .expect("built-in browser provider registration must be unique");
         resource_broker.mark_browser_confined();
         tool_registry.set_call_assessor(browser.clone());
+        // Image attachments (screenshots a tool returns, images sent to a
+        // vision model) are digest-addressed blobs beside the database.
+        let attachments = Arc::new(match context_manager.database_directory() {
+            Some(directory) => crate::vision::AttachmentStore::at(directory.join("attachments")),
+            None => crate::vision::AttachmentStore::in_memory(),
+        });
+        connector.set_attachment_store(attachments.clone());
+        // Desktop control: the seat, the application policy and the action
+        // classifier. It answers "desktop unavailable" until an entry point
+        // installs a driver (`install_desktop_driver`), the operator enables
+        // it, and the run is attended or the session isolated.
+        let desktop = crate::desktop::DesktopManager::new(
+            sandbox_manager.clone(),
+            observability.clone(),
+            attachments.clone(),
+        );
+        resource_broker
+            .register_provider(Box::new(crate::desktop::DesktopResourceProvider::new(
+                desktop.clone(),
+            )))
+            .expect("built-in desktop provider registration must be unique");
+        tool_registry.set_desktop_assessor(desktop.clone());
+        {
+            // Offer the desktop tools exactly while they can work.
+            let registry = Arc::downgrade(&tool_registry);
+            let manager = Arc::downgrade(&desktop);
+            desktop.set_change_listener(Box::new(move || {
+                if let (Some(registry), Some(manager)) = (registry.upgrade(), manager.upgrade()) {
+                    let offer = manager.offer();
+                    registry.set_offer_desktop_tools(
+                        offer.accessibility,
+                        offer.grounding,
+                        offer.raw_input,
+                    );
+                }
+            }));
+        }
         // Composite filesystem tools (grep/glob/apply_patch) ask the gate's
         // MAC engine about every file they touch below the authorized root.
         resource_broker.set_path_policy(syscall_gate.clone());
@@ -1772,6 +1813,8 @@ impl AgentKernelImpl {
             resource_broker,
             tool_registry,
             browser,
+            desktop,
+            attachments,
             tool_vfs: crate::vfs::ToolVfs::default(),
             package_registry,
             quota_clock,
@@ -2142,6 +2185,105 @@ impl AgentKernelImpl {
         self.browser.configure(settings);
         self.tool_registry
             .set_offer_browser_tools(self.browser.availability().is_ok());
+    }
+
+    /// The kernel's desktop subsystem.
+    pub fn desktop(&self) -> &Arc<crate::desktop::DesktopManager> {
+        &self.desktop
+    }
+
+    /// The store image attachments are kept in.
+    pub fn attachments(&self) -> &Arc<crate::vision::AttachmentStore> {
+        &self.attachments
+    }
+
+    /// Install the low-level desktop driver (normally a
+    /// `desktop::helper::HelperLauncher` for the `starlings-desktop-helper`
+    /// binary). Desktop tools are offered to models once a driver is
+    /// installed, desktop control is enabled, and the run is attended or
+    /// uses an isolated session.
+    pub fn install_desktop_driver(&self, driver: Arc<dyn crate::desktop::DesktopDriver>) {
+        self.desktop.install_driver(driver);
+    }
+
+    /// Install the vision grounder behind `ui_locate` directly (tests, or a
+    /// grounder that is not a chat model).
+    pub fn install_desktop_grounder(&self, grounder: Arc<dyn crate::desktop::Grounder>) {
+        self.desktop.install_grounder(grounder);
+    }
+
+    /// Apply operator desktop settings (`[desktop]`). When
+    /// `[desktop.grounding] provider` is set, `ui_locate` is served by that
+    /// registered provider through the connector.
+    pub fn configure_desktop(&self, settings: crate::desktop::DesktopSettings) {
+        if let Some(provider) = settings
+            .grounding
+            .provider
+            .clone()
+            .filter(|provider| !provider.is_empty())
+        {
+            self.desktop
+                .install_grounder(Arc::new(crate::desktop::grounding::ModelGrounder::new(
+                    self.connector.clone(),
+                    self.syscall_gate.clone(),
+                    self.rate_limiter.clone(),
+                    self.attachments.clone(),
+                    self.observability.clone(),
+                    provider,
+                )));
+        }
+        self.desktop.configure(settings);
+    }
+
+    /// Declare whether a person is present to approve desktop actions. An
+    /// unattended run may only use an isolated session.
+    pub fn set_desktop_attended(&self, attended: bool) {
+        self.desktop.set_attended(attended);
+    }
+
+    /// The desktop kill switch: fail every in-flight desktop call, kill the
+    /// helper process, and refuse every later desktop call until
+    /// [`desktop_resume`](Self::desktop_resume).
+    pub async fn desktop_stop(&self, reason: &str) {
+        self.desktop.stop(reason).await;
+    }
+
+    /// Lift the desktop kill switch. A trusted in-process operator path
+    /// only: this is deliberately absent from every agent-reachable surface.
+    pub fn desktop_resume(&self) {
+        self.desktop.resume();
+    }
+
+    /// What the kernel would do with one desktop action right now: the
+    /// action class, the deciding rule, and the application, window and
+    /// element it resolves to (with the window-relative region to show the
+    /// user; [`DesktopManager::preview_region`](crate::desktop::DesktopManager::preview_region)
+    /// captures it). Nothing is granted or executed.
+    pub fn desktop_action_preview(
+        &self,
+        agent_id: AgentId,
+        tool_name: &str,
+        arguments: &serde_json::Value,
+    ) -> Result<serde_json::Value, KernelError> {
+        let prepared = self
+            .tool_registry
+            .prepare_execution(agent_id, tool_name, arguments)
+            .map_err(KernelError::Policy)?;
+        if prepared.request.resource_type != crate::resources::ResourceType::Desktop {
+            return Err(KernelError::Policy(format!(
+                "tool '{tool_name}' is not a desktop tool"
+            )));
+        }
+        prepared
+            .request
+            .parameters
+            .get(crate::desktop::ACTION_CONTEXT_PARAMETER)
+            .cloned()
+            .ok_or_else(|| {
+                KernelError::Policy(format!(
+                    "tool '{tool_name}' is not a classified desktop action"
+                ))
+            })
     }
 
     /// What the kernel would do with one browser element action right now:
@@ -3908,6 +4050,10 @@ impl AgentKernelImpl {
 
         // The agent's browser dies with its sandbox.
         self.browser.close_agent(agent_id).await;
+        // So does its desktop session: an in-flight desktop call fails, the
+        // seat is released, and its stored images are removed.
+        self.desktop.close_agent(agent_id);
+        self.attachments.remove_agent(agent_id);
         if let Some(sandbox_id) = self.sandbox_manager.get_sandbox_for_agent(agent_id) {
             if let Err(error) = self.sandbox_manager.destroy_sandbox(sandbox_id) {
                 failures.push(format!("sandbox cleanup failed for {agent_id}: {error}"));
@@ -5510,6 +5656,7 @@ impl AgentKernelImpl {
         }
         executor.set_budget_enforcer(self.budget_enforcer.clone());
         executor.set_rate_limiter(self.rate_limiter.clone());
+        executor.set_attachment_store(self.attachments.clone());
         // A model with a smaller window than the configured budget is paged
         // by the executor instead of being truncated by its server.
         executor.set_context_budget(self.connector.fit_context_budget(
@@ -5714,6 +5861,9 @@ impl AgentKernelImpl {
     pub fn set_user_interactive(&self, interactive: bool) {
         self.user_interactive
             .store(interactive, std::sync::atomic::Ordering::Relaxed);
+        // A user who can answer questions can also approve desktop actions;
+        // without one, desktop control is limited to an isolated session.
+        self.desktop.set_attended(interactive);
     }
 
     /// Whether `ask_user` pauses turns for an answer.
@@ -6176,6 +6326,8 @@ impl AgentKernelImpl {
         let _ = self.event_tx.send(KernelEvent::ShutdownInitiated);
         // Close every agent browser and delete its profile.
         self.browser.shutdown().await;
+        // Kill the desktop helper: nothing acts on the desktop after this.
+        self.desktop.shutdown().await;
 
         let mut stopped = Vec::new();
         let mut failures = Vec::new();

@@ -373,6 +373,26 @@ impl PermissionManager {
                 });
         }
 
+        // Desktop: `standard` and `elevated` may read and act. `read-only`
+        // gets nothing: its capability set has no CAP_EXEC, which every
+        // desktop tool requires. Consequential actions are stopped at the
+        // syscall gate whatever the profile.
+        for profile in ["standard", "elevated"] {
+            self.profiles
+                .get_mut(profile)
+                .expect("predefined profile")
+                .rules
+                .push(PermissionRule {
+                    resource_type: ResourceType::Desktop,
+                    operations: crate::desktop::DESKTOP_OPERATIONS
+                        .iter()
+                        .map(|(operation, _)| (*operation).to_string())
+                        .collect(),
+                    targets: None,
+                    decision: AccessDecision::Allowed,
+                });
+        }
+
         // Full-access: everything allowed, no approval needed
         self.profiles.insert(
             "full-access".to_string(),

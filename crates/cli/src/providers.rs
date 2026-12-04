@@ -39,6 +39,55 @@ pub fn register_providers(kernel: &AgentKernelImpl, config: &Config) {
     }
 }
 
+/// Environment variable holding the API key of the `[desktop.grounding]`
+/// endpoint, when it needs one.
+pub const DESKTOP_GROUNDING_KEY_ENV: &str = "STARLINGS_DESKTOP_GROUNDING_API_KEY";
+
+/// Register the vision model behind `ui_locate` when `[desktop.grounding]`
+/// names its own endpoint: any OpenAI-compatible server (a local vLLM or
+/// llama.cpp serving a UI-grounding model, or a hosted one), registered
+/// under the provider id from `provider`. With no `base_url` the id must be
+/// a provider that is already registered. Requests still go through the
+/// kernel connector, so budgets, rate limits and receipts apply.
+pub fn register_desktop_grounding(kernel: &AgentKernelImpl, config: &Config) {
+    let grounding = &config.desktop.grounding;
+    let (Some(provider), Some(url)) = (
+        grounding.provider.as_deref().filter(|id| !id.is_empty()),
+        grounding.base_url.as_deref().filter(|url| !url.is_empty()),
+    ) else {
+        return;
+    };
+    use kernel::connector::AgentConnector;
+    let id: kernel::ProviderId = provider.to_string();
+    if kernel
+        .connector
+        .list_providers()
+        .iter()
+        .any(|registered| registered.id == id)
+    {
+        return;
+    }
+    let model = grounding.model.clone().unwrap_or_default();
+    let mut adapter = OpenAiCompatibleAdapter::new(url, model)
+        .with_id(provider)
+        .with_name("Desktop grounding");
+    if let Some(key) = std::env::var(DESKTOP_GROUNDING_KEY_ENV)
+        .ok()
+        .filter(|key| !key.is_empty())
+    {
+        adapter = adapter.with_api_key(key);
+    }
+    // A grounding model is a vision model by definition.
+    kernel.connector.set_capability_overrides(
+        &id,
+        kernel::connector::CapabilityOverrides {
+            vision: Some(true),
+            ..kernel::connector::CapabilityOverrides::default()
+        },
+    );
+    let _ = kernel.register_provider(Arc::new(adapter));
+}
+
 /// First non-empty value among the configured key slot and the named
 /// environment variables.
 fn api_key(config: &Config, slot: &str, variables: &[&str]) -> Option<String> {

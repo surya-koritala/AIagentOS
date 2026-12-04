@@ -934,7 +934,9 @@ impl TurnTap {
 impl TurnObserver for TurnTap {
     fn on_event(&self, event: &StreamEvent) {
         match event {
-            StreamEvent::ToolCallStarted { name, arguments } => {
+            StreamEvent::ToolCallStarted {
+                name, arguments, ..
+            } => {
                 if self.include_content {
                     self.lock().pending_arguments = Some(arguments.clone());
                 }

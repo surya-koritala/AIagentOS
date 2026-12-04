@@ -1,0 +1,1286 @@
+//! Conversation layer of the wire protocol: threads, turns, items and
+//! server-initiated requests.
+//!
+//! Linux analogue: the **tty/session layer**. A thread is a session with a
+//! controlling terminal, a turn is its foreground job, `turn_interrupt` is
+//! `SIGINT`, steering is input typed while the job runs, and a
+//! server-initiated request is the job blocking on a read from its terminal.
+//! Like a FUSE daemon, the process that *serves* the layer lives in user
+//! space: the kernel defines the wire types, authorizes every operation
+//! against the same role/tenant table as the rest of the wire, and routes it
+//! to a registered [`ConversationHost`]. The host (crate
+//! `starlings-harness-server`) owns the orchestrator, which must stay out of
+//! this crate.
+//!
+//! This module also holds the kernel half of the tool-approval pause: the
+//! per-agent declaration that a surface can answer approvals
+//! ([`AgentKernelImpl::set_agent_interaction`]) and the single entry point
+//! that turns an approver's decision into the exact, single-use gate grant
+//! ([`AgentKernelImpl::answer_tool_approval`]).
+
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+
+use crate::agent::AgentKernel as _;
+use crate::auth::{Principal, Role};
+use crate::execution::{AgentOutput, StreamEvent, ToolApprovalDecision, TOOL_APPROVAL_PAUSE};
+use crate::tools::ApprovalPolicy;
+use crate::{AgentError, AgentId, AgentKernelImpl, AgentState, KernelError};
+
+/// Longest user input, steering message, answer or feedback accepted by a
+/// conversation operation, in bytes.
+pub const MAX_CONVERSATION_TEXT_BYTES: usize = 256 * 1024;
+/// Longest thread title, in bytes.
+pub const MAX_THREAD_TITLE_BYTES: usize = 256;
+/// Longest turn id or server-request id, in bytes.
+pub const MAX_CONVERSATION_ID_BYTES: usize = 128;
+/// Interval at which a waiting turn stream sends a keepalive frame.
+pub const TURN_KEEPALIVE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// How a turn is driven.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnMode {
+    /// The input goes straight to the agent loop.
+    #[default]
+    Direct,
+    /// The input goes through the orchestrator: understand, plan, research,
+    /// report, wait for approval, execute, verify.
+    Orchestrate,
+    /// The orchestrator's triage decides between a direct answer and a plan.
+    Auto,
+}
+
+/// What the client driving a turn is able to answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ClientCapabilities {
+    /// The client shows `user_question` requests to a person.
+    #[serde(default)]
+    pub user_questions: bool,
+    /// The client shows `tool_approval` requests to a person. Without this a
+    /// call that needs approval is reported to the model as denied, exactly
+    /// as on a headless turn.
+    #[serde(default)]
+    pub tool_approvals: bool,
+    /// The client shows `plan_approval` requests to a person. Without this an
+    /// orchestrated turn ends at the report with nothing changed.
+    #[serde(default)]
+    pub plan_approvals: bool,
+}
+
+impl ClientCapabilities {
+    /// A client that can answer every kind of request.
+    pub const fn interactive() -> Self {
+        Self {
+            user_questions: true,
+            tool_approvals: true,
+            plan_approvals: true,
+        }
+    }
+}
+
+/// Lifecycle of a turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnState {
+    /// The model or a tool is working.
+    Running,
+    /// The turn is waiting for a server request to be answered.
+    WaitingForClient,
+    /// The turn is over.
+    Completed,
+}
+
+/// Why a turn ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StopReason {
+    /// The agent finished its answer.
+    Completed,
+    /// `turn_interrupt` (or a cancelled stream) stopped it.
+    Interrupted,
+    /// The turn failed; an `error` item precedes this.
+    Failed,
+    /// A plan is waiting for a decision nobody was attached to give, or the
+    /// decision timed out. Nothing was changed.
+    AwaitingApproval,
+    /// The plan was rejected. Nothing was changed.
+    Rejected,
+}
+
+/// Token accounting of a finished turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct TurnUsage {
+    /// Prompt tokens.
+    pub input_tokens: u32,
+    /// Completion tokens.
+    pub output_tokens: u32,
+    /// Total tokens charged to the turn.
+    pub total_tokens: u32,
+    /// Model requests made.
+    pub llm_requests: u32,
+    /// Tool calls made.
+    pub tool_calls: u32,
+}
+
+impl TurnUsage {
+    /// Usage of one kernel turn output.
+    pub fn from_output(output: &AgentOutput) -> Self {
+        Self {
+            input_tokens: output.usage.input_tokens,
+            output_tokens: output.usage.output_tokens,
+            total_tokens: output.tokens_used,
+            llm_requests: output.usage.llm_requests,
+            tool_calls: u32::try_from(output.tool_calls_made).unwrap_or(u32::MAX),
+        }
+    }
+}
+
+/// One thing that happened during a turn. Items are delivered in order with
+/// strictly increasing sequence numbers; `turn_completed` is always last.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "item", rename_all = "snake_case")]
+pub enum TurnItem {
+    /// The turn was admitted.
+    TurnStarted {
+        /// The mode the turn runs in.
+        mode: TurnMode,
+    },
+    /// A piece of the agent's answer.
+    AgentMessageDelta {
+        /// The text.
+        delta: String,
+    },
+    /// The agent's complete message for this turn (or turn segment).
+    AgentMessage {
+        /// The text.
+        content: String,
+    },
+    /// Model reasoning, when the provider exposes it.
+    Reasoning {
+        /// The text.
+        text: String,
+    },
+    /// A tool call is starting.
+    ToolCallStarted {
+        /// The provider's tool call id.
+        call_id: String,
+        /// Tool name.
+        name: String,
+        /// Bounded, secret-masked preview of the arguments (see
+        /// [`crate::receipt::redacted_preview`]).
+        arguments: String,
+        /// The registry's side-effect classification; `None` if unknown.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        read_only: Option<bool>,
+    },
+    /// A tool call finished or was refused.
+    ToolCallCompleted {
+        /// The provider's tool call id.
+        call_id: String,
+        /// Tool name.
+        name: String,
+        /// `allowed`, `denied` or `not_evaluated`.
+        decision: String,
+        /// Why the gate refused or never saw the call.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+        /// Wall-clock time of the call.
+        duration_ms: u64,
+        /// Bounded, secret-masked preview of the result.
+        result_preview: String,
+        /// Opaque digest of the full arguments, as in the run receipt.
+        arguments_digest: String,
+        /// Opaque digest of the full result, as in the run receipt.
+        result_digest: String,
+    },
+    /// The prompt was compacted; omitted messages were spilled durably.
+    ContextPressure {
+        /// Tokens in the active prompt.
+        active_tokens: u32,
+        /// The budget.
+        budget_tokens: u32,
+        /// Messages moved out of the prompt.
+        evicted_messages: usize,
+        /// Where they were written.
+        spill_key: String,
+    },
+    /// A steering message was appended to the running turn.
+    SteeringApplied {
+        /// The message.
+        message: String,
+    },
+    /// The server needs the client to answer before the turn can go on.
+    ServerRequest {
+        /// The request.
+        request: ServerRequest,
+    },
+    /// A server request was answered, timed out or was cancelled.
+    ServerRequestResolved {
+        /// The request.
+        request_id: String,
+        /// `answered`, `approved`, `denied`, `changes_requested`, `rejected`,
+        /// `timed_out` or `cancelled`.
+        resolution: String,
+    },
+    /// Orchestrator: triage chose a mode.
+    ModeChosen {
+        /// `direct`, `light` or `full`.
+        mode: String,
+        /// Why.
+        reason: String,
+    },
+    /// Orchestrator: the state machine moved.
+    PhaseChanged {
+        /// State left.
+        from: String,
+        /// State entered.
+        to: String,
+    },
+    /// Orchestrator: `brief.md` or `done.md` was written.
+    BriefUpdated {
+        /// File name.
+        file: String,
+        /// New version.
+        version: u64,
+        /// Content digest.
+        digest: String,
+    },
+    /// Orchestrator: `plan.md` was written.
+    PlanUpdated {
+        /// New version.
+        version: u64,
+        /// Content digest.
+        digest: String,
+    },
+    /// Orchestrator: another session document was written.
+    FileUpdated {
+        /// File name.
+        file: String,
+        /// New version.
+        version: u64,
+        /// Content digest.
+        digest: String,
+    },
+    /// Orchestrator: a sub-agent started.
+    SubagentStarted {
+        /// Plan step.
+        step_id: String,
+        /// Role.
+        role: String,
+        /// The sub-agent.
+        agent_id: String,
+        /// Whether it is read-only.
+        read_only: bool,
+    },
+    /// Orchestrator: a sub-agent finished.
+    SubagentFinished {
+        /// Plan step.
+        step_id: String,
+        /// Role.
+        role: String,
+        /// `completed`, `failed`, … as the orchestrator reports it.
+        status: String,
+        /// Its summary.
+        summary: String,
+        /// Tool calls it made.
+        tool_calls: u64,
+        /// Tokens it used.
+        tokens: u64,
+    },
+    /// Orchestrator: the kernel refused a tool call.
+    ToolDenied {
+        /// The agent.
+        agent_id: String,
+        /// The tool.
+        tool: String,
+        /// Why.
+        reason: String,
+    },
+    /// Orchestrator: findings and the proposal (`harness::Report` as JSON).
+    Report {
+        /// The report.
+        report: serde_json::Value,
+    },
+    /// Orchestrator: a plan was approved.
+    PlanApproved {
+        /// Plan version.
+        plan_version: u64,
+        /// True when configuration approved it.
+        automatic: bool,
+    },
+    /// Orchestrator: the done-contract checks of the final report.
+    Verification {
+        /// `answered`, `completed`, `completed_with_failures` or `rejected`.
+        result: String,
+        /// Checks that passed (`harness::CheckResult` as JSON).
+        verified: serde_json::Value,
+        /// Checks that failed or could not be run.
+        not_verified: serde_json::Value,
+    },
+    /// Something went wrong. A fatal error is followed by `turn_completed`
+    /// with stop reason `failed`.
+    Error {
+        /// Stable code, as in `typed_error`.
+        code: String,
+        /// Bounded diagnostic.
+        message: String,
+        /// Whether retrying may help.
+        retryable: bool,
+    },
+    /// The turn is over. Always the last item.
+    TurnCompleted {
+        /// Why it ended.
+        stop_reason: StopReason,
+        /// The final answer (empty when the turn failed).
+        content: String,
+        /// Token accounting.
+        usage: TurnUsage,
+        /// The signed run receipt of the turn's last segment, when one was
+        /// written.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        receipt_id: Option<String>,
+    },
+}
+
+impl TurnItem {
+    /// Whether this item ends the stream.
+    pub fn is_terminal(&self) -> bool {
+        matches!(self, Self::TurnCompleted { .. })
+    }
+}
+
+/// A sequenced [`TurnItem`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TurnFrame {
+    /// Position in the turn, starting at 0.
+    pub sequence: u64,
+    /// The item.
+    pub item: TurnItem,
+}
+
+/// What happens when nobody answers a server request in time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TimeoutPolicy {
+    /// The question goes unanswered; the agent is told so and proceeds on
+    /// stated assumptions.
+    ProceedUnanswered,
+    /// The call is denied.
+    Deny,
+    /// The turn ends with the plan still waiting; nothing is changed.
+    LeavePending,
+}
+
+/// A request from the server that the client must answer. The turn waits.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ServerRequest {
+    /// Identifier to answer with. Unique within the thread.
+    pub request_id: String,
+    /// The thread.
+    pub thread_id: String,
+    /// The turn that is waiting.
+    pub turn_id: String,
+    /// When it was raised (RFC 3339).
+    pub created_at: String,
+    /// How long the server waits.
+    pub timeout_ms: u64,
+    /// What happens after that.
+    pub on_timeout: TimeoutPolicy,
+    /// What is being asked.
+    pub body: ServerRequestBody,
+}
+
+/// The kinds of server request.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ServerRequestBody {
+    /// The agent (or orchestrator) asks the user a question.
+    UserQuestion {
+        /// The question.
+        question: String,
+        /// Suggested answers, possibly empty.
+        #[serde(default)]
+        choices: Vec<String>,
+    },
+    /// The gate needs an exact approval for one tool call.
+    ToolApproval {
+        /// The tool call.
+        call_id: String,
+        /// The tool.
+        tool: String,
+        /// Bounded, secret-masked preview of the arguments.
+        arguments_summary: String,
+        /// Digest of the full arguments.
+        arguments_digest: String,
+        /// The gate's action class for the tool, when it has one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        action: Option<String>,
+        /// Approval level the tool's declaration requires: `user` or
+        /// `administrator`.
+        policy: String,
+    },
+    /// The orchestrator's plan needs a decision.
+    PlanApproval {
+        /// Findings and the proposal (`harness::Report` as JSON).
+        report: serde_json::Value,
+        /// Plan version the decision is bound to.
+        plan_version: u64,
+        /// Plan digest the decision is bound to.
+        digest: String,
+        /// The question as the orchestrator words it.
+        prompt: String,
+    },
+}
+
+impl ServerRequestBody {
+    /// The wire tag of this body.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::UserQuestion { .. } => "user_question",
+            Self::ToolApproval { .. } => "tool_approval",
+            Self::PlanApproval { .. } => "plan_approval",
+        }
+    }
+}
+
+/// The client's answer to a [`ServerRequest`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "decision", rename_all = "snake_case")]
+pub enum ServerRequestAnswer {
+    /// Answer a `user_question`.
+    Answer {
+        /// The answer.
+        text: String,
+    },
+    /// Approve a `tool_approval` or `plan_approval`.
+    Approve,
+    /// Deny a `tool_approval`.
+    Deny {
+        /// Why; shown to the model.
+        #[serde(default)]
+        reason: Option<String>,
+    },
+    /// Send a `plan_approval` back for another plan.
+    RequestChanges {
+        /// What to change.
+        feedback: String,
+    },
+    /// Reject a `plan_approval`.
+    Reject,
+}
+
+impl ServerRequestAnswer {
+    /// Whether this answer is a valid reply to `body`.
+    pub fn applies_to(&self, body: &ServerRequestBody) -> bool {
+        matches!(
+            (self, body),
+            (Self::Answer { .. }, ServerRequestBody::UserQuestion { .. })
+                | (
+                    Self::Approve | Self::Deny { .. },
+                    ServerRequestBody::ToolApproval { .. }
+                )
+                | (
+                    Self::Approve | Self::RequestChanges { .. } | Self::Reject,
+                    ServerRequestBody::PlanApproval { .. }
+                )
+        )
+    }
+
+    /// The `resolution` text of the matching `server_request_resolved` item.
+    pub fn resolution(&self) -> &'static str {
+        match self {
+            Self::Answer { .. } => "answered",
+            Self::Approve => "approved",
+            Self::Deny { .. } => "denied",
+            Self::RequestChanges { .. } => "changes_requested",
+            Self::Reject => "rejected",
+        }
+    }
+}
+
+/// Status of a thread's current or most recent turn.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TurnStatus {
+    /// The turn.
+    pub turn_id: String,
+    /// Its mode.
+    pub mode: TurnMode,
+    /// Where it is.
+    pub state: TurnState,
+    /// Sequence number of the last item produced.
+    pub last_sequence: u64,
+    /// Why it ended, once it has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_reason: Option<StopReason>,
+}
+
+/// A conversation with an agent.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ThreadInfo {
+    /// Thread id. In protocol 2 a thread is its agent's durable
+    /// conversation, so this is the agent id.
+    pub thread_id: String,
+    /// The agent.
+    pub agent_id: String,
+    /// Display title.
+    pub title: String,
+    /// When the thread was started (RFC 3339).
+    pub created_at: String,
+    /// The thread this one was forked from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forked_from: Option<String>,
+    /// Agent lifecycle state.
+    pub agent_state: String,
+    /// The current or most recent turn of this server process.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<TurnStatus>,
+    /// Requests waiting for an answer. Re-delivered here after a reconnect.
+    #[serde(default)]
+    pub pending_requests: Vec<ServerRequest>,
+}
+
+/// A session document of a thread.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadFile {
+    /// File name, for example `plan.md`.
+    pub name: String,
+    /// Version counter.
+    pub version: u64,
+    /// Content digest.
+    pub digest: String,
+    /// Last write (RFC 3339).
+    pub updated_at: String,
+}
+
+/// Who is calling a conversation operation. `None` is the trusted system
+/// caller (an open loopback server or the shared-secret operator).
+#[derive(Debug, Clone, Default)]
+pub struct ConversationCaller {
+    /// The authenticated tenant principal, if the connection has one.
+    pub principal: Option<Principal>,
+}
+
+impl ConversationCaller {
+    /// The trusted in-process or shared-secret caller.
+    pub fn system() -> Self {
+        Self { principal: None }
+    }
+
+    /// The identity recorded as a turn's owner.
+    pub fn owner(&self) -> TurnOwner {
+        match &self.principal {
+            None => TurnOwner::System,
+            Some(principal) => TurnOwner::User {
+                tenant_id: principal.tenant_id.clone(),
+                user_id: principal.user_id.clone(),
+            },
+        }
+    }
+}
+
+/// The identity that started a turn. Only it (or an administrator of its
+/// tenant, or the trusted system operator) may answer the turn's requests.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TurnOwner {
+    /// The trusted system caller.
+    System,
+    /// A tenant user.
+    User {
+        /// Tenant.
+        tenant_id: String,
+        /// User.
+        user_id: String,
+    },
+}
+
+/// Why an answer was refused.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum AnswerDenied {
+    /// The caller's role cannot answer requests at all.
+    #[error("role '{0}' may not answer server requests")]
+    Role(&'static str),
+    /// The caller is in another tenant than the turn.
+    #[error("the request belongs to another tenant")]
+    Tenant,
+    /// The caller is neither the turn's owner nor an administrator.
+    #[error("only the user who started the turn or a tenant administrator may answer it")]
+    NotOwner,
+    /// The tool's declaration requires an administrator's approval.
+    #[error("this tool requires an administrator's approval")]
+    AdministratorRequired,
+}
+
+/// The approval level `caller` can grant, or why it may not answer `body` on
+/// a turn owned by `owner`.
+///
+/// This is the single rule for who may answer over the wire:
+///
+/// - the trusted system caller may answer anything, with administrator level;
+/// - a tenant principal must hold at least the `user` role, must be in the
+///   turn's tenant, and must be the user who started the turn unless it is a
+///   tenant administrator;
+/// - a tool whose declaration requires `administrator` approval is approved
+///   only by an administrator (or the system caller); denying needs no more
+///   than the right to answer.
+///
+/// A read-only credential, a credential of another tenant, and another
+/// user's ordinary credential are therefore all refused. Agents hold no wire
+/// credential and the operation is not a tool, so an agent cannot reach it.
+pub fn authorize_answer(
+    owner: &TurnOwner,
+    caller: &ConversationCaller,
+    body: &ServerRequestBody,
+    answer: &ServerRequestAnswer,
+) -> Result<ApprovalPolicy, AnswerDenied> {
+    let Some(principal) = caller.principal.as_ref() else {
+        return Ok(ApprovalPolicy::Administrator);
+    };
+    if principal.role == Role::ReadOnly {
+        return Err(AnswerDenied::Role(principal.role.as_str()));
+    }
+    let admin = principal.role == Role::Admin;
+    match owner {
+        // A turn started by the system operator is answered by the system
+        // operator; a tenant credential never reaches into it.
+        TurnOwner::System => return Err(AnswerDenied::NotOwner),
+        TurnOwner::User { tenant_id, user_id } => {
+            if *tenant_id != principal.tenant_id {
+                return Err(AnswerDenied::Tenant);
+            }
+            if *user_id != principal.user_id && !admin {
+                return Err(AnswerDenied::NotOwner);
+            }
+        }
+    }
+    let level = if admin {
+        ApprovalPolicy::Administrator
+    } else {
+        ApprovalPolicy::User
+    };
+    if let (ServerRequestBody::ToolApproval { policy, .. }, ServerRequestAnswer::Approve) =
+        (body, answer)
+    {
+        if policy == "administrator" && !admin {
+            return Err(AnswerDenied::AdministratorRequired);
+        }
+    }
+    Ok(level)
+}
+
+/// The opaque digest of a tool call's full arguments, identical to the
+/// `arguments_digest` of that call's receipt and `tool_call_completed` item.
+pub fn arguments_digest(arguments: &str) -> String {
+    crate::resources::opaque_identity(arguments.as_bytes())
+}
+
+/// The wire name of an approval level.
+pub fn approval_policy_name(policy: ApprovalPolicy) -> &'static str {
+    match policy {
+        ApprovalPolicy::None => "none",
+        ApprovalPolicy::User => "user",
+        ApprovalPolicy::Administrator => "administrator",
+    }
+}
+
+/// Error of a conversation operation, already classified for the wire.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{message}")]
+pub struct ConversationError {
+    /// Stable code.
+    pub code: crate::syscall_server::WireErrorCode,
+    /// Bounded diagnostic.
+    pub message: String,
+    /// Whether retrying may help.
+    pub retryable: bool,
+}
+
+impl ConversationError {
+    /// A caller mistake.
+    pub fn invalid(message: impl Into<String>) -> Self {
+        Self {
+            code: crate::syscall_server::WireErrorCode::InvalidArgument,
+            message: message.into(),
+            retryable: false,
+        }
+    }
+
+    /// The thread, turn or request does not exist (or is not visible).
+    pub fn not_found(message: impl Into<String>) -> Self {
+        Self {
+            code: crate::syscall_server::WireErrorCode::NotFound,
+            message: message.into(),
+            retryable: false,
+        }
+    }
+
+    /// The operation does not fit the current state.
+    pub fn conflict(message: impl Into<String>) -> Self {
+        Self {
+            code: crate::syscall_server::WireErrorCode::Conflict,
+            message: message.into(),
+            retryable: false,
+        }
+    }
+
+    /// The caller may not do this.
+    pub fn denied(message: impl Into<String>) -> Self {
+        Self {
+            code: crate::syscall_server::WireErrorCode::AuthorizationDenied,
+            message: message.into(),
+            retryable: false,
+        }
+    }
+
+    /// No host is registered, or it cannot serve the request now.
+    pub fn unavailable(message: impl Into<String>) -> Self {
+        Self {
+            code: crate::syscall_server::WireErrorCode::Unavailable,
+            message: message.into(),
+            retryable: true,
+        }
+    }
+
+    /// Classify a kernel error text with the wire's usual rules.
+    pub fn from_message(message: impl Into<String>) -> Self {
+        let message = message.into();
+        let (code, retryable) = crate::syscall_server::WireErrorCode::classify(&message);
+        Self {
+            code,
+            message,
+            retryable,
+        }
+    }
+}
+
+/// A non-streaming conversation operation, after wire authorization.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ConversationRequest {
+    /// Start a thread on a new agent or attach one to an existing agent.
+    ThreadStart {
+        /// Existing agent to attach to; `None` creates one.
+        agent_id: Option<AgentId>,
+        /// Title; defaults to the agent's name.
+        title: Option<String>,
+        /// Provider for a new agent.
+        provider: Option<String>,
+        /// Permission profile for a new agent.
+        profile: Option<String>,
+    },
+    /// Describe a thread, including its pending requests.
+    ThreadResume {
+        /// The thread.
+        thread: AgentId,
+    },
+    /// Fork a thread: a new agent with a copy of the conversation.
+    ThreadFork {
+        /// The thread to fork.
+        thread: AgentId,
+        /// Title of the fork.
+        title: Option<String>,
+    },
+    /// List the caller's threads.
+    ThreadList,
+    /// Queue a user message for the running turn.
+    TurnSteer {
+        /// The thread.
+        thread: AgentId,
+        /// The turn.
+        turn_id: String,
+        /// The message.
+        text: String,
+    },
+    /// Stop the running or waiting turn.
+    TurnInterrupt {
+        /// The thread.
+        thread: AgentId,
+        /// The turn.
+        turn_id: String,
+    },
+    /// Status of the thread's current or most recent turn.
+    TurnStatus {
+        /// The thread.
+        thread: AgentId,
+    },
+    /// Answer a server request.
+    Answer {
+        /// The thread.
+        thread: AgentId,
+        /// The request.
+        request_id: String,
+        /// The answer.
+        answer: ServerRequestAnswer,
+    },
+    /// List a thread's session documents.
+    FilesList {
+        /// The thread.
+        thread: AgentId,
+    },
+    /// Read one session document.
+    FilesRead {
+        /// The thread.
+        thread: AgentId,
+        /// File name.
+        name: String,
+    },
+}
+
+/// Result of a [`ConversationRequest`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum ConversationResponse {
+    /// One thread.
+    Thread(ThreadInfo),
+    /// The caller's threads.
+    Threads(Vec<ThreadInfo>),
+    /// A steering message was queued or an interrupt delivered.
+    Accepted {
+        /// Whether the turn took it.
+        accepted: bool,
+    },
+    /// A turn's status; `None` when the thread has had no turn.
+    Turn(Option<TurnStatus>),
+    /// An answer was accepted.
+    Answered {
+        /// The request.
+        request_id: String,
+        /// How it was resolved.
+        resolution: String,
+    },
+    /// Session documents.
+    Files(Vec<ThreadFile>),
+    /// One session document.
+    File {
+        /// Its index entry.
+        file: ThreadFile,
+        /// Its content.
+        content: String,
+    },
+}
+
+/// A request to open a turn stream.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TurnOpen {
+    /// Start a turn.
+    Start {
+        /// The thread.
+        thread: AgentId,
+        /// Client-chosen turn id (also the kernel request id).
+        turn_id: String,
+        /// User input.
+        input: String,
+        /// How to drive it.
+        mode: TurnMode,
+        /// What the client can answer.
+        client: ClientCapabilities,
+    },
+    /// Re-attach to a turn after a lost connection. Items after
+    /// `after_sequence` are delivered again, followed by live ones.
+    Attach {
+        /// The thread.
+        thread: AgentId,
+        /// The turn.
+        turn_id: String,
+        /// Last sequence number the client holds; `None` replays everything
+        /// the server retained.
+        after_sequence: Option<u64>,
+    },
+}
+
+/// The user-space server of the conversation layer.
+#[async_trait::async_trait]
+pub trait ConversationHost: Send + Sync {
+    /// Serve one non-streaming operation. The wire has already checked the
+    /// caller's role and its ownership of the thread's agent.
+    async fn request(
+        &self,
+        caller: &ConversationCaller,
+        request: ConversationRequest,
+    ) -> Result<ConversationResponse, ConversationError>;
+
+    /// Start or re-attach to a turn. The receiver yields the turn's frames in
+    /// order and closes after `turn_completed`. Dropping it detaches the
+    /// client; the turn itself keeps running.
+    async fn open_turn(
+        &self,
+        caller: &ConversationCaller,
+        open: TurnOpen,
+    ) -> Result<tokio::sync::mpsc::Receiver<TurnFrame>, ConversationError>;
+}
+
+/// What a surface attached to an agent can answer. See
+/// [`AgentKernelImpl::set_agent_interaction`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct AgentInteraction {
+    /// `ask_user` pauses the turn for an answer.
+    pub user_questions: bool,
+    /// A call that needs approval pauses the turn for a decision.
+    pub tool_approvals: bool,
+}
+
+impl AgentKernelImpl {
+    /// Register the user-space server of the conversation wire operations.
+    /// Returns false if one is already registered; the first stays.
+    pub fn set_conversation_host(&self, host: Arc<dyn ConversationHost>) -> bool {
+        self.conversation_host.set(host).is_ok()
+    }
+
+    /// The registered conversation host, if any.
+    pub fn conversation_host(&self) -> Option<Arc<dyn ConversationHost>> {
+        self.conversation_host.get().cloned()
+    }
+
+    /// Declare what the surface attached to `agent_id` can answer during the
+    /// agent's next turns. Unlike [`set_user_interactive`](Self::set_user_interactive)
+    /// this is per agent, so one server can host interactive and headless
+    /// threads side by side. Nothing is attached by default: `ask_user`
+    /// answers that nobody is available and a call that needs approval is
+    /// reported to the model as denied.
+    pub fn set_agent_interaction(&self, agent_id: AgentId, interaction: AgentInteraction) {
+        if interaction == AgentInteraction::default() {
+            self.agent_interaction.remove(&agent_id);
+        } else {
+            self.agent_interaction.insert(agent_id, interaction);
+        }
+    }
+
+    /// What is attached to `agent_id` (see
+    /// [`set_agent_interaction`](Self::set_agent_interaction)).
+    pub fn agent_interaction(&self, agent_id: AgentId) -> AgentInteraction {
+        self.agent_interaction
+            .get(&agent_id)
+            .map(|entry| *entry.value())
+            .unwrap_or_default()
+    }
+
+    /// Decide the tool call `agent_id`'s paused turn is waiting on and resume
+    /// that turn.
+    ///
+    /// On [`ToolApprovalDecision::Approved`] the kernel grants the exact,
+    /// single-use approval for precisely the paused call (tool, resource and
+    /// argument contract digest, see
+    /// [`approve_tool_call`](Self::approve_tool_call)) at level `granted`,
+    /// then resumes the turn, which makes that call once and consumes the
+    /// grant. A later identical call needs a new approval. A `granted` level
+    /// below what the tool's declaration requires is refused and the request
+    /// stays pending. On `Denied` nothing is granted and the model is told
+    /// the call was refused.
+    ///
+    /// The caller is responsible for having authorized the approver (the wire
+    /// does so with [`authorize_answer`]). This method is not a tool, is not
+    /// exposed through MCP, and is reachable over the wire only through
+    /// `server_request_answer`.
+    pub async fn answer_tool_approval(
+        &self,
+        agent_id: AgentId,
+        call_id: &str,
+        decision: ToolApprovalDecision,
+        granted: ApprovalPolicy,
+        events: Option<tokio::sync::mpsc::Sender<StreamEvent>>,
+    ) -> Result<AgentOutput, KernelError> {
+        let Some((_, pending)) = self
+            .pending_user_questions
+            .remove_if(&agent_id, |_, pending| {
+                pending.question.id == call_id && pending.question.tool == TOOL_APPROVAL_PAUSE
+            })
+        else {
+            return Err(KernelError::Policy(format!(
+                "agent {agent_id} has no pending tool approval '{call_id}'"
+            )));
+        };
+        let prepared = async {
+            if decision == ToolApprovalDecision::Approved {
+                let arguments: serde_json::Value =
+                    serde_json::from_str(&pending.question.arguments).map_err(|error| {
+                        KernelError::Policy(format!(
+                            "the paused call's arguments are not valid JSON: {error}"
+                        ))
+                    })?;
+                self.approve_tool_call(
+                    agent_id,
+                    &pending.question.target_tool,
+                    &arguments,
+                    granted,
+                )?;
+            }
+            let executor = self.ensure_executor(agent_id).await?;
+            let mut executor = executor.lock().await;
+            executor.supply_approval_decision(call_id, decision.clone());
+            if let Some(events) = events.clone() {
+                executor.set_event_channel(events);
+            }
+            Ok::<(), KernelError>(())
+        }
+        .await;
+        let result = match prepared {
+            Ok(()) => {
+                self.resume_agent_from_checkpoint(agent_id, Some(pending.checkpoint_id))
+                    .await
+            }
+            Err(error) => Err(error),
+        };
+        if events.is_some() {
+            if let Some(executor) = self
+                .executors
+                .get(&agent_id)
+                .map(|entry| Arc::clone(entry.value()))
+            {
+                executor.lock().await.clear_event_channel();
+            }
+        }
+        match result {
+            Ok((_, Some(output), _)) => Ok(output),
+            Ok((_, None, _)) => Err(KernelError::Policy(
+                "the paused turn was no longer waiting for an approval".into(),
+            )),
+            Err(error) => {
+                // The turn did not resume; keep the request answerable. A
+                // grant that was issued stays single-use and bound to this
+                // exact call.
+                self.pending_user_questions
+                    .entry(agent_id)
+                    .or_insert(pending);
+                Err(error)
+            }
+        }
+    }
+
+    /// The steering queue of `agent_id`'s executor. Messages pushed while a
+    /// turn runs are applied at its next round boundary; see
+    /// [`steer_request`](Self::steer_request). Unlike that method this handle
+    /// also reaches turn segments resumed after a pause. The caller must have
+    /// authorized the agent.
+    pub async fn agent_steering_handle(
+        &self,
+        agent_id: AgentId,
+    ) -> Result<crate::execution::SteeringHandle, KernelError> {
+        let executor = self.ensure_executor(agent_id).await?;
+        let executor = executor.lock().await;
+        Ok(executor.steering_handle())
+    }
+
+    /// Cooperatively cancel whatever turn segment `agent_id` is running,
+    /// including one resumed after a pause. Returns whether a segment was
+    /// running. The caller must have authorized the agent.
+    pub fn interrupt_agent_turn(&self, agent_id: AgentId) -> bool {
+        match self.active_cancellations.get(&agent_id) {
+            Some(cancellation) => {
+                cancellation.cancel();
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Give up on the question or approval `agent_id`'s paused turn is
+    /// waiting on, without resuming the turn: the open tool calls are closed
+    /// with `reason`, the checkpoint is dropped, and the agent becomes
+    /// runnable again. Used when a waiting turn is interrupted.
+    pub async fn abandon_user_question(
+        &self,
+        agent_id: AgentId,
+        question_id: &str,
+        reason: &str,
+    ) -> Result<(), KernelError> {
+        let Some((_, pending)) = self
+            .pending_user_questions
+            .remove_if(&agent_id, |_, pending| pending.question.id == question_id)
+        else {
+            return Err(KernelError::Policy(format!(
+                "agent {agent_id} has no pending request '{question_id}'"
+            )));
+        };
+        let lifecycle_lock = self.lifecycle_lock(agent_id);
+        let _lifecycle = lifecycle_lock.lock().await;
+        if let Some(executor) = self
+            .executors
+            .get(&agent_id)
+            .map(|entry| Arc::clone(entry.value()))
+        {
+            executor.lock().await.abandon_pending_tool_calls(reason)?;
+        }
+        let tenant = self
+            .context_manager
+            .agent_tenant(agent_id)?
+            .ok_or(AgentError::NotFound(agent_id))?;
+        self.context_manager
+            .delete_generation_checkpoint(pending.checkpoint_id, &tenant)?;
+        if self.get_agent_status(agent_id)? == AgentState::Paused {
+            self.agent_manager.resume_agent(agent_id).await?;
+            self.scheduler.set_queued(agent_id);
+            self.context_manager
+                .update_agent_status(agent_id, &AgentState::Running)?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn principal(tenant: &str, user: &str, role: Role) -> ConversationCaller {
+        ConversationCaller {
+            principal: Some(Principal {
+                user_id: user.into(),
+                tenant_id: tenant.into(),
+                role,
+                credential: None,
+            }),
+        }
+    }
+
+    fn owner(tenant: &str, user: &str) -> TurnOwner {
+        TurnOwner::User {
+            tenant_id: tenant.into(),
+            user_id: user.into(),
+        }
+    }
+
+    fn tool_approval(policy: &str) -> ServerRequestBody {
+        ServerRequestBody::ToolApproval {
+            call_id: "c1".into(),
+            tool: "write_file".into(),
+            arguments_summary: "{}".into(),
+            arguments_digest: "d".into(),
+            action: None,
+            policy: policy.into(),
+        }
+    }
+
+    #[test]
+    fn the_owner_and_tenant_admins_may_answer_and_nobody_else() {
+        let body = tool_approval("user");
+        let approve = ServerRequestAnswer::Approve;
+        let turn = owner("t1", "alice");
+        assert_eq!(
+            authorize_answer(
+                &turn,
+                &principal("t1", "alice", Role::User),
+                &body,
+                &approve
+            ),
+            Ok(ApprovalPolicy::User)
+        );
+        assert_eq!(
+            authorize_answer(
+                &turn,
+                &principal("t1", "root", Role::Admin),
+                &body,
+                &approve
+            ),
+            Ok(ApprovalPolicy::Administrator)
+        );
+        assert_eq!(
+            authorize_answer(&turn, &ConversationCaller::system(), &body, &approve),
+            Ok(ApprovalPolicy::Administrator)
+        );
+        assert_eq!(
+            authorize_answer(&turn, &principal("t1", "bob", Role::User), &body, &approve),
+            Err(AnswerDenied::NotOwner)
+        );
+        assert_eq!(
+            authorize_answer(
+                &turn,
+                &principal("t2", "alice", Role::Admin),
+                &body,
+                &approve
+            ),
+            Err(AnswerDenied::Tenant)
+        );
+        assert_eq!(
+            authorize_answer(
+                &turn,
+                &principal("t1", "alice", Role::ReadOnly),
+                &body,
+                &approve
+            ),
+            Err(AnswerDenied::Role("read_only"))
+        );
+        // A turn the system operator started is not answerable by a tenant
+        // credential, whatever its role.
+        assert_eq!(
+            authorize_answer(
+                &TurnOwner::System,
+                &principal("t1", "root", Role::Admin),
+                &body,
+                &approve
+            ),
+            Err(AnswerDenied::NotOwner)
+        );
+    }
+
+    #[test]
+    fn administrator_tools_need_an_administrator_to_approve_but_not_to_deny() {
+        let body = tool_approval("administrator");
+        let turn = owner("t1", "alice");
+        let alice = principal("t1", "alice", Role::User);
+        assert_eq!(
+            authorize_answer(&turn, &alice, &body, &ServerRequestAnswer::Approve),
+            Err(AnswerDenied::AdministratorRequired)
+        );
+        assert!(authorize_answer(
+            &turn,
+            &alice,
+            &body,
+            &ServerRequestAnswer::Deny { reason: None }
+        )
+        .is_ok());
+        assert_eq!(
+            authorize_answer(
+                &turn,
+                &principal("t1", "root", Role::Admin),
+                &body,
+                &ServerRequestAnswer::Approve
+            ),
+            Ok(ApprovalPolicy::Administrator)
+        );
+    }
+
+    #[test]
+    fn answers_apply_only_to_their_request_kind() {
+        let question = ServerRequestBody::UserQuestion {
+            question: "which?".into(),
+            choices: vec![],
+        };
+        let plan = ServerRequestBody::PlanApproval {
+            report: serde_json::json!({}),
+            plan_version: 1,
+            digest: "sha256:0".into(),
+            prompt: String::new(),
+        };
+        let approval = tool_approval("user");
+        let answer = ServerRequestAnswer::Answer { text: "a".into() };
+        assert!(answer.applies_to(&question));
+        assert!(!answer.applies_to(&approval));
+        assert!(!answer.applies_to(&plan));
+        assert!(ServerRequestAnswer::Approve.applies_to(&approval));
+        assert!(ServerRequestAnswer::Approve.applies_to(&plan));
+        assert!(!ServerRequestAnswer::Approve.applies_to(&question));
+        assert!(ServerRequestAnswer::Reject.applies_to(&plan));
+        assert!(!ServerRequestAnswer::Reject.applies_to(&approval));
+        assert!(!ServerRequestAnswer::Deny { reason: None }.applies_to(&plan));
+    }
+
+    #[test]
+    fn items_and_requests_round_trip_as_tagged_json() {
+        let item = TurnItem::ToolCallStarted {
+            call_id: "c1".into(),
+            name: "read_file".into(),
+            arguments: "{\"path\":\"a\"}".into(),
+            read_only: Some(true),
+        };
+        let text = serde_json::to_value(&item).unwrap();
+        assert_eq!(text["item"], "tool_call_started");
+        assert_eq!(serde_json::from_value::<TurnItem>(text).unwrap(), item);
+        let answer: ServerRequestAnswer =
+            serde_json::from_str(r#"{"decision":"request_changes","feedback":"keep a backup"}"#)
+                .unwrap();
+        assert_eq!(
+            answer,
+            ServerRequestAnswer::RequestChanges {
+                feedback: "keep a backup".into()
+            }
+        );
+    }
+}

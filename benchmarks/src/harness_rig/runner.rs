@@ -378,7 +378,9 @@ async fn drive(
         let mut pending: Option<(String, String)> = None;
         for event in events {
             match event {
-                StreamEvent::ToolCallStarted { name, arguments } => {
+                StreamEvent::ToolCallStarted {
+                    name, arguments, ..
+                } => {
                     observed.transcript.events.push(TranscriptEvent::ToolCall {
                         turn,
                         name: name.clone(),

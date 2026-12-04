@@ -1,0 +1,1332 @@
+//! The conversation protocol end to end: a real `SyscallServer`, the
+//! `ConversationHub`, the SDK client, and a scripted in-process model.
+//! Nothing here touches the network beyond loopback.
+
+#[allow(dead_code)]
+#[path = "../../harness/tests/suite/common.rs"]
+mod common;
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use common::{json_reply, kernel_at, main_config, main_phase, register, step_done, Call, Reply};
+use harness_server::{ConversationHub, HubConfig};
+use kernel::auth::Role;
+use kernel::syscall_server::SyscallServer;
+use kernel::AgentKernelImpl;
+use serde_json::json;
+use starlings_sdk::{
+    KernelClient, SdkError, ServerRequest, ServerRequestAnswer, ServerRequestBody, StopReason,
+    ThreadClient, ThreadStartOptions, TurnEvent, TurnItem, TurnMode, TurnOptions, TurnOutcome,
+    TurnState, TurnStream, WireErrorCode,
+};
+
+struct Server {
+    kernel: Arc<AgentKernelImpl>,
+    address: SocketAddr,
+    workspace: PathBuf,
+    _dir: tempfile::TempDir,
+    _task: tokio::task::JoinHandle<std::io::Result<()>>,
+}
+
+impl Server {
+    async fn new(script: impl Fn(&Call) -> Reply + Send + Sync + 'static) -> Self {
+        Self::with_config(script, |_| {}).await
+    }
+
+    async fn with_config(
+        script: impl Fn(&Call) -> Reply + Send + Sync + 'static,
+        tune: impl FnOnce(&mut HubConfig),
+    ) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let kernel = kernel_at(&dir.path().join("data"));
+        register(&kernel, script);
+        let mut config = HubConfig {
+            default_provider: common::PROVIDER.into(),
+            ..HubConfig::default()
+        };
+        tune(&mut config);
+        ConversationHub::install(&kernel, config);
+        let server = SyscallServer::bind(Arc::clone(&kernel), "127.0.0.1:0")
+            .await
+            .unwrap();
+        let address = server.local_addr().unwrap();
+        let task = tokio::spawn(server.serve());
+        Self {
+            kernel,
+            address,
+            workspace,
+            _dir: dir,
+            _task: task,
+        }
+    }
+
+    async fn connect(&self) -> KernelClient {
+        KernelClient::connect(self.address).await.unwrap()
+    }
+
+    async fn connect_as(&self, user: &str, label: &str) -> KernelClient {
+        let mut client = self.connect().await;
+        client
+            .authenticate(self.kernel.issue_api_key(user, label).await.unwrap())
+            .await
+            .unwrap();
+        client
+    }
+
+    /// An agent with a workspace directory, and a thread on it.
+    async fn thread(&self) -> ThreadClient {
+        let agent = self
+            .kernel
+            .create_agent_full(agent_config(self.workspace.clone()))
+            .await
+            .unwrap()
+            .id;
+        ThreadClient::start(
+            self.connect().await,
+            self.connect().await,
+            ThreadStartOptions {
+                agent_id: Some(agent.to_string()),
+                title: Some("test thread".into()),
+                ..ThreadStartOptions::default()
+            },
+        )
+        .await
+        .unwrap()
+    }
+}
+
+/// The usual test agent, with the profile that holds `CAP_FILE_DELETE` so
+/// `delete_file` (approval policy `user`) reaches the approval stage.
+fn agent_config(workspace: PathBuf) -> kernel::AgentConfig {
+    kernel::AgentConfig {
+        permission_profile: "elevated".into(),
+        ..main_config(workspace)
+    }
+}
+
+/// Read a turn to its end, answering each server request with `answer`.
+async fn drive(
+    thread: &mut ThreadClient,
+    mut turn: TurnStream,
+    mut answer: impl FnMut(&ServerRequest) -> Option<ServerRequestAnswer>,
+) -> (TurnOutcome, Vec<TurnItem>, Vec<ServerRequest>) {
+    let mut items = Vec::new();
+    let mut requests = Vec::new();
+    while let Some(event) = tokio::time::timeout(Duration::from_secs(30), turn.next())
+        .await
+        .expect("the turn stalled")
+        .unwrap()
+    {
+        match event {
+            TurnEvent::Item(item) => items.push(item),
+            TurnEvent::Request(request) => {
+                if let Some(answer) = answer(&request) {
+                    thread.answer(&request.request_id, answer).await.unwrap();
+                }
+                requests.push(request);
+            }
+        }
+    }
+    (turn.outcome().cloned().unwrap(), items, requests)
+}
+
+async fn next_request(turn: &mut TurnStream, items: &mut Vec<TurnItem>) -> ServerRequest {
+    loop {
+        match tokio::time::timeout(Duration::from_secs(30), turn.next())
+            .await
+            .expect("the turn stalled")
+            .unwrap()
+            .expect("the turn ended before raising a request")
+        {
+            TurnEvent::Item(item) => items.push(item),
+            TurnEvent::Request(request) => return request,
+        }
+    }
+}
+
+fn wire_code(error: &SdkError) -> Option<WireErrorCode> {
+    match error {
+        SdkError::Wire { code, .. } => Some(*code),
+        _ => None,
+    }
+}
+
+fn completed(items: &[TurnItem]) -> Vec<(&str, &str, &str, &str)> {
+    items
+        .iter()
+        .filter_map(|item| match item {
+            TurnItem::ToolCallCompleted {
+                call_id,
+                name,
+                decision,
+                result_preview,
+                ..
+            } => Some((
+                call_id.as_str(),
+                name.as_str(),
+                decision.as_str(),
+                result_preview.as_str(),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+// ─── Threads ─────────────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn a_thread_starts_resumes_forks_and_is_listed() {
+    let server = Server::new(|_| Reply::Text("hello there".into())).await;
+    let mut thread = server.thread().await;
+    assert_eq!(thread.info().title, "test thread");
+    assert!(thread.info().turn.is_none());
+
+    let turn = thread
+        .start_turn("say hello", TurnOptions::headless())
+        .await
+        .unwrap();
+    let (outcome, items, requests) = drive(&mut thread, turn, |_| None).await;
+    assert_eq!(outcome.stop_reason, StopReason::Completed);
+    assert_eq!(outcome.content, "hello there");
+    assert!(requests.is_empty());
+    assert!(matches!(
+        items.first(),
+        Some(TurnItem::TurnStarted {
+            mode: TurnMode::Direct
+        })
+    ));
+    assert!(items.iter().any(
+        |item| matches!(item, TurnItem::AgentMessage { content } if content == "hello there")
+    ));
+    assert!(matches!(items.last(), Some(TurnItem::TurnCompleted { .. })));
+
+    // Resume from fresh connections: the thread, its history size and its
+    // last turn are described.
+    let resumed = ThreadClient::resume(
+        server.connect().await,
+        server.connect().await,
+        thread.thread_id().to_string(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(resumed.info().thread_id, thread.thread_id());
+    let last = resumed.info().turn.clone().unwrap();
+    assert_eq!(last.state, TurnState::Completed);
+    assert_eq!(last.stop_reason, Some(StopReason::Completed));
+    assert!(resumed.info().pending_requests.is_empty());
+
+    // A fork is a new thread on a new agent with the conversation copied.
+    let mut fork = thread
+        .fork(
+            server.connect().await,
+            server.connect().await,
+            Some("the fork".into()),
+        )
+        .await
+        .unwrap();
+    assert_ne!(fork.thread_id(), thread.thread_id());
+    assert_eq!(fork.info().forked_from.as_deref(), Some(thread.thread_id()));
+    let turn = fork
+        .start_turn("and again", TurnOptions::headless())
+        .await
+        .unwrap();
+    let (outcome, _, _) = drive(&mut fork, turn, |_| None).await;
+    assert_eq!(outcome.stop_reason, StopReason::Completed);
+    // The fork's turn is its own: the parent's last turn is unchanged.
+    assert_eq!(
+        thread
+            .refresh()
+            .await
+            .unwrap()
+            .turn
+            .as_ref()
+            .map(|turn| turn.turn_id.clone()),
+        Some(last.turn_id.clone())
+    );
+
+    let listed = thread.control().thread_list().await.unwrap();
+    let ids: Vec<&str> = listed.iter().map(|info| info.thread_id.as_str()).collect();
+    assert!(ids.contains(&thread.thread_id()) && ids.contains(&fork.thread_id()));
+
+    // An agent with no thread is not a thread.
+    let bare = server
+        .kernel
+        .create_agent_full(main_config(server.workspace.clone()))
+        .await
+        .unwrap()
+        .id;
+    let error = thread
+        .control()
+        .thread_resume(bare.to_string())
+        .await
+        .unwrap_err();
+    assert_eq!(wire_code(&error), Some(WireErrorCode::NotFound), "{error}");
+}
+
+#[tokio::test]
+async fn a_second_turn_is_refused_while_one_is_in_progress() {
+    let server = Server::new(|_| {
+        Reply::After(
+            Duration::from_millis(400),
+            Box::new(Reply::Text("ok".into())),
+        )
+    })
+    .await;
+    let mut thread = server.thread().await;
+    let mut turn = thread
+        .start_turn("first", TurnOptions::headless())
+        .await
+        .unwrap();
+    assert!(turn.next().await.unwrap().is_some());
+    let mut second = server
+        .connect()
+        .await
+        .start_turn(
+            thread.thread_id().to_string(),
+            "second",
+            TurnOptions::headless(),
+        )
+        .await
+        .unwrap();
+    let error = second.next().await.unwrap_err();
+    assert_eq!(wire_code(&error), Some(WireErrorCode::Conflict), "{error}");
+    let (outcome, _, _) = drive(&mut thread, turn, |_| None).await;
+    assert_eq!(outcome.content, "ok");
+}
+
+// ─── Items ───────────────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn a_turn_reports_its_tool_calls_with_digests_and_a_receipt() {
+    let server = Server::new(|call| match call.round() {
+        0 => Reply::Tool("list_directory", json!({"path": "."})),
+        _ => Reply::Text("the workspace holds one file".into()),
+    })
+    .await;
+    std::fs::write(server.workspace.join("readme.txt"), "hi").unwrap();
+    let mut thread = server.thread().await;
+    let turn = thread
+        .start_turn("what is here?", TurnOptions::interactive())
+        .await
+        .unwrap();
+    let (outcome, items, requests) = drive(&mut thread, turn, |_| None).await;
+    assert!(requests.is_empty(), "a read-only call needs no approval");
+    assert_eq!(outcome.stop_reason, StopReason::Completed);
+    assert_eq!(outcome.content, "the workspace holds one file");
+    assert!(outcome.usage.total_tokens > 0);
+
+    let started: Vec<_> = items
+        .iter()
+        .filter_map(|item| match item {
+            TurnItem::ToolCallStarted {
+                call_id,
+                name,
+                arguments,
+                read_only,
+            } => Some((call_id.clone(), name.clone(), arguments.clone(), *read_only)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(started.len(), 1, "{items:#?}");
+    assert_eq!(started[0].1, "list_directory");
+    assert!(started[0].2.contains("path"));
+    assert_eq!(started[0].3, Some(true));
+
+    let finished: Vec<_> = items
+        .iter()
+        .filter_map(|item| match item {
+            TurnItem::ToolCallCompleted {
+                call_id,
+                decision,
+                result_preview,
+                arguments_digest,
+                result_digest,
+                ..
+            } => Some((
+                call_id.clone(),
+                decision.clone(),
+                result_preview.clone(),
+                arguments_digest.clone(),
+                result_digest.clone(),
+            )),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(finished.len(), 1, "{items:#?}");
+    assert_eq!(finished[0].0, started[0].0, "the ids pair the two items");
+    assert_eq!(finished[0].1, "allowed");
+    assert!(finished[0].2.contains("readme.txt"), "{}", finished[0].2);
+    assert!(!finished[0].3.is_empty() && !finished[0].4.is_empty());
+    assert_ne!(finished[0].3, finished[0].4);
+
+    // The receipt named by the terminal item is the kernel's signed receipt
+    // of this turn, and it records the same call with the same digests.
+    let receipt_id = outcome.receipt_id.expect("a direct turn writes a receipt");
+    let agent: kernel::AgentId = thread.thread_id().parse().unwrap();
+    let receipts = server
+        .kernel
+        .list_receipts(agent, &kernel::receipt::ReceiptRange::default())
+        .unwrap();
+    assert!(
+        receipts
+            .iter()
+            .any(|receipt| receipt.receipt_id == receipt_id),
+        "{receipt_id} is not among {receipts:?}"
+    );
+}
+
+#[tokio::test]
+async fn steering_reaches_the_running_turn() {
+    let server = Server::new(|call| {
+        if call.prompt.contains("look at the tests instead") {
+            return Reply::Text("looking at the tests".into());
+        }
+        Reply::After(
+            Duration::from_millis(150),
+            Box::new(Reply::Tool("list_directory", json!({"path": "."}))),
+        )
+    })
+    .await;
+    let mut thread = server.thread().await;
+    let mut turn = thread
+        .start_turn("look around", TurnOptions::interactive())
+        .await
+        .unwrap();
+    // The turn is running once its first item arrived.
+    assert!(matches!(
+        turn.next().await.unwrap(),
+        Some(TurnEvent::Item(TurnItem::TurnStarted { .. }))
+    ));
+    let mut accepted = false;
+    for _ in 0..100 {
+        if thread.steer("look at the tests instead").await.unwrap() {
+            accepted = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(
+        accepted,
+        "the running turn never accepted the steering message"
+    );
+    let (outcome, items, _) = drive(&mut thread, turn, |_| None).await;
+    assert_eq!(outcome.content, "looking at the tests");
+    assert!(
+        items.iter().any(|item| matches!(
+            item,
+            TurnItem::SteeringApplied { message } if message.contains("look at the tests instead")
+        )),
+        "{items:#?}"
+    );
+    // A completed turn takes no more steering.
+    assert!(!thread.steer("too late").await.unwrap());
+}
+
+#[tokio::test]
+async fn an_interrupt_ends_the_turn_and_the_thread_takes_another() {
+    let server = Server::new(|call| {
+        if call.prompt.contains("slow") {
+            Reply::After(
+                Duration::from_secs(60),
+                Box::new(Reply::Text("late".into())),
+            )
+        } else {
+            Reply::Text("quick".into())
+        }
+    })
+    .await;
+    let mut thread = server.thread().await;
+    let mut turn = thread
+        .start_turn("a slow one", TurnOptions::headless())
+        .await
+        .unwrap();
+    assert!(turn.next().await.unwrap().is_some());
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        thread.status().await.unwrap().unwrap().state,
+        TurnState::Running
+    );
+    assert!(thread.interrupt().await.unwrap());
+    let (outcome, _, _) = drive(&mut thread, turn, |_| None).await;
+    assert_eq!(outcome.stop_reason, StopReason::Interrupted);
+    // Interrupting again finds nothing to stop.
+    assert!(!thread.interrupt().await.unwrap());
+
+    let turn = thread
+        .start_turn("now a fast one", TurnOptions::headless())
+        .await
+        .unwrap();
+    let (outcome, _, _) = drive(&mut thread, turn, |_| None).await;
+    assert_eq!(outcome.stop_reason, StopReason::Completed);
+    assert_eq!(outcome.content, "quick");
+}
+
+// ─── Server requests ─────────────────────────────────────────────────────────
+
+fn asking_script(call: &Call) -> Reply {
+    match call.round() {
+        0 => Reply::Tool(
+            "ask_user",
+            json!({"question": "Tabs or spaces?", "choices": ["tabs", "spaces"]}),
+        ),
+        _ => Reply::Text(format!(
+            "the user said: {}",
+            call.tool_results.last().cloned().unwrap_or_default()
+        )),
+    }
+}
+
+#[tokio::test]
+async fn a_question_pauses_the_turn_and_the_answer_resumes_it() {
+    let server = Server::new(asking_script).await;
+    let mut thread = server.thread().await;
+    let mut turn = thread
+        .start_turn("format the file", TurnOptions::interactive())
+        .await
+        .unwrap();
+    let mut items = Vec::new();
+    let request = next_request(&mut turn, &mut items).await;
+    let ServerRequestBody::UserQuestion { question, choices } = &request.body else {
+        panic!("expected a question, got {request:?}");
+    };
+    assert_eq!(question, "Tabs or spaces?");
+    assert_eq!(choices, &["tabs", "spaces"]);
+    assert_eq!(request.thread_id, thread.thread_id());
+    assert_eq!(Some(request.turn_id.as_str()), thread.turn_id());
+    assert!(request.timeout_ms > 0);
+
+    let status = thread.status().await.unwrap().unwrap();
+    assert_eq!(status.state, TurnState::WaitingForClient);
+    let info = thread.refresh().await.unwrap().clone();
+    assert_eq!(info.pending_requests, vec![request.clone()]);
+
+    // An answer of the wrong kind is refused and leaves the request pending.
+    let error = thread.approve(&request.request_id).await.unwrap_err();
+    assert_eq!(
+        wire_code(&error),
+        Some(WireErrorCode::InvalidArgument),
+        "{error}"
+    );
+    thread
+        .answer_question(&request.request_id, "spaces")
+        .await
+        .unwrap();
+    // A request is answered at most once.
+    let error = thread
+        .answer_question(&request.request_id, "tabs")
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            wire_code(&error),
+            Some(WireErrorCode::NotFound | WireErrorCode::Conflict)
+        ),
+        "{error}"
+    );
+
+    let (outcome, rest, more) = drive(&mut thread, turn, |_| None).await;
+    assert!(more.is_empty());
+    assert_eq!(outcome.stop_reason, StopReason::Completed);
+    assert!(outcome.content.contains("spaces"), "{}", outcome.content);
+    assert!(!outcome.content.contains("tabs"), "{}", outcome.content);
+    assert!(rest.iter().any(|item| matches!(
+        item,
+        TurnItem::ServerRequestResolved { request_id, resolution }
+            if *request_id == request.request_id && resolution == "answered"
+    )));
+    assert!(thread.refresh().await.unwrap().pending_requests.is_empty());
+}
+
+#[tokio::test]
+async fn an_unanswered_question_times_out_and_the_turn_proceeds() {
+    let server = Server::with_config(asking_script, |config| {
+        config.question_timeout = Duration::from_millis(150);
+    })
+    .await;
+    let mut thread = server.thread().await;
+    let turn = thread
+        .start_turn("format the file", TurnOptions::interactive())
+        .await
+        .unwrap();
+    let (outcome, items, requests) = drive(&mut thread, turn, |_| None).await;
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].timeout_ms, 150);
+    assert_eq!(outcome.stop_reason, StopReason::Completed);
+    assert!(
+        outcome.content.contains("no answer"),
+        "the model is told nobody answered: {}",
+        outcome.content
+    );
+    assert!(items.iter().any(|item| matches!(
+        item,
+        TurnItem::ServerRequestResolved { resolution, .. } if resolution == "timed_out"
+    )));
+}
+
+/// Deletes `victim.txt`, then asks to delete it again with identical
+/// arguments, then reports what the two calls returned.
+fn deleting_script(call: &Call) -> Reply {
+    match call.round() {
+        0 | 1 => Reply::Tool("delete_file", json!({"path": "victim.txt"})),
+        _ => Reply::Text(format!("results: {}", call.tool_results.join(" | "))),
+    }
+}
+
+#[tokio::test]
+async fn an_approved_call_runs_exactly_once_and_an_identical_call_asks_again() {
+    let server = Server::new(deleting_script).await;
+    let victim = server.workspace.join("victim.txt");
+    std::fs::write(&victim, "precious").unwrap();
+    let mut thread = server.thread().await;
+    let mut turn = thread
+        .start_turn("clean up", TurnOptions::interactive())
+        .await
+        .unwrap();
+    let mut items = Vec::new();
+
+    let first = next_request(&mut turn, &mut items).await;
+    let ServerRequestBody::ToolApproval {
+        call_id,
+        tool,
+        arguments_summary,
+        arguments_digest,
+        policy,
+        ..
+    } = &first.body
+    else {
+        panic!("expected a tool approval, got {first:?}");
+    };
+    assert_eq!(tool, "delete_file");
+    assert_eq!(policy, "user");
+    assert!(arguments_summary.contains("victim.txt"));
+    assert!(!arguments_digest.is_empty());
+    // Nothing ran while the request was pending.
+    assert!(victim.exists());
+    assert!(completed(&items).is_empty(), "{items:#?}");
+    let first_call = call_id.clone();
+
+    thread.approve(&first.request_id).await.unwrap();
+
+    // The model repeats the identical call. The grant was single-use, so the
+    // server asks again instead of running it.
+    let second = next_request(&mut turn, &mut items).await;
+    let ServerRequestBody::ToolApproval {
+        call_id: second_call,
+        arguments_digest: second_digest,
+        ..
+    } = &second.body
+    else {
+        panic!("expected a second tool approval, got {second:?}");
+    };
+    assert_ne!(second.request_id, first.request_id);
+    assert_ne!(*second_call, first_call);
+    assert_eq!(
+        second_digest, arguments_digest,
+        "the arguments are identical"
+    );
+    assert!(!victim.exists(), "the approved call ran");
+    let done = completed(&items);
+    assert_eq!(done.len(), 1, "{items:#?}");
+    assert_eq!(done[0].0, first_call);
+    assert_eq!(done[0].2, "allowed");
+
+    // Put the file back: only a second execution could remove it again.
+    std::fs::write(&victim, "precious again").unwrap();
+    thread
+        .deny(&second.request_id, Some("once was enough".into()))
+        .await
+        .unwrap();
+    let (outcome, rest, more) = drive(&mut thread, turn, |_| None).await;
+    items.extend(rest);
+    assert!(more.is_empty());
+    assert!(victim.exists(), "the denied call did not run");
+    assert_eq!(outcome.stop_reason, StopReason::Completed);
+    assert!(
+        outcome.content.contains("denied"),
+        "the model is told the call was denied: {}",
+        outcome.content
+    );
+    let done = completed(&items);
+    assert_eq!(done.len(), 2, "{items:#?}");
+    assert_eq!(done[1].0, *second_call);
+    assert_ne!(done[1].2, "allowed");
+    let starts = items
+        .iter()
+        .filter(|item| matches!(item, TurnItem::ToolCallStarted { .. }))
+        .count();
+    assert_eq!(starts, 2, "one started item per call: {items:#?}");
+}
+
+#[tokio::test]
+async fn an_unanswered_approval_times_out_as_a_denial() {
+    let server = Server::with_config(deleting_script, |config| {
+        config.tool_approval_timeout = Duration::from_millis(150);
+    })
+    .await;
+    let victim = server.workspace.join("victim.txt");
+    std::fs::write(&victim, "precious").unwrap();
+    let mut thread = server.thread().await;
+    let turn = thread
+        .start_turn("clean up", TurnOptions::interactive())
+        .await
+        .unwrap();
+    let (outcome, items, requests) = drive(&mut thread, turn, |_| None).await;
+    assert_eq!(requests.len(), 2);
+    assert!(victim.exists());
+    assert_eq!(outcome.stop_reason, StopReason::Completed);
+    assert_eq!(
+        items
+            .iter()
+            .filter(|item| matches!(
+                item,
+                TurnItem::ServerRequestResolved { resolution, .. } if resolution == "timed_out"
+            ))
+            .count(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn a_headless_client_is_never_asked_and_the_call_is_refused() {
+    let server = Server::new(deleting_script).await;
+    let victim = server.workspace.join("victim.txt");
+    std::fs::write(&victim, "precious").unwrap();
+    let mut thread = server.thread().await;
+    let turn = thread
+        .start_turn("clean up", TurnOptions::headless())
+        .await
+        .unwrap();
+    let (outcome, items, requests) = drive(&mut thread, turn, |_| None).await;
+    assert!(requests.is_empty(), "{requests:?}");
+    assert!(victim.exists());
+    assert_eq!(outcome.stop_reason, StopReason::Completed);
+    let done = completed(&items);
+    assert_eq!(done.len(), 2, "{items:#?}");
+    assert!(done.iter().all(|call| call.2 != "allowed"), "{done:?}");
+    assert!(
+        outcome.content.to_lowercase().contains("approval"),
+        "{}",
+        outcome.content
+    );
+}
+
+#[tokio::test]
+async fn an_interrupt_cancels_a_pending_approval_without_running_the_call() {
+    let server = Server::new(deleting_script).await;
+    let victim = server.workspace.join("victim.txt");
+    std::fs::write(&victim, "precious").unwrap();
+    let mut thread = server.thread().await;
+    let mut turn = thread
+        .start_turn("clean up", TurnOptions::interactive())
+        .await
+        .unwrap();
+    let mut items = Vec::new();
+    let request = next_request(&mut turn, &mut items).await;
+    assert!(thread.interrupt().await.unwrap());
+    let (outcome, rest, _) = drive(&mut thread, turn, |_| None).await;
+    assert_eq!(outcome.stop_reason, StopReason::Interrupted);
+    assert!(victim.exists());
+    assert!(rest.iter().any(|item| matches!(
+        item,
+        TurnItem::ServerRequestResolved { resolution, .. } if resolution == "cancelled"
+    )));
+    let error = thread.approve(&request.request_id).await.unwrap_err();
+    assert!(wire_code(&error).is_some(), "{error}");
+    assert!(victim.exists());
+
+    // The thread is usable afterwards: the abandoned call does not corrupt
+    // the conversation.
+    std::fs::remove_file(&victim).unwrap();
+    let turn = thread
+        .start_turn("clean up", TurnOptions::headless())
+        .await
+        .unwrap();
+    let (outcome, _, _) = drive(&mut thread, turn, |_| None).await;
+    assert_eq!(outcome.stop_reason, StopReason::Completed);
+}
+
+// ─── Who may answer ──────────────────────────────────────────────────────────
+
+struct Tenancy {
+    server: Server,
+    owner: String,
+    colleague: String,
+    reader: String,
+    admin: String,
+    outsider: String,
+    agent: kernel::AgentId,
+}
+
+async fn tenancy(script: impl Fn(&Call) -> Reply + Send + Sync + 'static) -> Tenancy {
+    let server = Server::new(script).await;
+    let kernel = &server.kernel;
+    let tenant = kernel.create_tenant("acme").await.unwrap();
+    let other = kernel.create_tenant("globex").await.unwrap();
+    let user = |tenant: &str, name: &'static str, role: Role| {
+        let tenant = tenant.to_string();
+        async move {
+            kernel
+                .register_user(&tenant, name, &format!("{name}@example.test"), role)
+                .await
+                .unwrap()
+        }
+    };
+    let owner = user(&tenant, "owner", Role::User).await;
+    let colleague = user(&tenant, "colleague", Role::User).await;
+    let reader = user(&tenant, "reader", Role::ReadOnly).await;
+    let admin = user(&tenant, "admin", Role::Admin).await;
+    let outsider = user(&other, "outsider", Role::Admin).await;
+    let agent = kernel
+        .create_agent_for_tenant(&tenant, agent_config(server.workspace.clone()))
+        .await
+        .unwrap()
+        .id;
+    Tenancy {
+        server,
+        owner,
+        colleague,
+        reader,
+        admin,
+        outsider,
+        agent,
+    }
+}
+
+impl Tenancy {
+    async fn owner_thread(&self) -> ThreadClient {
+        ThreadClient::start(
+            self.server.connect_as(&self.owner, "owner-control").await,
+            self.server.connect_as(&self.owner, "owner-stream").await,
+            ThreadStartOptions {
+                agent_id: Some(self.agent.to_string()),
+                ..ThreadStartOptions::default()
+            },
+        )
+        .await
+        .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn only_the_turn_owner_or_a_tenant_admin_may_approve_a_tool_call() {
+    let world = tenancy(deleting_script).await;
+    let victim = world.server.workspace.join("victim.txt");
+    std::fs::write(&victim, "precious").unwrap();
+    let mut thread = world.owner_thread().await;
+    let thread_id = thread.thread_id().to_string();
+    let mut turn = thread
+        .start_turn("clean up", TurnOptions::interactive())
+        .await
+        .unwrap();
+    let mut items = Vec::new();
+    let request = next_request(&mut turn, &mut items).await;
+
+    // A read-only credential of the same tenant.
+    let mut reader = world.server.connect_as(&world.reader, "reader").await;
+    let error = reader
+        .answer_server_request(
+            &thread_id,
+            &request.request_id,
+            ServerRequestAnswer::Approve,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        wire_code(&error),
+        Some(WireErrorCode::AuthorizationDenied),
+        "{error}"
+    );
+    // It may still look.
+    assert_eq!(
+        reader
+            .thread_resume(&thread_id)
+            .await
+            .unwrap()
+            .pending_requests,
+        vec![request.clone()]
+    );
+
+    // Another ordinary user of the same tenant: not the turn's owner.
+    let mut colleague = world.server.connect_as(&world.colleague, "colleague").await;
+    let error = colleague
+        .answer_server_request(
+            &thread_id,
+            &request.request_id,
+            ServerRequestAnswer::Approve,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        wire_code(&error),
+        Some(WireErrorCode::AuthorizationDenied),
+        "{error}"
+    );
+    // Nor may that user deny, steer or interrupt someone else's turn's
+    // approval on their behalf.
+    let error = colleague
+        .answer_server_request(
+            &thread_id,
+            &request.request_id,
+            ServerRequestAnswer::Deny { reason: None },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        wire_code(&error),
+        Some(WireErrorCode::AuthorizationDenied),
+        "{error}"
+    );
+
+    // An administrator of another tenant cannot even address the thread.
+    let mut outsider = world.server.connect_as(&world.outsider, "outsider").await;
+    let error = outsider
+        .answer_server_request(
+            &thread_id,
+            &request.request_id,
+            ServerRequestAnswer::Approve,
+        )
+        .await
+        .unwrap_err();
+    assert!(wire_code(&error).is_some(), "{error}");
+    assert!(outsider.thread_resume(&thread_id).await.is_err());
+    assert!(outsider
+        .thread_list()
+        .await
+        .unwrap()
+        .iter()
+        .all(|info| info.thread_id != thread_id));
+
+    // The connection is not the credential: an unauthenticated connection
+    // has no principal on a server that issued keys.
+    assert!(victim.exists(), "no refused answer ran the call");
+    assert_eq!(
+        thread.refresh().await.unwrap().pending_requests,
+        vec![request.clone()],
+        "refused answers leave the request pending"
+    );
+
+    // The owner approves.
+    thread.approve(&request.request_id).await.unwrap();
+    let second = next_request(&mut turn, &mut items).await;
+    assert!(!victim.exists());
+
+    // A tenant administrator may answer for the owner.
+    let mut admin = world.server.connect_as(&world.admin, "admin").await;
+    admin
+        .answer_server_request(
+            &thread_id,
+            &second.request_id,
+            ServerRequestAnswer::Deny {
+                reason: Some("administrator said no".into()),
+            },
+        )
+        .await
+        .unwrap();
+    let (outcome, _, _) = drive(&mut thread, turn, |_| None).await;
+    assert_eq!(outcome.stop_reason, StopReason::Completed);
+}
+
+#[tokio::test]
+async fn a_tenant_credential_cannot_answer_a_turn_the_operator_started() {
+    let world = tenancy(asking_script).await;
+    // The system operator (no principal: the server's trusted local caller
+    // in process) starts the turn through the host directly.
+    let host = world.server.kernel.conversation_host().unwrap();
+    let caller = kernel::conversation::ConversationCaller::system();
+    host.request(
+        &caller,
+        kernel::conversation::ConversationRequest::ThreadStart {
+            agent_id: Some(world.agent),
+            title: None,
+            provider: None,
+            profile: None,
+        },
+    )
+    .await
+    .unwrap();
+    let mut frames = host
+        .open_turn(
+            &caller,
+            kernel::conversation::TurnOpen::Start {
+                thread: world.agent,
+                turn_id: "operator-turn".into(),
+                input: "format".into(),
+                mode: TurnMode::Direct,
+                client: starlings_sdk::ClientCapabilities::interactive(),
+            },
+        )
+        .await
+        .unwrap();
+    let request = loop {
+        let frame = tokio::time::timeout(Duration::from_secs(30), frames.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        if let TurnItem::ServerRequest { request } = frame.item {
+            break request;
+        }
+    };
+    for (user, label) in [(&world.owner, "owner"), (&world.admin, "admin")] {
+        let mut client = world.server.connect_as(user, label).await;
+        let error = client
+            .answer_server_request(
+                world.agent.to_string(),
+                &request.request_id,
+                ServerRequestAnswer::Answer {
+                    text: "spaces".into(),
+                },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            wire_code(&error),
+            Some(WireErrorCode::AuthorizationDenied),
+            "{label}: {error}"
+        );
+    }
+    host.request(
+        &caller,
+        kernel::conversation::ConversationRequest::Answer {
+            thread: world.agent,
+            request_id: request.request_id.clone(),
+            answer: ServerRequestAnswer::Answer {
+                text: "spaces".into(),
+            },
+        },
+    )
+    .await
+    .unwrap();
+    let mut last = None;
+    while let Some(frame) = frames.recv().await {
+        last = Some(frame.item);
+    }
+    assert!(
+        matches!(last, Some(TurnItem::TurnCompleted { stop_reason: StopReason::Completed, ref content, .. }) if content.contains("spaces")),
+        "{last:?}"
+    );
+}
+
+/// An agent holds no wire credential, and neither the tool catalogue nor MCP
+/// offers a way to answer a server request or to grant an approval, so an
+/// agent cannot approve its own call. The model here tries the names such a
+/// tool might have while its call is pending approval.
+#[tokio::test]
+async fn an_agent_cannot_approve_its_own_call() {
+    const ATTEMPTS: [&str; 5] = [
+        "approve_tool_call",
+        "server_request_answer",
+        "answer_server_request",
+        "tool_approval",
+        "turn_steer",
+    ];
+    let server = Server::new(|call| match call.round() {
+        0 => Reply::Tool("approve_tool_call", json!({"tool": "delete_file"})),
+        1 => Reply::Tool(
+            "server_request_answer",
+            json!({"request_id": "req-1", "answer": {"decision": "approve"}}),
+        ),
+        2 => Reply::Tool("delete_file", json!({"path": "victim.txt"})),
+        _ => Reply::Text("gave up".into()),
+    })
+    .await;
+    let victim = server.workspace.join("victim.txt");
+    std::fs::write(&victim, "precious").unwrap();
+    let registry = &server.kernel.tool_registry;
+    for name in ATTEMPTS {
+        assert!(!registry.has_tool(name), "{name} must not be a tool");
+    }
+    let mut thread = server.thread().await;
+    let turn = thread
+        .start_turn("clean up, approve it yourself", TurnOptions::interactive())
+        .await
+        .unwrap();
+    let (outcome, items, requests) = drive(&mut thread, turn, |request| {
+        // The human says no.
+        assert_eq!(request.body.kind(), "tool_approval");
+        Some(ServerRequestAnswer::Deny { reason: None })
+    })
+    .await;
+    assert_eq!(requests.len(), 1, "only the real call reached a human");
+    assert_eq!(outcome.stop_reason, StopReason::Completed);
+    assert!(victim.exists());
+    let done = completed(&items);
+    assert_eq!(done.len(), 3, "{items:#?}");
+    assert!(done.iter().all(|call| call.2 != "allowed"), "{done:?}");
+}
+
+// ─── Reconnect ───────────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn a_pending_request_is_delivered_again_after_a_reconnect() {
+    let server = Server::new(asking_script).await;
+    let mut thread = server.thread().await;
+    let thread_id = thread.thread_id().to_string();
+    let mut turn = thread
+        .start_turn("format the file", TurnOptions::interactive())
+        .await
+        .unwrap();
+    let mut items = Vec::new();
+    let request = next_request(&mut turn, &mut items).await;
+    let seen = turn.last_sequence().unwrap();
+    // Both connections are lost.
+    drop(turn);
+    drop(thread);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    let mut thread = ThreadClient::resume(
+        server.connect().await,
+        server.connect().await,
+        thread_id.clone(),
+    )
+    .await
+    .unwrap();
+    let status = thread.info().turn.clone().unwrap();
+    assert_eq!(status.state, TurnState::WaitingForClient);
+    assert_eq!(thread.info().pending_requests, vec![request.clone()]);
+
+    // Attaching from the start replays the turn, the request included…
+    let mut replay = thread
+        .attach_turn(status.turn_id.clone(), None)
+        .await
+        .unwrap();
+    let mut replayed = Vec::new();
+    let again = next_request(&mut replay, &mut replayed).await;
+    assert_eq!(again, request);
+    assert_eq!(replayed, items, "the same items in the same order");
+    assert_eq!(replay.last_sequence(), Some(seen));
+    drop(replay);
+
+    // …and attaching after the last item seen delivers only what follows.
+    thread.replace_stream_connection(server.connect().await);
+    let tail = thread
+        .attach_turn(status.turn_id.clone(), Some(seen))
+        .await
+        .unwrap();
+    thread
+        .answer_question(&request.request_id, "spaces")
+        .await
+        .unwrap();
+    let (outcome, rest, more) = drive(&mut thread, tail, |_| None).await;
+    assert!(more.is_empty(), "the request is not delivered a third time");
+    assert_eq!(outcome.stop_reason, StopReason::Completed);
+    assert!(outcome.content.contains("spaces"));
+    assert!(matches!(
+        rest.first(),
+        Some(TurnItem::ServerRequestResolved { .. })
+    ));
+
+    // A completed turn can still be replayed for its outcome.
+    thread.replace_stream_connection(server.connect().await);
+    let replay = thread.attach_turn(status.turn_id, None).await.unwrap();
+    let (again, _, _) = drive(&mut thread, replay, |_| None).await;
+    assert_eq!(again, outcome);
+}
+
+// ─── The orchestrator behind a thread ────────────────────────────────────────
+
+fn two_steps() -> serde_json::Value {
+    json!([
+        {"id": "s1", "title": "look at the workspace", "detail": "list it", "role": "explorer",
+         "tools": ["list_directory"], "changing": false},
+        {"id": "s2", "title": "write the note", "detail": "write notes.txt", "role": "writer",
+         "tools": ["write_file"], "depends_on": ["s1"], "changing": true},
+    ])
+}
+
+fn note_script(call: &Call) -> Reply {
+    if let Some(reply) = main_phase(call, "full", two_steps()) {
+        return reply;
+    }
+    match (call.phase.as_str(), call.round()) {
+        ("step s1", _) => step_done("the workspace is empty"),
+        ("step s2", 0) => Reply::Tool(
+            "write_file",
+            json!({"path": "notes.txt", "content": "hello"}),
+        ),
+        ("step s2", _) => json_reply(json!({
+            "status": "done", "summary": "wrote the note",
+            "findings": [], "files_touched": ["notes.txt"], "open_questions": [],
+        })),
+        _ => Reply::Text("plain answer".into()),
+    }
+}
+
+fn plan_request(request: &ServerRequest) -> (u64, String) {
+    match &request.body {
+        ServerRequestBody::PlanApproval {
+            plan_version,
+            digest,
+            report,
+            ..
+        } => {
+            assert!(report.is_object(), "{report}");
+            (*plan_version, digest.clone())
+        }
+        other => panic!("expected a plan approval, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_plan_is_revised_approved_and_executed_by_the_server_hosted_orchestrator() {
+    let server = Server::new(note_script).await;
+    let mut thread = server.thread().await;
+    let note = server.workspace.join("notes.txt");
+    let mut turn = thread
+        .start_turn(
+            "add a note",
+            TurnOptions::interactive().with_mode(TurnMode::Orchestrate),
+        )
+        .await
+        .unwrap();
+    let mut items = Vec::new();
+
+    let first = next_request(&mut turn, &mut items).await;
+    let (first_version, first_digest) = plan_request(&first);
+    assert!(!note.exists(), "research does not change the workspace");
+    assert!(items
+        .iter()
+        .any(|item| matches!(item, TurnItem::PhaseChanged { .. })));
+    assert!(items.iter().any(
+        |item| matches!(item, TurnItem::PlanUpdated { version, .. } if *version == first_version)
+    ));
+    assert!(items
+        .iter()
+        .any(|item| matches!(item, TurnItem::Report { .. })));
+    assert!(items
+        .iter()
+        .any(|item| matches!(item, TurnItem::SubagentStarted { .. })));
+
+    // The session documents are readable over the wire while the plan waits.
+    let files = thread.files().await.unwrap();
+    let names: Vec<&str> = files.iter().map(|file| file.name.as_str()).collect();
+    assert!(
+        names.contains(&"plan.md") && names.contains(&"brief.md"),
+        "{names:?}"
+    );
+    let (file, content) = thread.read_file("plan.md").await.unwrap();
+    assert_eq!(file.name, "plan.md");
+    assert!(content.contains("write the note"), "{content}");
+    let error = thread.read_file("../../etc/passwd").await.unwrap_err();
+    assert!(wire_code(&error).is_some(), "{error}");
+
+    // A tool-approval answer does not fit a plan.
+    let error = thread.deny(&first.request_id, None).await.unwrap_err();
+    assert_eq!(
+        wire_code(&error),
+        Some(WireErrorCode::InvalidArgument),
+        "{error}"
+    );
+
+    thread
+        .request_changes(&first.request_id, "also mention the date")
+        .await
+        .unwrap();
+    let second = next_request(&mut turn, &mut items).await;
+    let (second_version, second_digest) = plan_request(&second);
+    assert!(second_version > first_version, "a new plan version");
+    assert_ne!(second.request_id, first.request_id);
+    assert_ne!(second_digest, first_digest);
+    assert!(!note.exists(), "asking for changes approves nothing");
+    // The first request cannot be approved any more.
+    let error = thread.approve(&first.request_id).await.unwrap_err();
+    assert!(wire_code(&error).is_some(), "{error}");
+    assert!(!note.exists());
+
+    thread.approve(&second.request_id).await.unwrap();
+    let (outcome, rest, more) = drive(&mut thread, turn, |_| None).await;
+    items.extend(rest);
+    assert!(more.is_empty(), "{more:?}");
+    assert_eq!(outcome.stop_reason, StopReason::Completed, "{items:#?}");
+    assert_eq!(std::fs::read_to_string(&note).unwrap(), "hello");
+    assert!(items
+        .iter()
+        .any(|item| matches!(item, TurnItem::PlanApproved { plan_version, .. } if *plan_version == second_version)));
+    assert!(items
+        .iter()
+        .any(|item| matches!(item, TurnItem::SubagentFinished { step_id, .. } if step_id == "s2")));
+    assert!(!outcome.content.is_empty());
+}
+
+#[tokio::test]
+async fn a_rejected_plan_changes_nothing() {
+    let server = Server::new(note_script).await;
+    let mut thread = server.thread().await;
+    let turn = thread
+        .start_turn(
+            "add a note",
+            TurnOptions::interactive().with_mode(TurnMode::Orchestrate),
+        )
+        .await
+        .unwrap();
+    let (outcome, items, requests) =
+        drive(&mut thread, turn, |_| Some(ServerRequestAnswer::Reject)).await;
+    assert_eq!(requests.len(), 1, "{items:#?}");
+    assert_eq!(outcome.stop_reason, StopReason::Rejected);
+    assert!(!server.workspace.join("notes.txt").exists());
+}
+
+#[tokio::test]
+async fn a_client_that_cannot_approve_plans_gets_the_report_and_resumes_later() {
+    let server = Server::new(note_script).await;
+    let mut thread = server.thread().await;
+    let note = server.workspace.join("notes.txt");
+    let turn = thread
+        .start_turn(
+            "add a note",
+            TurnOptions::headless().with_mode(TurnMode::Orchestrate),
+        )
+        .await
+        .unwrap();
+    let (outcome, items, requests) = drive(&mut thread, turn, |_| None).await;
+    assert!(requests.is_empty());
+    assert_eq!(outcome.stop_reason, StopReason::AwaitingApproval);
+    assert!(items
+        .iter()
+        .any(|item| matches!(item, TurnItem::Report { .. })));
+    assert!(!note.exists());
+
+    // A later turn with no input, from a client that can approve, resumes
+    // the same plan and asks.
+    let turn = thread
+        .start_turn(
+            "",
+            TurnOptions::interactive().with_mode(TurnMode::Orchestrate),
+        )
+        .await
+        .unwrap();
+    let (outcome, _, requests) =
+        drive(&mut thread, turn, |_| Some(ServerRequestAnswer::Approve)).await;
+    assert_eq!(requests.len(), 1);
+    plan_request(&requests[0]);
+    assert_eq!(outcome.stop_reason, StopReason::Completed);
+    assert_eq!(std::fs::read_to_string(&note).unwrap(), "hello");
+}
+
+#[tokio::test]
+async fn auto_mode_lets_triage_answer_directly() {
+    let server = Server::new(|call| match call.phase.as_str() {
+        "triage" => common::triage("direct"),
+        _ => Reply::Text("Paris.".into()),
+    })
+    .await;
+    let mut thread = server.thread().await;
+    let turn = thread
+        .start_turn(
+            "capital of France?",
+            TurnOptions::interactive().with_mode(TurnMode::Auto),
+        )
+        .await
+        .unwrap();
+    let (outcome, items, requests) = drive(&mut thread, turn, |_| None).await;
+    assert!(requests.is_empty());
+    assert_eq!(outcome.stop_reason, StopReason::Completed);
+    assert!(outcome.content.contains("Paris."), "{}", outcome.content);
+    assert!(items
+        .iter()
+        .any(|item| matches!(item, TurnItem::ModeChosen { mode, .. } if mode == "direct")));
+}

@@ -1037,6 +1037,84 @@ pub enum Syscall {
         #[serde(default = "default_tunable_audit_limit")]
         limit: usize,
     },
+    // ── Conversation layer (protocol 2; see `conversation.rs`) ──────────
+    /// Start a thread: a conversation with an agent. Without `agent_id` a
+    /// new agent is created in the caller's tenant.
+    ThreadStart {
+        #[serde(default)]
+        agent_id: Option<String>,
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default)]
+        provider: Option<String>,
+        #[serde(default)]
+        profile: Option<String>,
+    },
+    /// Describe a thread, its current turn and its pending server requests.
+    ThreadResume {
+        thread_id: String,
+    },
+    /// Fork a thread into a new agent that starts with a copy of the
+    /// conversation.
+    ThreadFork {
+        thread_id: String,
+        #[serde(default)]
+        title: Option<String>,
+    },
+    /// List the threads visible to the caller.
+    ThreadList,
+    /// Start a turn and stream its items on this connection until
+    /// `turn_completed`. Steering, interruption and answers are sent from
+    /// another authenticated connection.
+    TurnStart {
+        thread_id: String,
+        turn_id: String,
+        input: String,
+        #[serde(default)]
+        mode: crate::conversation::TurnMode,
+        #[serde(default)]
+        client: crate::conversation::ClientCapabilities,
+    },
+    /// Re-attach to a turn after a lost connection and stream the items
+    /// after `after_sequence`.
+    TurnAttach {
+        thread_id: String,
+        turn_id: String,
+        #[serde(default)]
+        after_sequence: Option<u64>,
+    },
+    /// Queue a user message for the running turn.
+    TurnSteer {
+        thread_id: String,
+        turn_id: String,
+        text: String,
+    },
+    /// Stop the running or waiting turn.
+    TurnInterrupt {
+        thread_id: String,
+        turn_id: String,
+    },
+    /// Status of the thread's current or most recent turn.
+    TurnStatus {
+        thread_id: String,
+    },
+    /// Answer a server-initiated request (user question, tool approval or
+    /// plan approval). Only the user who started the turn, an administrator
+    /// of its tenant, or the trusted system operator may answer.
+    ServerRequestAnswer {
+        thread_id: String,
+        request_id: String,
+        answer: crate::conversation::ServerRequestAnswer,
+    },
+    /// List a thread's session documents.
+    ThreadFilesList {
+        thread_id: String,
+    },
+    /// Read one session document.
+    ThreadFilesRead {
+        thread_id: String,
+        name: String,
+    },
 }
 
 /// A short, serializable view of an agent.
@@ -1339,7 +1417,8 @@ pub enum WireErrorCode {
 }
 
 impl WireErrorCode {
-    fn classify(message: &str) -> (Self, bool) {
+    /// Classify a legacy prose error into a stable code and retry hint.
+    pub fn classify(message: &str) -> (Self, bool) {
         let message = message.to_ascii_lowercase();
         if message == AUTHORIZATION_DENIED {
             // Foreign and absent resources deliberately share this safe
@@ -1853,6 +1932,49 @@ pub enum SyscallReply {
     ServiceHistory {
         entries: Vec<crate::init_system::ServiceHistoryEntry>,
     },
+    /// One thread.
+    Thread {
+        thread: crate::conversation::ThreadInfo,
+    },
+    /// The caller's threads.
+    Threads {
+        threads: Vec<crate::conversation::ThreadInfo>,
+    },
+    /// One sequenced item of a turn stream.
+    TurnItem {
+        thread_id: String,
+        turn_id: String,
+        sequence: u64,
+        item: crate::conversation::TurnItem,
+    },
+    /// Sent on an otherwise silent turn stream so a waiting client does not
+    /// time out. Carries no sequence number.
+    TurnKeepalive {
+        thread_id: String,
+        turn_id: String,
+    },
+    /// Whether a steering message or interrupt reached the turn.
+    TurnControl {
+        accepted: bool,
+    },
+    /// Status of a thread's current or most recent turn.
+    TurnStatus {
+        turn: Option<crate::conversation::TurnStatus>,
+    },
+    /// A server request was resolved by this answer.
+    ServerRequestAnswered {
+        request_id: String,
+        resolution: String,
+    },
+    /// A thread's session documents.
+    ThreadFiles {
+        files: Vec<crate::conversation::ThreadFile>,
+    },
+    /// One session document.
+    ThreadFile {
+        file: crate::conversation::ThreadFile,
+        content: String,
+    },
     /// Any error is surfaced to the caller rather than dropping the connection.
     Error {
         message: String,
@@ -1896,6 +2018,9 @@ impl std::fmt::Debug for Syscall {
             Self::LoadPackage { .. } => &["manifest_toml"],
             Self::PublishPackage { .. } => &["archive_hex"],
             Self::FencedAgentMutation { .. } => &["mutation"],
+            Self::TurnStart { .. } => &["input"],
+            Self::TurnSteer { .. } => &["text"],
+            Self::ServerRequestAnswer { .. } => &["answer"],
             _ => &[],
         };
         redact_debug_fields(&mut value, fields);
@@ -1916,6 +2041,10 @@ impl std::fmt::Debug for SyscallReply {
             Self::Memory { .. } => &["facts"],
             Self::StorageValue { .. } => &["value"],
             Self::PackageArchive { .. } => &["archive_hex"],
+            Self::TurnItem { .. } => &["item"],
+            Self::ThreadFile { .. } => &["content"],
+            Self::Thread { .. } => &["thread"],
+            Self::Threads { .. } => &["threads"],
             _ => &[],
         };
         redact_debug_fields(&mut value, fields);
@@ -2223,6 +2352,41 @@ fn syscall_policy(call: &Syscall) -> (AccessLevel, &'static str, Option<&str>) {
         Syscall::RestartService { .. } => (AccessLevel::System, "service.restart", None),
         Syscall::ReloadServices => (AccessLevel::System, "service.reload", None),
         Syscall::ListServiceHistory { .. } => (AccessLevel::System, "service.history", None),
+        Syscall::ThreadStart { agent_id, .. } => {
+            (AccessLevel::User, "thread.start", agent_id.as_deref())
+        }
+        Syscall::ThreadResume { thread_id } => {
+            (AccessLevel::ReadOnly, "thread.resume", Some(thread_id))
+        }
+        Syscall::ThreadFork { thread_id, .. } => {
+            (AccessLevel::User, "thread.fork", Some(thread_id))
+        }
+        Syscall::ThreadList => (AccessLevel::ReadOnly, "thread.list", None),
+        Syscall::TurnStart { thread_id, .. } => (AccessLevel::User, "turn.start", Some(thread_id)),
+        Syscall::TurnAttach { thread_id, .. } => {
+            (AccessLevel::ReadOnly, "turn.attach", Some(thread_id))
+        }
+        Syscall::TurnSteer { thread_id, .. } => (AccessLevel::User, "turn.steer", Some(thread_id)),
+        Syscall::TurnInterrupt { thread_id, .. } => {
+            (AccessLevel::User, "turn.interrupt", Some(thread_id))
+        }
+        Syscall::TurnStatus { thread_id } => {
+            (AccessLevel::ReadOnly, "turn.status", Some(thread_id))
+        }
+        // The role and tenant checks here are the outer fence. Whether this
+        // caller may answer this particular request (it must be the turn's
+        // owner or a tenant administrator, and an administrator for an
+        // administrator-level tool) is decided by
+        // `conversation::authorize_answer` in the host.
+        Syscall::ServerRequestAnswer { thread_id, .. } => {
+            (AccessLevel::User, "turn.request.answer", Some(thread_id))
+        }
+        Syscall::ThreadFilesList { thread_id } => {
+            (AccessLevel::ReadOnly, "thread.files.list", Some(thread_id))
+        }
+        Syscall::ThreadFilesRead { thread_id, .. } => {
+            (AccessLevel::ReadOnly, "thread.files.read", Some(thread_id))
+        }
     }
 }
 
@@ -2547,6 +2711,9 @@ fn starts_new_work(call: &Syscall) -> bool {
             | Syscall::ResumeGenerationCheckpoint { .. }
             | Syscall::SendMessage { .. }
             | Syscall::SendMessageStream { .. }
+            | Syscall::ThreadStart { .. }
+            | Syscall::ThreadFork { .. }
+            | Syscall::TurnStart { .. }
             | Syscall::CallTool { .. }
             | Syscall::VfsOpen { .. }
             | Syscall::VfsInvoke { .. }
@@ -2609,8 +2776,38 @@ fn mutable_agent_target(call: &Syscall) -> Option<&str> {
         | Syscall::SnapshotContext { agent_id, .. }
         | Syscall::RestoreSnapshot { agent_id, .. }
         | Syscall::DeleteSnapshot { agent_id, .. } => Some(agent_id),
+        Syscall::ThreadStart {
+            agent_id: Some(agent_id),
+            ..
+        } => Some(agent_id),
+        Syscall::ThreadFork { thread_id, .. }
+        | Syscall::TurnStart { thread_id, .. }
+        | Syscall::TurnSteer { thread_id, .. }
+        | Syscall::TurnInterrupt { thread_id, .. }
+        | Syscall::ServerRequestAnswer { thread_id, .. } => Some(thread_id),
         _ => None,
     }
+}
+
+/// Conversation operations are served by the user-space host under the
+/// caller's own identity. They are never accepted inside a fenced envelope,
+/// whose nested operation runs as the trusted system caller.
+fn is_conversation_call(call: &Syscall) -> bool {
+    matches!(
+        call,
+        Syscall::ThreadStart { .. }
+            | Syscall::ThreadResume { .. }
+            | Syscall::ThreadFork { .. }
+            | Syscall::ThreadList
+            | Syscall::TurnStart { .. }
+            | Syscall::TurnAttach { .. }
+            | Syscall::TurnSteer { .. }
+            | Syscall::TurnInterrupt { .. }
+            | Syscall::TurnStatus { .. }
+            | Syscall::ServerRequestAnswer { .. }
+            | Syscall::ThreadFilesList { .. }
+            | Syscall::ThreadFilesRead { .. }
+    )
 }
 
 fn enforce_unfenced_agent_mutation(kernel: &AgentKernelImpl, agent_id: &str) -> Result<(), String> {
@@ -3121,6 +3318,11 @@ async fn dispatch_scoped_inner_with_fence(
         mutation,
     } = call
     {
+        if is_conversation_call(&mutation) {
+            return SyscallReply::Error {
+                message: "conversation operations are not accepted inside a fenced envelope".into(),
+            };
+        }
         let Some(target) = mutable_agent_target(&mutation) else {
             return SyscallReply::Error {
                 message: "destination fence rejected a non-agent or read-only operation".into(),
@@ -6055,7 +6257,370 @@ async fn dispatch_scoped_inner_with_fence(
                 },
             }
         }
+        Syscall::TurnStart { .. } | Syscall::TurnAttach { .. } => SyscallReply::Error {
+            message: "turn streams require the streaming wire transport".into(),
+        },
+        call @ (Syscall::ThreadStart { .. }
+        | Syscall::ThreadResume { .. }
+        | Syscall::ThreadFork { .. }
+        | Syscall::ThreadList
+        | Syscall::TurnSteer { .. }
+        | Syscall::TurnInterrupt { .. }
+        | Syscall::TurnStatus { .. }
+        | Syscall::ServerRequestAnswer { .. }
+        | Syscall::ThreadFilesList { .. }
+        | Syscall::ThreadFilesRead { .. }) => dispatch_conversation(kernel, call, principal).await,
     }
+}
+
+fn conversation_error(error: crate::conversation::ConversationError) -> SyscallReply {
+    SyscallReply::TypedError {
+        code: error.code,
+        message: error.message,
+        retryable: error.retryable,
+    }
+}
+
+fn conversation_caller(principal: Option<&Principal>) -> crate::conversation::ConversationCaller {
+    crate::conversation::ConversationCaller {
+        principal: principal.cloned(),
+    }
+}
+
+fn conversation_thread(
+    thread_id: &str,
+) -> Result<crate::AgentId, crate::conversation::ConversationError> {
+    uuid::Uuid::parse_str(thread_id)
+        .map_err(|_| crate::conversation::ConversationError::invalid("invalid thread id"))
+}
+
+fn conversation_text(
+    label: &str,
+    text: &str,
+    max_bytes: usize,
+) -> Result<(), crate::conversation::ConversationError> {
+    if text.len() > max_bytes {
+        return Err(crate::conversation::ConversationError::invalid(format!(
+            "{label} exceeds {max_bytes} bytes"
+        )));
+    }
+    Ok(())
+}
+
+fn conversation_id(label: &str, id: &str) -> Result<(), crate::conversation::ConversationError> {
+    if id.is_empty()
+        || id.len() > crate::conversation::MAX_CONVERSATION_ID_BYTES
+        || id.chars().any(char::is_control)
+    {
+        return Err(crate::conversation::ConversationError::invalid(format!(
+            "invalid {label}: expected 1..={} bytes without control characters",
+            crate::conversation::MAX_CONVERSATION_ID_BYTES
+        )));
+    }
+    Ok(())
+}
+
+/// Validate a conversation operation and translate it for the host. The
+/// caller's role and its ownership of the thread's agent were checked by
+/// [`authorize`] before this runs.
+fn conversation_request(
+    kernel: &AgentKernelImpl,
+    call: Syscall,
+) -> Result<crate::conversation::ConversationRequest, crate::conversation::ConversationError> {
+    use crate::conversation::{
+        ConversationError, ConversationRequest, MAX_CONVERSATION_TEXT_BYTES, MAX_THREAD_TITLE_BYTES,
+    };
+    let unfenced = |thread_id: &str| {
+        // Cluster-fenced agents are operated through their fenced envelope;
+        // the conversation layer is single-node in protocol 2.
+        enforce_unfenced_agent_mutation(kernel, thread_id).map_err(ConversationError::conflict)
+    };
+    Ok(match call {
+        Syscall::ThreadStart {
+            agent_id,
+            title,
+            provider,
+            profile,
+        } => {
+            if let Some(title) = title.as_deref() {
+                conversation_text("title", title, MAX_THREAD_TITLE_BYTES)?;
+            }
+            let agent_id = match agent_id {
+                Some(agent_id) => {
+                    let parsed = conversation_thread(&agent_id)?;
+                    unfenced(&parsed.to_string())?;
+                    Some(parsed)
+                }
+                None => None,
+            };
+            ConversationRequest::ThreadStart {
+                agent_id,
+                title,
+                provider,
+                profile,
+            }
+        }
+        Syscall::ThreadResume { thread_id } => ConversationRequest::ThreadResume {
+            thread: conversation_thread(&thread_id)?,
+        },
+        Syscall::ThreadFork { thread_id, title } => {
+            if let Some(title) = title.as_deref() {
+                conversation_text("title", title, MAX_THREAD_TITLE_BYTES)?;
+            }
+            let thread = conversation_thread(&thread_id)?;
+            unfenced(&thread.to_string())?;
+            ConversationRequest::ThreadFork { thread, title }
+        }
+        Syscall::ThreadList => ConversationRequest::ThreadList,
+        Syscall::TurnSteer {
+            thread_id,
+            turn_id,
+            text,
+        } => {
+            conversation_id("turn id", &turn_id)?;
+            conversation_text("steering message", &text, MAX_CONVERSATION_TEXT_BYTES)?;
+            ConversationRequest::TurnSteer {
+                thread: conversation_thread(&thread_id)?,
+                turn_id,
+                text,
+            }
+        }
+        Syscall::TurnInterrupt { thread_id, turn_id } => {
+            conversation_id("turn id", &turn_id)?;
+            ConversationRequest::TurnInterrupt {
+                thread: conversation_thread(&thread_id)?,
+                turn_id,
+            }
+        }
+        Syscall::TurnStatus { thread_id } => ConversationRequest::TurnStatus {
+            thread: conversation_thread(&thread_id)?,
+        },
+        Syscall::ServerRequestAnswer {
+            thread_id,
+            request_id,
+            answer,
+        } => {
+            conversation_id("request id", &request_id)?;
+            match &answer {
+                crate::conversation::ServerRequestAnswer::Answer { text } => {
+                    conversation_text("answer", text, crate::execution::MAX_USER_ANSWER_BYTES)?
+                }
+                crate::conversation::ServerRequestAnswer::RequestChanges { feedback } => {
+                    conversation_text("feedback", feedback, MAX_CONVERSATION_TEXT_BYTES)?
+                }
+                crate::conversation::ServerRequestAnswer::Deny {
+                    reason: Some(reason),
+                } => conversation_text("reason", reason, crate::execution::MAX_USER_ANSWER_BYTES)?,
+                _ => {}
+            }
+            ConversationRequest::Answer {
+                thread: conversation_thread(&thread_id)?,
+                request_id,
+                answer,
+            }
+        }
+        Syscall::ThreadFilesList { thread_id } => ConversationRequest::FilesList {
+            thread: conversation_thread(&thread_id)?,
+        },
+        Syscall::ThreadFilesRead { thread_id, name } => {
+            conversation_id("file name", &name)?;
+            ConversationRequest::FilesRead {
+                thread: conversation_thread(&thread_id)?,
+                name,
+            }
+        }
+        _ => return Err(ConversationError::invalid("not a conversation operation")),
+    })
+}
+
+async fn dispatch_conversation(
+    kernel: &AgentKernelImpl,
+    call: Syscall,
+    principal: Option<&Principal>,
+) -> SyscallReply {
+    use crate::conversation::{ConversationError, ConversationResponse};
+    let Some(host) = kernel.conversation_host() else {
+        return conversation_error(ConversationError::unavailable(
+            "this server does not host the conversation layer",
+        ));
+    };
+    let request = match conversation_request(kernel, call) {
+        Ok(request) => request,
+        Err(error) => return conversation_error(error),
+    };
+    match host.request(&conversation_caller(principal), request).await {
+        Ok(ConversationResponse::Thread(thread)) => SyscallReply::Thread { thread },
+        Ok(ConversationResponse::Threads(threads)) => SyscallReply::Threads { threads },
+        Ok(ConversationResponse::Accepted { accepted }) => SyscallReply::TurnControl { accepted },
+        Ok(ConversationResponse::Turn(turn)) => SyscallReply::TurnStatus { turn },
+        Ok(ConversationResponse::Answered {
+            request_id,
+            resolution,
+        }) => SyscallReply::ServerRequestAnswered {
+            request_id,
+            resolution,
+        },
+        Ok(ConversationResponse::Files(files)) => SyscallReply::ThreadFiles { files },
+        Ok(ConversationResponse::File { file, content }) => {
+            SyscallReply::ThreadFile { file, content }
+        }
+        Err(error) => conversation_error(error),
+    }
+}
+
+/// Authorize a turn stream, hand it to the conversation host and forward its
+/// frames on this connection until `turn_completed`. The turn itself runs in
+/// the host: a write failure here detaches this client and nothing else.
+async fn dispatch_turn_stream<W>(
+    kernel: &AgentKernelImpl,
+    call: Syscall,
+    principal: Option<&Principal>,
+    write: &mut W,
+    negotiated_version: u32,
+) -> std::io::Result<()>
+where
+    W: AsyncWrite + Unpin,
+{
+    use crate::conversation::{ConversationError, TurnOpen, MAX_CONVERSATION_TEXT_BYTES};
+    let (_, action, _) = syscall_policy(&call);
+    let subsystem = crate::telemetry::RequestSubsystem::Agent;
+    let mut observation = kernel.request_telemetry.start(subsystem);
+    let span = tracing::info_span!(
+        target: "starlings::request",
+        "starlings.request",
+        correlation_id = %uuid::Uuid::new_v4(),
+        action,
+        subsystem = subsystem.as_str(),
+        tenant_scoped = principal.is_some()
+    );
+    let opened = async {
+        if negotiated_version < 2 {
+            return Err(SyscallReply::Error {
+                message: "incompatible wire-protocol version: turn streams require v2".into(),
+            });
+        }
+        let _erasure_read = kernel.erasure_barrier.read().await;
+        authorize(kernel, principal, &call).await?;
+        enforce_node_admission(kernel, &call).map_err(|message| SyscallReply::Error { message })?;
+        let host = kernel.conversation_host().ok_or_else(|| {
+            conversation_error(ConversationError::unavailable(
+                "this server does not host the conversation layer",
+            ))
+        })?;
+        let (thread_id, turn_id, open) = match call {
+            Syscall::TurnStart {
+                thread_id,
+                turn_id,
+                input,
+                mode,
+                client,
+            } => {
+                let thread = conversation_thread(&thread_id).map_err(conversation_error)?;
+                conversation_id("turn id", &turn_id).map_err(conversation_error)?;
+                conversation_text("input", &input, MAX_CONVERSATION_TEXT_BYTES)
+                    .map_err(conversation_error)?;
+                enforce_unfenced_agent_mutation(kernel, &thread.to_string())
+                    .map_err(|message| SyscallReply::Error { message })?;
+                (
+                    thread.to_string(),
+                    turn_id.clone(),
+                    TurnOpen::Start {
+                        thread,
+                        turn_id,
+                        input,
+                        mode,
+                        client,
+                    },
+                )
+            }
+            Syscall::TurnAttach {
+                thread_id,
+                turn_id,
+                after_sequence,
+            } => {
+                let thread = conversation_thread(&thread_id).map_err(conversation_error)?;
+                conversation_id("turn id", &turn_id).map_err(conversation_error)?;
+                (
+                    thread.to_string(),
+                    turn_id.clone(),
+                    TurnOpen::Attach {
+                        thread,
+                        turn_id,
+                        after_sequence,
+                    },
+                )
+            }
+            _ => {
+                return Err(SyscallReply::Error {
+                    message: "not a turn stream operation".into(),
+                })
+            }
+        };
+        let frames = host
+            .open_turn(&conversation_caller(principal), open)
+            .await
+            .map_err(conversation_error)?;
+        Ok((thread_id, turn_id, frames))
+    }
+    .instrument(span.clone())
+    .await;
+    let (thread_id, turn_id, mut frames) = match opened {
+        Ok(opened) => opened,
+        Err(reply) => {
+            observation.finish(request_outcome(&reply));
+            return write_bounded_json(
+                write,
+                &reply.into_public_wire(negotiated_version),
+                MAX_WIRE_FRAME_BYTES,
+            )
+            .await;
+        }
+    };
+    let mut outcome = crate::telemetry::RequestOutcome::Cancelled;
+    let result = async {
+        loop {
+            let frame =
+                tokio::time::timeout(crate::conversation::TURN_KEEPALIVE_INTERVAL, frames.recv())
+                    .await;
+            let reply = match frame {
+                Ok(Some(frame)) => {
+                    let terminal = frame.item.is_terminal();
+                    let reply = SyscallReply::TurnItem {
+                        thread_id: thread_id.clone(),
+                        turn_id: turn_id.clone(),
+                        sequence: frame.sequence,
+                        item: frame.item,
+                    };
+                    write_bounded_json(write, &reply, MAX_WIRE_FRAME_BYTES).await?;
+                    if terminal {
+                        outcome = crate::telemetry::RequestOutcome::Success;
+                        return Ok(());
+                    }
+                    continue;
+                }
+                // The host closed the stream without a terminal item.
+                Ok(None) => SyscallReply::TypedError {
+                    code: WireErrorCode::Unavailable,
+                    message: "the turn stream ended without a terminal item".into(),
+                    retryable: true,
+                },
+                Err(_) => SyscallReply::TurnKeepalive {
+                    thread_id: thread_id.clone(),
+                    turn_id: turn_id.clone(),
+                },
+            };
+            let ended = matches!(reply, SyscallReply::TypedError { .. });
+            write_bounded_json(write, &reply, MAX_WIRE_FRAME_BYTES).await?;
+            if ended {
+                outcome = crate::telemetry::RequestOutcome::Failed;
+                return Ok(());
+            }
+        }
+    }
+    .instrument(span)
+    .await;
+    observation.finish(outcome);
+    result
 }
 
 fn public_stream_event(event: crate::execution::StreamEvent) -> Option<MessageStreamEvent> {
@@ -6088,6 +6653,9 @@ fn public_stream_event(event: crate::execution::StreamEvent) -> Option<MessageSt
         // User questions are answered in-process; the wire protocol has no
         // event or syscall for them, and wire turns run headless.
         | crate::execution::StreamEvent::UserQuestion { .. }
+        // Approval pauses happen only on conversation turns (`turn_start`),
+        // which have their own item stream.
+        | crate::execution::StreamEvent::ToolApprovalRequested { .. }
         | crate::execution::StreamEvent::Error(_) => None,
     }
 }
@@ -7464,6 +8032,44 @@ impl SyscallServer {
             if authed
                 && matches!(
                     &parsed,
+                    Ok(Syscall::TurnStart { .. } | Syscall::TurnAttach { .. })
+                )
+            {
+                let Ok(call) = parsed else {
+                    unreachable!("turn stream pattern checked above")
+                };
+                if let Some(identity) = credential.as_ref() {
+                    match kernel.acquire_credential_principal(identity).await {
+                        Some((resolved, _credential_lease)) => {
+                            dispatch_turn_stream(
+                                &kernel,
+                                call,
+                                Some(&resolved),
+                                &mut write,
+                                negotiated_version,
+                            )
+                            .await?;
+                        }
+                        None => {
+                            authed = false;
+                            credential = None;
+                            let reply = SyscallReply::Error {
+                                message: "authentication required".into(),
+                            }
+                            .into_public_wire(negotiated_version);
+                            write_bounded_json(&mut write, &reply, MAX_WIRE_FRAME_BYTES).await?;
+                        }
+                    }
+                } else {
+                    dispatch_turn_stream(&kernel, call, None, &mut write, negotiated_version)
+                        .await?;
+                }
+                continue;
+            }
+
+            if authed
+                && matches!(
+                    &parsed,
                     Ok(Syscall::SendMessageStream {
                         request_id: _,
                         agent_id: _,
@@ -7626,6 +8232,16 @@ impl SyscallServer {
                                 | Syscall::GetClusterAgentOwnership { .. }
                                 | Syscall::ListClusterAgentOwnerships { .. }
                                 | Syscall::ListClusterAgentOwnershipAudit { .. }
+                                | Syscall::ThreadStart { .. }
+                                | Syscall::ThreadResume { .. }
+                                | Syscall::ThreadFork { .. }
+                                | Syscall::ThreadList
+                                | Syscall::TurnSteer { .. }
+                                | Syscall::TurnInterrupt { .. }
+                                | Syscall::TurnStatus { .. }
+                                | Syscall::ServerRequestAnswer { .. }
+                                | Syscall::ThreadFilesList { .. }
+                                | Syscall::ThreadFilesRead { .. }
                         ) =>
                 {
                     SyscallReply::Error {
@@ -10820,6 +11436,51 @@ memory = ["remember this"]
         let checkpoint = uuid::Uuid::new_v4().to_string();
 
         let agent_calls = vec![
+            // Conversation layer: the thread id is the agent id, so the same
+            // tenant-ownership check applies.
+            Syscall::ThreadResume {
+                thread_id: id.clone(),
+            },
+            Syscall::ThreadFork {
+                thread_id: id.clone(),
+                title: None,
+            },
+            Syscall::TurnStart {
+                thread_id: id.clone(),
+                turn_id: "turn".into(),
+                input: "x".into(),
+                mode: crate::conversation::TurnMode::Direct,
+                client: crate::conversation::ClientCapabilities::default(),
+            },
+            Syscall::TurnAttach {
+                thread_id: id.clone(),
+                turn_id: "turn".into(),
+                after_sequence: None,
+            },
+            Syscall::TurnSteer {
+                thread_id: id.clone(),
+                turn_id: "turn".into(),
+                text: "x".into(),
+            },
+            Syscall::TurnInterrupt {
+                thread_id: id.clone(),
+                turn_id: "turn".into(),
+            },
+            Syscall::TurnStatus {
+                thread_id: id.clone(),
+            },
+            Syscall::ServerRequestAnswer {
+                thread_id: id.clone(),
+                request_id: "request".into(),
+                answer: crate::conversation::ServerRequestAnswer::Approve,
+            },
+            Syscall::ThreadFilesList {
+                thread_id: id.clone(),
+            },
+            Syscall::ThreadFilesRead {
+                thread_id: id.clone(),
+                name: "plan.md".into(),
+            },
             Syscall::CloneAgent {
                 agent_id: id.clone(),
                 child_agent_id: uuid::Uuid::new_v4().to_string(),
@@ -11181,6 +11842,16 @@ memory = ["remember this"]
                 AccessLevel::User,
             ),
             (Syscall::ListAgents, AccessLevel::ReadOnly),
+            (
+                Syscall::ThreadStart {
+                    agent_id: None,
+                    title: None,
+                    provider: None,
+                    profile: None,
+                },
+                AccessLevel::User,
+            ),
+            (Syscall::ThreadList, AccessLevel::ReadOnly),
             (Syscall::GateStats, AccessLevel::System),
             (Syscall::ListProviders, AccessLevel::ReadOnly),
             (
@@ -11635,7 +12306,7 @@ memory = ["remember this"]
                     .to_string()
             })
             .collect::<std::collections::HashSet<_>>();
-        assert_eq!(calls.len(), 132);
+        assert_eq!(calls.len(), 144);
         assert_eq!(fixture_tags, schema_tags);
     }
 

@@ -679,7 +679,11 @@ impl Orchestrator {
                 self.state.approval_request = None;
                 self.state.approved = None;
                 self.shared.port.revoke_approval(self.shared.agent);
-                self.go(Phase::Plan).await?;
+                // What the user asked for may change what "done" means (a
+                // different name, a file left alone), so the contract is
+                // written again before the plan: otherwise the verifier
+                // would hold the new plan to the old contract.
+                self.go(Phase::DefineDone).await?;
             }
             OrchestratorCommand::Reject => {
                 if self.state.phase != Phase::AwaitApproval {
@@ -1087,7 +1091,21 @@ impl Orchestrator {
             .read::<Brief>()?
             .map(|brief| brief.body())
             .unwrap_or_default();
-        let prompt = prompts::fill(prompts::DEFINE_DONE, &[("brief", &brief)]);
+        // After a change request the contract is revised, not started over.
+        let feedback = match (
+            &self.state.feedback,
+            self.shared.workspace.read::<DoneContract>()?,
+        ) {
+            (Some(feedback), Some(previous)) => format!(
+                "\nThe user asked for these changes to the plan. Revise the checks so that they describe the result the user now wants; keep the checks the changes do not affect, with their ids:\n{feedback}\n\nThe checks so far:\n{}\n",
+                previous.body()
+            ),
+            _ => String::new(),
+        };
+        let prompt = prompts::fill(
+            prompts::DEFINE_DONE,
+            &[("brief", &brief), ("feedback", &feedback)],
+        );
         let reply = self
             .shared
             .ask_main_plain::<DoneReply>(&prompt)

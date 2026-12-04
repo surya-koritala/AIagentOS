@@ -40,7 +40,7 @@ Idle ─▶ Triage ─▶ Understand ─▶ (AskUser) ─▶ DefineDone ─▶ P
 | Plan | Ordered steps. A step is read-only only if the model says so **and** every tool it names is read-only according to `ToolRegistry::is_read_only`; unknown tools count as changing. Dependencies may only point at earlier steps. Each plan gets a version and is recorded with the kernel. | `plan.md` |
 | Research | Runs every read-only step that does not depend on a changing step, in parallel (up to `max_fan_out` at a time). | `findings.md`, `plan.md` |
 | Report | "This is what we found, this is what we are going to do": findings, the steps, what will change, what will not be done, open risks, problems so far. | – |
-| AwaitApproval | Waits for `Approve`, `RequestChanges { feedback }` (back to Plan, new plan version) or `Reject` (nothing is changed). | `decisions.md` |
+| AwaitApproval | Waits for `Approve`, `RequestChanges { feedback }` (back to DefineDone and Plan: the done-contract is revised from the feedback, then a new plan version is written) or `Reject` (nothing is changed). | `decisions.md` |
 | Execute | Runs the remaining steps one at a time. Before each one the orchestrator checks that the stored plan is still the approved one and that the kernel still holds the approval; if not it asks again. | `findings.md`, `plan.md` |
 | Verify | Runs the done-contract through a `Verifier` (`BuiltinVerifier` by default; replace it with `Orchestrator::with_verifier`). | `done.md` |
 | Final | Lists steps, what was verified (passed or failed), what was **not** verified, files touched and problems. The plan approval is revoked. | – |

@@ -2718,6 +2718,24 @@ pub(crate) fn is_public_ip(ip: std::net::IpAddr) -> bool {
 mod tests {
     use super::*;
 
+    /// Removes a test workspace. Windows can briefly hold newly created
+    /// files open (search indexing, antivirus scans), which makes removal
+    /// fail with a sharing violation (OS error 32); that error is retried
+    /// for a bounded time. Every other error fails the test at once.
+    fn remove_test_root(root: &std::path::Path) {
+        let mut attempts = 0;
+        loop {
+            match std::fs::remove_dir_all(root) {
+                Ok(()) => return,
+                Err(error) if error.raw_os_error() == Some(32) && attempts < 50 => {
+                    attempts += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                Err(error) => panic!("removing {}: {error}", root.display()),
+            }
+        }
+    }
+
     fn test_config() -> SandboxConfig {
         SandboxConfig {
             workspace_dir: std::env::temp_dir()
@@ -3353,7 +3371,7 @@ mod tests {
         assert!(mgr
             .intercept_action(sid, &SandboxAction::FileAccess(root.join("escape/passwd")))
             .is_err());
-        std::fs::remove_dir_all(root).unwrap();
+        remove_test_root(&root);
     }
 
     #[cfg(unix)]
@@ -3405,7 +3423,7 @@ mod tests {
             "outside sentinel"
         );
 
-        std::fs::remove_dir_all(root).unwrap();
+        remove_test_root(&root);
         std::fs::remove_dir_all(outside).unwrap();
     }
 
@@ -3440,7 +3458,7 @@ mod tests {
         );
 
         mgr.destroy_sandbox(sid).unwrap();
-        std::fs::remove_dir_all(root).unwrap();
+        remove_test_root(&root);
     }
 
     #[test]
@@ -3559,7 +3577,7 @@ mod tests {
         assert!(!root.join("nested/note.txt").exists());
 
         mgr.destroy_sandbox(sid).unwrap();
-        std::fs::remove_dir_all(root).unwrap();
+        remove_test_root(&root);
     }
 
     #[cfg(unix)]
@@ -3687,7 +3705,7 @@ mod tests {
             .is_err());
 
         mgr.destroy_sandbox(sid).unwrap();
-        std::fs::remove_dir_all(root).unwrap();
+        remove_test_root(&root);
     }
 
     #[cfg(unix)]
@@ -3736,7 +3754,7 @@ mod tests {
         assert!(fifo_path.exists());
 
         mgr.destroy_sandbox(sid).unwrap();
-        std::fs::remove_dir_all(root).unwrap();
+        remove_test_root(&root);
     }
 
     #[test]
@@ -3787,7 +3805,7 @@ mod tests {
             .is_err());
 
         mgr.destroy_sandbox(sid).unwrap();
-        std::fs::remove_dir_all(root).unwrap();
+        remove_test_root(&root);
     }
 
     #[tokio::test]
@@ -3873,7 +3891,7 @@ mod tests {
 
         mgr.destroy_sandbox(trusted_id).unwrap();
         mgr.destroy_sandbox(sid).unwrap();
-        std::fs::remove_dir_all(root).unwrap();
+        remove_test_root(&root);
     }
 
     #[test]

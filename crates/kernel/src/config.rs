@@ -2056,9 +2056,31 @@ fn renamed_app_dir(base: PathBuf) -> PathBuf {
     }
 }
 
-/// Get the config file path.
+/// Environment variable naming the configuration file to use instead of
+/// `config.toml` in [`config_dir`]. Only an absolute path is honoured; see
+/// [`explicit_config_path`].
+pub const CONFIG_PATH_ENV: &str = "STARLINGS_CONFIG";
+
+/// The configuration file named by [`CONFIG_PATH_ENV`], if it is set.
+///
+/// `Some(Err(path))` means the variable holds a relative path, which entry
+/// points must refuse: what it names would depend on the working directory.
+pub fn explicit_config_path() -> Option<Result<PathBuf, PathBuf>> {
+    let path = PathBuf::from(std::env::var_os(CONFIG_PATH_ENV).filter(|v| !v.is_empty())?);
+    Some(if path.is_absolute() {
+        Ok(path)
+    } else {
+        Err(path)
+    })
+}
+
+/// Get the config file path: an absolute [`CONFIG_PATH_ENV`] when set,
+/// otherwise `config.toml` in [`config_dir`].
 pub fn config_file_path() -> PathBuf {
-    config_dir().join("config.toml")
+    match explicit_config_path() {
+        Some(Ok(path)) => path,
+        _ => config_dir().join("config.toml"),
+    }
 }
 
 /// Stable owner identity for trusted local operator persistence.

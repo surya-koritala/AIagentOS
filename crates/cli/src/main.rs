@@ -297,6 +297,13 @@ async fn main() {
     // Standard output carries the answer (`-c`, pipe mode) or a protocol
     // (`acp`), so log lines always go to standard error.
     logging::init_logging_to_stderr();
+    if let Some(Err(path)) = kernel::config::explicit_config_path() {
+        fail(format!(
+            "{} must be an absolute path, not {}",
+            kernel::config::CONFIG_PATH_ENV,
+            path.display()
+        ));
+    }
     let config = Config::try_load()
         .unwrap_or_else(|error| fail(format!("failed to load configuration: {error}")));
     // A first run with nothing configured gets instructions, before the data

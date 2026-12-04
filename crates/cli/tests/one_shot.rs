@@ -90,6 +90,12 @@ async fn one_shot_reads_the_start_directory_and_prints_only_the_answer() {
             ] {
                 command.env_remove(key);
             }
+            // The platform config directory cannot be redirected through
+            // the environment on Windows, so name the file directly.
+            command.env(
+                "STARLINGS_CONFIG",
+                home.join("starlings").join("config.toml"),
+            );
             command.env("NO_PROXY", "127.0.0.1,localhost");
             command.env("OTEL_EXPORTER_OTLP_ENDPOINT", &collector);
             command.output().expect("run starlings")
@@ -168,6 +174,12 @@ fn command_in(home: &std::path::Path, project: &std::path::Path, args: &[&str]) 
     ] {
         command.env_remove(key);
     }
+    // The platform config directory cannot be redirected through the
+    // environment on Windows or macOS, so name the file directly.
+    command.env(
+        "STARLINGS_CONFIG",
+        home.join("starlings").join("config.toml"),
+    );
     command.env("NO_PROXY", "127.0.0.1,localhost");
     command
 }

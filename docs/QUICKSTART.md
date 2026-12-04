@@ -100,7 +100,8 @@ allow-listed; build the helper from source if you need that
 ## 2. Point Starlings at a model
 
 Configuration is one file, `~/.config/starlings/config.toml`
-(`$XDG_CONFIG_HOME/starlings/config.toml` if that is set). Four keys are
+(`$XDG_CONFIG_HOME/starlings/config.toml` if that is set; set
+`STARLINGS_CONFIG` to an absolute path to use another file). Four keys are
 required: `llm_provider`, `default_model`, `data_dir` and an `[api_keys]`
 table, which may be empty. Create it once:
 

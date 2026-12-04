@@ -757,10 +757,9 @@ impl CheckpointStore {
         limits: CheckpointLimits,
         ephemeral: bool,
     ) -> Result<Arc<Self>, CheckpointError> {
-        for directory in ["blobs", "journal", "tmp"] {
-            create_private_dir(&root.join(directory))
-                .map_err(|error| io_error("create checkpoint store", error))?;
-        }
+        // Nothing is created on disk until the first checkpoint is written,
+        // so a kernel that never changes a file leaves its data directory
+        // exactly as it found it.
         let store = Self {
             root,
             ephemeral,
@@ -817,8 +816,11 @@ impl CheckpointStore {
             }
         }
         let mut high_water = 0;
-        let entries = std::fs::read_dir(self.root.join("journal"))
-            .map_err(|error| io_error("read checkpoint journal", error))?;
+        let entries = match std::fs::read_dir(self.root.join("journal")) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(io_error("read checkpoint journal", error)),
+        };
         for entry in entries.flatten() {
             let path = entry.path();
             if path.extension().and_then(|extension| extension.to_str()) != Some("json") {
@@ -970,7 +972,12 @@ impl CheckpointStore {
         Ok(())
     }
 
+    /// A fresh path in the store's scratch directory. Creates the store's
+    /// directories on first use; a failure surfaces when the path is opened.
     fn temporary_path(&self) -> PathBuf {
+        for directory in ["blobs", "journal", "tmp"] {
+            let _ = create_private_dir(&self.root.join(directory));
+        }
         self.root.join("tmp").join(uuid::Uuid::new_v4().to_string())
     }
 

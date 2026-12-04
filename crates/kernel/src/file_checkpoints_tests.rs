@@ -1830,13 +1830,20 @@ async fn a_dry_run_that_repeats_rehearsed_changes_gets_one_row_per_change_and_en
         .collect();
     assert_eq!(results.len(), 4, "{results:#?}");
     assert!(results[0].content.contains("\"status\":\"rehearsed\""));
-    assert!(results[1].content.contains("\"status\":\"already_rehearsed\""));
+    assert!(results[1]
+        .content
+        .contains("\"status\":\"already_rehearsed\""));
     assert!(results
         .iter()
         .all(|result| !result.content.contains("not executed")));
     // The turn was ended at the repeat bound and asked for a summary.
-    assert!(executor.messages().iter().any(|message| message.role == "user"
-        && message.content.contains("every requested change has been rehearsed")));
+    assert!(executor
+        .messages()
+        .iter()
+        .any(|message| message.role == "user"
+            && message
+                .content
+                .contains("every requested change has been rehearsed")));
 }
 
 #[tokio::test]

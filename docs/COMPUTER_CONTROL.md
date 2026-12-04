@@ -304,6 +304,12 @@ provider = "grounder"
 model = "ui-vision"
 base_url = "http://127.0.0.1:8000/v1"
 # coordinate_format = "auto"     # or "normalized_1000", "normalized_1", "pixels"
+
+# Conventions by model id, checked before the shipped table; "auto" turns a
+# shipped hint off for a model (it is then calibrated).
+# [[desktop.grounding.coordinate_hints]]
+# model = "my-grounder-*"
+# coordinate_format = "normalized_1000"
 ```
 
 ### Tools
@@ -433,16 +439,34 @@ candidate boxes. A reply that is not that JSON is an error.
 
 - Coordinates: vision models disagree on units (pixels of the image, a
   0–1000 grid, 0–1 fractions). The request states the image size and asks
-  for one convention, `[desktop.grounding] coordinate_format`. With
-  `"auto"` (the default) it asks for pixels and a `"units"` field; stated
-  units win, otherwise fractions within 0–1 are read as `normalized_1`,
-  integers that overrun the image but fit 0–1000 as `normalized_1000`, and
-  integers that fit the image as pixels (logged as *assumed* when they
-  would also fit the 0–1000 grid). Conversion happens in one place
+  for one convention. A fixed `[desktop.grounding] coordinate_format` is
+  used as given. With `"auto"` (the default) the convention is chosen per
+  grounding model, in this order:
+  1. **Hints**: the first entry of `[[desktop.grounding.coordinate_hints]]`
+     and then of the shipped table (`crates/kernel/data/grounding_hints.toml`)
+     whose `model` pattern matches the model id. The table is data, not
+     code; it lists only conventions seen in live runs (Qwen3-VL:
+     `normalized_1000`; Claude models: `pixels`).
+  2. **Calibration**: for a model no hint covers, one extra request, once
+     per model and process: a 640 x 400 reference image with one black
+     square (160,60 80x80), asked with the ordinary prompt. The square is
+     placed so that pixel and 0–1000 grid values both fit the image but
+     point at different places; whichever single convention puts the
+     answer's centre within 40 px of the square's centre is used. The
+     reply's stated units are not trusted, since models label grid values
+     "pixels". The call is charged and audited like any grounding call
+     (`calibration=<format> (calibrated)`).
+  3. **Values**: if calibration is inconclusive, replies are read as
+     before: stated units win, otherwise fractions within 0–1 are read as
+     `normalized_1`, integers that overrun the image but fit 0–1000 as
+     `normalized_1000`, and integers that fit the image as pixels (logged
+     as *assumed* when they would also fit the 0–1000 grid).
+  Conversion happens in one place
   (`kernel::desktop::grounding::to_pixels`); values that fit no convention,
   negative values, and replies whose every box lies outside the image are
-  errors. The convention applied is recorded in the audit entry. Set a
-  fixed format when the model is known to use one.
+  errors. The convention applied and how it was chosen (`configured`,
+  `hint`, `calibrated`, `stated`, `detected`, `assumed`) are recorded in the
+  audit entry.
 
 - The request goes through the kernel connector as any model call: it is
   charged to the agent's cgroup token quota, rate limited

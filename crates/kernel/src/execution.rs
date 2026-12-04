@@ -3058,10 +3058,9 @@ impl AgentExecutor {
                     reason: format!("requires {policy:?} approval"),
                 },
             };
-            let repeat = self
-                .dry_run_calls
-                .iter()
-                .any(|earlier| earlier.tool == tool_call.name && earlier.resource == verdict.resource);
+            let repeat = self.dry_run_calls.iter().any(|earlier| {
+                earlier.tool == tool_call.name && earlier.resource == verdict.resource
+            });
             let result = serde_json::json!({
                 "dry_run": true,
                 "status": if repeat { "already_rehearsed" } else { "rehearsed" },

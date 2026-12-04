@@ -7,13 +7,16 @@
 //! kernel and a fresh temporary workspace.
 //!
 //! - [`task`] — task files (`benchmarks/harness/tasks/*.toml`) and validation.
-//! - [`runner`] — runs one task and records what really happened.
+//! - [`runner`] — runs one task and records what really happened. A task
+//!   with an `[orchestrator]` table goes through `harness::Orchestrator`
+//!   (request, scripted answers, approve or reject) on the same kernel.
 //! - [`checks`] — evaluates checks against real state.
 //! - [`report`] — per-task results, run summaries and `compare`.
 //! - [`cli`] — argument parsing for the `harness-rig` binary.
 
 pub mod checks;
 pub mod cli;
+mod orchestrated;
 pub mod report;
 pub mod runner;
 pub mod task;

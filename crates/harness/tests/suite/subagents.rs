@@ -342,7 +342,11 @@ async fn a_sub_agent_that_keeps_failing_is_reported_not_retried_forever() {
     let (mut orchestrator, _events) = rig.orchestrator(HarnessConfig::default()).await;
     let report = finished(orchestrator.handle_request("add a note").await.unwrap());
     assert_eq!(rig.recorder.count("step s1"), 2, "one retry, no more");
-    assert_eq!(report.result, RunResult::CompletedWithFailures);
+    // The note was never written, so the done-contract fails; a plan that
+    // was not carried out is not sent for repair.
+    assert_eq!(report.result, RunResult::Failed);
+    assert_eq!(rig.recorder.count("plan"), 1);
+    assert_eq!(report.failed.len(), 1);
     let step = |id: &str| {
         report
             .steps

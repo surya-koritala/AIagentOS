@@ -1268,6 +1268,8 @@ struct ProviderSend<'a> {
     tier: Option<ToolCallTier>,
     tool_settings: &'a ProviderToolSettings,
     degradation_session: &'a DegradationSession,
+    /// Hold the (tool-free) reply to this schema.
+    structured: Option<&'a StructuredOutput>,
 }
 
 struct FailoverControls<'a> {
@@ -1278,6 +1280,8 @@ struct FailoverControls<'a> {
     max_attempts_per_provider: Option<u32>,
     events: Option<tokio::sync::mpsc::Sender<ProviderStreamEvent>>,
     degradation_session: Option<&'a DegradationSession>,
+    /// Hold the reply to this schema; only meaningful without tools.
+    structured: Option<&'a StructuredOutput>,
 }
 
 struct ProviderAttemptOutcome {
@@ -1708,6 +1712,7 @@ impl AgentConnectorImpl {
                 max_attempts_per_provider: None,
                 events: None,
                 degradation_session: None,
+                structured: None,
             },
         )
         .await
@@ -1803,6 +1808,7 @@ impl AgentConnectorImpl {
                         }),
                         tool_settings: &tool_settings,
                         degradation_session,
+                        structured: controls.structured.filter(|_| tools.is_empty()),
                     },
                     &mut total_attempts,
                     controls.observed_attempts,
@@ -1947,7 +1953,14 @@ impl AgentConnectorImpl {
                 _ => &[],
             };
 
-            let result = if request.tier == Some(ToolCallTier::JsonSchema) {
+            let result = if let Some(output) = request.structured {
+                // A caller-supplied schema for a tool-free reply. The reply
+                // is the JSON itself, so it is returned as the content and
+                // not streamed.
+                session
+                    .send_structured(messages, output, request.options, request.cancellation)
+                    .await
+            } else if request.tier == Some(ToolCallTier::JsonSchema) {
                 let output = StructuredOutput {
                     name: crate::function_calling::STRUCTURED_REPLY_SCHEMA_NAME.into(),
                     schema: crate::function_calling::structured_reply_schema(&offered, &hidden),
@@ -2216,6 +2229,7 @@ impl LlmSession for ResilientSession {
                     max_attempts_per_provider: Some(1),
                     events: None,
                     degradation_session: Some(&self.degradation),
+                    structured: None,
                 },
             )
             .await?;
@@ -2251,6 +2265,49 @@ impl LlmSession for ResilientSession {
                     max_attempts_per_provider: Some(1),
                     events: Some(events.sender.clone()),
                     degradation_session: Some(&self.degradation),
+                    structured: None,
+                },
+            )
+            .await?;
+        self.last_attempts
+            .store(outcome.attempts, std::sync::atomic::Ordering::Release);
+        *self
+            .last_attribution
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            (outcome.served_by, outcome.model_id);
+        Ok(outcome.response)
+    }
+
+    async fn send_structured(
+        &self,
+        messages: Vec<StandardMessage>,
+        output: &StructuredOutput,
+        options: LlmRequestOptions,
+        cancellation: &tokio_util::sync::CancellationToken,
+    ) -> Result<LlmResponse, ConnectorError> {
+        if !self.model_info.capabilities.json_schema_output {
+            return Err(ConnectorError::invalid_request(
+                self.primary.clone(),
+                "the model does not report JSON-schema constrained output",
+                None,
+            ));
+        }
+        let outcome = self
+            .connector
+            .send_with_failover_observed(
+                &self.primary,
+                messages,
+                &[],
+                FailoverControls {
+                    mode: SendMode::NonStreaming,
+                    options,
+                    cancellation,
+                    observed_attempts: Some(&self.last_attempts),
+                    max_attempts_per_provider: Some(1),
+                    events: None,
+                    degradation_session: Some(&self.degradation),
+                    structured: Some(output),
                 },
             )
             .await?;
@@ -2306,6 +2363,7 @@ impl LlmSession for ResilientSession {
                     max_attempts_per_provider: Some(1),
                     events: None,
                     degradation_session: Some(&self.degradation),
+                    structured: None,
                 },
             )
             .await?;
@@ -3280,6 +3338,7 @@ mod tests {
                     max_attempts_per_provider: None,
                     events: Some(events),
                     degradation_session: None,
+                    structured: None,
                 },
             )
             .await

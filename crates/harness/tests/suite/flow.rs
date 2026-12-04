@@ -210,8 +210,11 @@ async fn research_runs_and_changes_wait_for_approval() {
     assert_eq!(report.verified.len(), 1);
     assert_eq!(report.verified[0].id, "c1");
     assert_eq!(report.verified[0].status, CheckStatus::Passed);
-    assert_eq!(report.not_verified.len(), 1);
-    assert_eq!(report.not_verified[0].id, "c2");
+    // A manual check is listed for the user and never passed.
+    assert!(report.failed.is_empty() && report.not_verified.is_empty());
+    assert_eq!(report.manual_checks.len(), 1);
+    assert_eq!(report.manual_checks[0].id, "c2");
+    assert_eq!(report.manual_checks[0].status, CheckStatus::NotVerified);
     let done = orchestrator
         .workspace()
         .read::<DoneContract>()
@@ -560,10 +563,13 @@ async fn a_failed_check_is_reported_as_failed_not_hidden() {
             .await
             .unwrap(),
     );
-    assert_eq!(report.verified.len(), 1);
-    assert_eq!(report.verified[0].status, CheckStatus::Failed);
+    assert_eq!(report.result, RunResult::Failed);
+    assert!(report.verified.is_empty());
+    assert_eq!(report.failed.len(), 1);
+    assert_eq!(report.failed[0].status, CheckStatus::Failed);
     let text = harness::render::render_final(&report);
-    assert!(text.contains("[FAILED] c1"));
+    assert!(text.contains("Result: FAILED verification"));
+    assert!(text.contains("Failed:\n  - c1"));
     assert!(text.contains("Not verified:"));
 }
 

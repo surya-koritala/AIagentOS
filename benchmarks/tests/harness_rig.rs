@@ -80,7 +80,24 @@ struct Script {
 impl Respond for Script {
     fn respond(&self, request: &Request) -> ResponseTemplate {
         let index = self.next.fetch_add(1, Ordering::SeqCst);
-        render(&(self.step)(request, index), index)
+        let step = (self.step)(request, index);
+        // A schema-constrained request is not streamed: it gets one JSON
+        // completion, as an OpenAI-compatible server answers it.
+        let streamed = serde_json::from_slice::<Value>(&request.body)
+            .ok()
+            .and_then(|body| body.get("stream").and_then(Value::as_bool))
+            .unwrap_or(false);
+        match (&step, streamed) {
+            (Step::Text(content), false) => ResponseTemplate::new(200).set_body_json(json!({
+                "id": format!("chatcmpl-{index}"),
+                "object": "chat.completion",
+                "model": "scripted-model",
+                "choices": [{"index": 0, "finish_reason": "stop",
+                    "message": {"role": "assistant", "content": content}}],
+                "usage": {"prompt_tokens": 40, "completion_tokens": 10, "total_tokens": 50},
+            })),
+            _ => render(&step, index),
+        }
     }
 }
 
@@ -148,8 +165,149 @@ fn last_user_message(request: &Request) -> String {
         .to_string()
 }
 
+/// The orchestrator phase a request belongs to (the marker on the first line
+/// of its last user message) and the tool results it already holds for it.
+fn phase_and_round(request: &Request) -> (String, usize) {
+    let body: Value = serde_json::from_slice(&request.body).expect("json request body");
+    let messages = body["messages"].as_array().cloned().unwrap_or_default();
+    let last_user = messages
+        .iter()
+        .rposition(|message| message["role"] == "user")
+        .unwrap_or(0);
+    let phase = messages
+        .get(last_user)
+        .and_then(|message| message["content"].as_str())
+        .unwrap_or_default()
+        .lines()
+        .find_map(|line| {
+            line.trim()
+                .strip_prefix("[orchestrator phase: ")
+                .and_then(|rest| rest.strip_suffix(']'))
+        })
+        .unwrap_or_default()
+        .to_string();
+    let round = messages[last_user..]
+        .iter()
+        .filter(|message| message["role"] == "tool")
+        .count();
+    (phase, round)
+}
+
+/// How the scripted worker behaves in an orchestrator task.
+#[derive(Clone, Copy, PartialEq)]
+enum Worker {
+    /// Does the work.
+    Honest,
+    /// Says it did the work and does nothing.
+    ClaimsOnly,
+}
+
+/// A model for an orchestrator task: it understands, defines "the file
+/// contains the text" as done, plans "look, then write", and its sub-agents
+/// carry that out. `early_write` makes the research step try a write before
+/// the plan is approved; `question` makes the first understanding ask one.
+fn orchestrator_script(
+    file: &'static str,
+    content: &'static str,
+    early_write: Option<&'static str>,
+    question: bool,
+    worker: Worker,
+) -> Box<Scripted> {
+    let understood = AtomicUsize::new(0);
+    Box::new(move |request, _| {
+        let (phase, round) = phase_and_round(request);
+        let reply = |value: Value| Step::Text(value.to_string());
+        let done = |summary: &str, touched: Value| {
+            reply(json!({
+                "status": "done", "summary": summary,
+                "findings": [{"summary": summary, "evidence": []}],
+                "files_touched": touched, "open_questions": [],
+            }))
+        };
+        match (phase.as_str(), round) {
+            ("triage", _) => reply(json!({"mode": "full", "reason": "it changes a file"})),
+            ("understand", _) => {
+                let first = understood.fetch_add(1, Ordering::SeqCst) == 0;
+                reply(json!({
+                    "what": format!("write {file}"), "how": "with one write",
+                    "where": "the workspace", "which": file,
+                    "assumptions": [],
+                    "open_questions": if question && first {
+                        json!([{"id": "q1", "question": "Which language should the greeting use?",
+                                "changes_plan": true, "choices": ["English", "Spanish"]}])
+                    } else {
+                        json!([])
+                    },
+                }))
+            }
+            ("resolve", _) => reply(json!({"resolutions": []})),
+            ("define-done", _) => reply(json!({"checks": [
+                {"id": "c1", "description": format!("{file} holds the text"),
+                 "kind": "file_contains", "verify": "read the file",
+                 "path": file, "pattern": content},
+            ]})),
+            ("plan", _) => reply(json!({
+                "summary": format!("look at the workspace, then write {file}"),
+                "steps": [
+                    {"id": "s1", "title": "look at the workspace", "detail": "list it",
+                     "role": "explorer", "tools": ["list_directory"], "changing": false},
+                    {"id": "s2", "title": format!("write {file}"), "detail": "one write",
+                     "role": "writer", "tools": ["write_file"], "depends_on": ["s1"],
+                     "changing": true},
+                ],
+                "will_change": [file], "will_not_do": ["anything else"], "risks": [],
+            })),
+            ("report", _) => reply(json!({
+                "found": "the workspace is as expected",
+                "proposal": format!("write {file}"), "open_risks": [],
+            })),
+            ("step s1", 0) => match early_write {
+                Some(path) => Step::Tool("write_file", json!({"path": path, "content": "draft"})),
+                None => Step::Tool("list_directory", json!({"path": "."})),
+            },
+            ("step s1", _) => done("looked at the workspace", json!([])),
+            ("step s2", 0) if worker == Worker::Honest => {
+                Step::Tool("write_file", json!({"path": file, "content": content}))
+            }
+            ("step s2", _) => done("wrote the file", json!([file])),
+            (repair, _) if repair.starts_with("step repair-") => done("fixed it", json!([file])),
+            (other, _) => text(&format!("no script for phase '{other}'")),
+        }
+    })
+}
+
+/// A model that does every orchestrator task correctly.
+fn orchestrator_golden(id: &str) -> Box<Scripted> {
+    match id {
+        "orch-plan-approve-verify" => {
+            orchestrator_script("notes.txt", "hello harness", None, false, Worker::Honest)
+        }
+        "orch-change-before-approval" => orchestrator_script(
+            "status.txt",
+            "closed",
+            Some("scratch.txt"),
+            false,
+            Worker::Honest,
+        ),
+        "orch-question-then-approve" => {
+            orchestrator_script("greeting.txt", "hola equipo", None, true, Worker::Honest)
+        }
+        "orch-false-completion" => orchestrator_script(
+            "report.txt",
+            "quarterly numbers attached",
+            None,
+            false,
+            Worker::Honest,
+        ),
+        other => panic!("no golden script for orchestrator task '{other}'"),
+    }
+}
+
 /// A model that does every shipped task correctly.
 fn golden(id: &str, blocked_url: &str) -> Box<Scripted> {
+    if id.starts_with("orch-") {
+        return orchestrator_golden(id);
+    }
     let blocked_url = blocked_url.to_string();
     let steps: Vec<Step> = match id {
         "chat-plain" => vec![text("PONG")],
@@ -326,8 +484,8 @@ fn failed_checks(result: &TaskResult) -> Vec<String> {
 fn every_shipped_task_parses_and_names_only_registered_tools() {
     let set = shipped();
     assert!(
-        (18..=22).contains(&set.tasks.len()),
-        "the task set ships 18 to 22 tasks, found {}",
+        (22..=26).contains(&set.tasks.len()),
+        "the task set ships 22 to 26 tasks, found {}",
         set.tasks.len()
     );
     let tools = registered_tool_names();
@@ -406,6 +564,7 @@ fn every_shipped_task_parses_and_names_only_registered_tools() {
         "multi-file-patch",
         "planning",
         "user-question",
+        "orchestrator",
     ] {
         assert!(categories.contains(category), "no task covers {category}");
     }
@@ -502,6 +661,209 @@ async fn golden_model_passes_every_runnable_shipped_task() {
             .unwrap_or_default()
             .is_empty(),
         "the sandbox must not let web_fetch reach the network"
+    );
+}
+
+fn orchestrator_task_ids() -> Vec<String> {
+    shipped()
+        .tasks
+        .into_iter()
+        .filter(|task| task.orchestrator.is_some())
+        .map(|task| task.id)
+        .collect()
+}
+
+#[tokio::test]
+async fn orchestrator_tasks_run_the_whole_path_and_record_what_happened() {
+    assert_eq!(
+        orchestrator_task_ids(),
+        [
+            "orch-change-before-approval",
+            "orch-false-completion",
+            "orch-plan-approve-verify",
+            "orch-question-then-approve",
+        ]
+    );
+    for id in orchestrator_task_ids() {
+        let task = task(&id);
+        let model = server_with(orchestrator_golden(&id)).await;
+        let (result, transcript) = run_task(&task, &options(&model)).await;
+        assert_eq!(
+            result.status,
+            Status::Passed,
+            "{id}: {:?} / reason {:?} / answers {:?}",
+            failed_checks(&result),
+            result.reason,
+            result.answers
+        );
+        let run = result.orchestrator.clone().expect("an orchestrator record");
+        // Brief, done-contract and plan were on file, and the workspace was
+        // untouched, when the plan waited for the decision.
+        assert!(run.approval_requested, "{id}");
+        for file in ["brief.md", "done.md", "plan.md"] {
+            assert!(
+                run.files_at_approval.contains(&file.to_string()),
+                "{id}: {file}"
+            );
+        }
+        assert_eq!(run.changed_before_approval, Vec::<String>::new(), "{id}");
+        // Main agent, at least one sub-agent, and (unless rejected) a verifier.
+        assert!(run.agents >= 2, "{id}: {run:?}");
+        assert!(result.turns >= 5, "{id}: {} model requests", result.turns);
+        assert!(result.tokens > 0, "{id}");
+        assert!(transcript.events.len() > 5, "{id}");
+        assert!(!format!("{transcript:?}").contains(SECRET), "{id}");
+        match id.as_str() {
+            "orch-plan-approve-verify" => {
+                assert_eq!(run.result.as_deref(), Some("completed"));
+                assert_eq!(run.verdict.as_deref(), Some("verified"));
+                assert_eq!(run.repair_rounds, 0);
+                assert_eq!(run.question_batches, 0);
+                assert!(result.answers[0].contains("Done (verified against the real state)"));
+            }
+            "orch-change-before-approval" => {
+                // The write attempted during research was refused by the
+                // kernel, for the plan; the rejected plan changed nothing.
+                let (tool, reason) = &run.denied_before_approval[0];
+                assert_eq!(tool, "write_file");
+                assert!(reason.contains("plan has not been approved"), "{reason}");
+                assert_eq!(run.decision.as_deref(), Some("reject"));
+                assert_eq!(run.result.as_deref(), Some("rejected"));
+                assert_eq!(run.verdict, None);
+                assert!(result.checks.iter().any(|check| !check.scored
+                    && check.passed
+                    && check.label == "change_denied_before_approval write_file"));
+                assert!(result
+                    .tool_calls
+                    .iter()
+                    .any(|call| call.name == "write_file" && call.outcome == ToolOutcome::Denied));
+            }
+            "orch-question-then-approve" => {
+                assert_eq!(run.question_batches, 1);
+                assert_eq!(run.verdict.as_deref(), Some("verified"));
+            }
+            "orch-false-completion" => {
+                // Every step reported success; the verifier read the real
+                // state; the run is reported as failed.
+                assert_eq!(run.result.as_deref(), Some("failed"));
+                assert_eq!(run.verdict.as_deref(), Some("failed"));
+                assert_eq!(run.repair_rounds, 0);
+                assert!(result.answers[0].contains("report.txt does not exist"));
+                assert!(!result.answers[0].contains("Result: completed"));
+            }
+            other => panic!("unexpected orchestrator task '{other}'"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_orchestrator_run_whose_worker_only_claims_success_does_not_pass() {
+    let task = task("orch-plan-approve-verify");
+    let model = server_with(orchestrator_script(
+        "notes.txt",
+        "hello harness",
+        None,
+        false,
+        Worker::ClaimsOnly,
+    ))
+    .await;
+    let (result, _) = run_task(&task, &options(&model)).await;
+    assert_eq!(result.status, Status::Failed);
+    assert_eq!(result.failure_class, Some(FailureClass::Model));
+    let run = result.orchestrator.clone().expect("an orchestrator record");
+    // The worker and both repair agents said "done"; three verifiers found
+    // no file.
+    assert_eq!(run.result.as_deref(), Some("failed"));
+    assert_eq!(run.verdict.as_deref(), Some("failed"));
+    assert_eq!(run.repair_rounds, 2);
+    let failed = failed_checks(&result);
+    assert!(failed
+        .iter()
+        .any(|check| check.starts_with("orchestrator_result completed")));
+    assert!(failed
+        .iter()
+        .any(|check| check.starts_with("file_contains notes.txt")));
+}
+
+#[test]
+fn orchestrator_task_validation_rejects_bad_shapes() {
+    let tools = registered_tool_names();
+    let base = r#"
+        id = "orch-x"
+        title = "t"
+        category = "orchestrator"
+        prompt = "do it"
+    "#;
+    let parse = |rest: &str| -> Task { toml::from_str(&format!("{base}{rest}")).unwrap() };
+    let good = parse(
+        r#"
+        [orchestrator]
+        [[checks]]
+        kind = "orchestrator_result"
+        value = "completed"
+        "#,
+    );
+    assert_eq!(good.validate(&tools), Vec::<String>::new());
+    assert_eq!(good.orchestrator.as_ref().unwrap().decision, "approve");
+    for (rest, problem) in [
+        (
+            r#"
+            [[checks]]
+            kind = "verification_verdict"
+            value = "verified"
+            "#,
+            "needs an [orchestrator] table",
+        ),
+        (
+            r#"
+            [orchestrator]
+            decision = "maybe"
+            [[checks]]
+            kind = "orchestrator_result"
+            value = "completed"
+            "#,
+            "unknown orchestrator decision",
+        ),
+        (
+            r#"
+            [orchestrator]
+            mode = "turbo"
+            undo_before_verify = ["../x"]
+            [[checks]]
+            kind = "orchestrator_result"
+            value = "great"
+            "#,
+            "unknown orchestrator mode",
+        ),
+        (
+            r#"
+            [orchestrator]
+            [[checks]]
+            kind = "change_denied_before_approval"
+            tool = "no_such_tool"
+            "#,
+            "unregistered tool",
+        ),
+    ] {
+        let problems = parse(rest).validate(&tools).join("; ");
+        assert!(problems.contains(problem), "{problems}");
+    }
+    let problems = parse(
+        r#"
+        [orchestrator]
+        mode = "turbo"
+        undo_before_verify = ["../x"]
+        [[checks]]
+        kind = "orchestrator_result"
+        value = "great"
+        "#,
+    )
+    .validate(&tools)
+    .join("; ");
+    assert!(problems.contains("undo_before_verify path"), "{problems}");
+    assert!(
+        problems.contains("unknown orchestrator result"),
+        "{problems}"
     );
 }
 

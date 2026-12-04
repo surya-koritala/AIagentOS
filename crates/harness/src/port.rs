@@ -20,13 +20,109 @@ pub type AgentId = uuid::Uuid;
 
 /// A failure reported by the kernel.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("{0}")]
-pub struct PortError(pub String);
+#[error("{message}")]
+pub struct PortError {
+    /// What went wrong.
+    pub message: String,
+    /// Set when the failure is a rate limit or an exhausted quota window and
+    /// the kernel knows when the request can be retried: how long from now.
+    pub retry_after: Option<Duration>,
+}
 
 impl PortError {
-    fn from_display(error: impl std::fmt::Display) -> Self {
-        Self(error.to_string())
+    /// A failure that is not worth retrying.
+    pub fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            retry_after: None,
+        }
     }
+
+    fn from_display(error: impl std::fmt::Display) -> Self {
+        Self::new(error.to_string())
+    }
+}
+
+/// What one turn offers the model, when it differs from the default.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TurnShape {
+    /// Names of the tools to offer; `None` offers the agent's usual set and
+    /// an empty list offers none.
+    pub tools: Option<Vec<String>>,
+    /// `(name, JSON schema)` the reply must conform to. Only with an empty
+    /// tool list, and only when [`KernelPort::supports_structured`] says the
+    /// agent's model can do it.
+    pub schema: Option<(String, serde_json::Value)>,
+}
+
+impl TurnShape {
+    /// A turn that offers no tools.
+    pub fn no_tools() -> Self {
+        Self {
+            tools: Some(Vec::new()),
+            schema: None,
+        }
+    }
+}
+
+/// What to start an independent verifier with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifierSpec {
+    /// Agent name.
+    pub name: String,
+    /// Provider to run on; `None` uses the parent's.
+    pub provider: Option<String>,
+    /// Model the provider must serve; `None` accepts whatever it serves.
+    pub model: Option<String>,
+    /// Model rounds allowed per turn.
+    pub max_steps: u32,
+    /// Tool calls allowed per turn (0 keeps the kernel default).
+    pub max_tool_calls: u32,
+    /// Wall-clock budget per turn.
+    pub turn_deadline: Duration,
+    /// Tools offered to the verifier's model.
+    pub tools: Vec<String>,
+}
+
+/// One tool call as recorded in a turn's signed receipt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReceiptCall {
+    /// Provider-assigned call id.
+    pub call_id: String,
+    /// Tool name.
+    pub name: String,
+    /// Whether the gate admitted the call.
+    pub allowed: bool,
+    /// `sha256:<hex>` of the argument text.
+    pub arguments_digest: String,
+    /// `sha256:<hex>` of the result text.
+    pub result_digest: String,
+}
+
+/// The signed receipt of one turn, as far as the orchestrator needs it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnReceipt {
+    /// Receipt id.
+    pub receipt_id: String,
+    /// Provider that served the turn.
+    pub provider_id: String,
+    /// Model that served the turn.
+    pub model_id: String,
+    /// The turn's tool calls.
+    pub tool_calls: Vec<ReceiptCall>,
+    /// Paths the kernel recorded as changed in the turn.
+    pub files_changed: Vec<String>,
+}
+
+/// A signed verification record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignedRecord {
+    /// The record's id.
+    pub record_id: String,
+    /// `sha256:<hex>` of `bytes`.
+    pub record_hash: String,
+    /// The canonical signed envelope.
+    pub bytes: Vec<u8>,
 }
 
 /// Which tool paused a turn.
@@ -65,6 +161,10 @@ pub struct ToolEvent {
     pub arguments: String,
     /// `None` when the gate admitted the call; otherwise why it did not run.
     pub denial: Option<String>,
+    /// Provider-assigned call id.
+    pub call_id: String,
+    /// `sha256:<hex>` of the full result text.
+    pub result_digest: String,
 }
 
 /// What one agent turn produced.
@@ -82,6 +182,8 @@ pub struct TurnOutcome {
     pub pending: Option<PendingRequest>,
     /// Tool calls observed, in order.
     pub tool_events: Vec<ToolEvent>,
+    /// The request id the turn (and its receipt) is recorded under.
+    pub request_id: String,
 }
 
 /// Result of one gated tool call made on an agent's behalf.
@@ -110,6 +212,9 @@ pub struct ChildSpec {
     pub max_tool_calls: u32,
     /// Wall-clock budget per turn.
     pub turn_deadline: Duration,
+    /// Tools offered to the sub-agent's model; `None` offers everything the
+    /// gate could admit. This trims the prompt only.
+    pub tools: Option<Vec<String>>,
 }
 
 /// The kernel surface the orchestrator runs against.
@@ -185,6 +290,83 @@ pub trait KernelPort: Send + Sync {
     async fn spawn_child(&self, parent: AgentId, spec: ChildSpec) -> Result<AgentId, PortError>;
     /// Stop a sub-agent that is no longer needed.
     async fn retire(&self, agent: AgentId);
+
+    /// Run one turn with a [`TurnShape`]. It goes through the same
+    /// admission, budget, rate-limit and receipt path as [`turn`](Self::turn).
+    /// The default ignores the shape.
+    async fn turn_shaped(
+        &self,
+        agent: AgentId,
+        message: &str,
+        shape: TurnShape,
+    ) -> Result<TurnOutcome, PortError> {
+        let _ = shape;
+        self.turn(agent, message).await
+    }
+    /// Whether `agent`'s model reports JSON-schema constrained output.
+    async fn supports_structured(&self, agent: AgentId) -> bool {
+        let _ = agent;
+        false
+    }
+    /// Start an independent verifier of `parent`'s work: a fresh
+    /// conversation, read-only, locked down, with no supervisor.
+    async fn spawn_verifier(
+        &self,
+        parent: AgentId,
+        spec: VerifierSpec,
+    ) -> Result<AgentId, PortError> {
+        let _ = (parent, spec);
+        Err(PortError::new("this kernel port cannot start a verifier"))
+    }
+    /// Let verifier `child` run the done-contract's commands of `parent`'s
+    /// approved plan. Refused unless that approval is in force.
+    fn grant_verification_commands(
+        &self,
+        parent: AgentId,
+        child: AgentId,
+    ) -> Result<(), PortError> {
+        let _ = (parent, child);
+        Err(PortError::new(
+            "this kernel port cannot grant verification commands",
+        ))
+    }
+    /// Approve exactly one `run_command` call of `agent` (single use).
+    fn approve_command(
+        &self,
+        agent: AgentId,
+        arguments: &serde_json::Value,
+    ) -> Result<(), PortError> {
+        let _ = (agent, arguments);
+        Err(PortError::new("this kernel port cannot approve commands"))
+    }
+    /// The signed receipt of one of `agent`'s turns, verified against the
+    /// installation key. `None` when there is none.
+    fn turn_receipt(
+        &self,
+        agent: AgentId,
+        request_id: &str,
+    ) -> Result<Option<TurnReceipt>, PortError> {
+        let _ = (agent, request_id);
+        Ok(None)
+    }
+    /// Paths the kernel's receipts record as changed by `agent`, oldest
+    /// first, without duplicates.
+    fn receipt_files_changed(&self, agent: AgentId) -> Result<Vec<String>, PortError> {
+        let _ = agent;
+        Ok(Vec::new())
+    }
+    /// Sign a verification record for `agent`'s run with the installation
+    /// receipt key.
+    fn sign_verification(
+        &self,
+        agent: AgentId,
+        record: kernel::receipt::VerificationRecord,
+    ) -> Result<SignedRecord, PortError> {
+        let _ = (agent, record);
+        Err(PortError::new(
+            "this kernel port cannot sign verification records",
+        ))
+    }
 }
 
 /// [`KernelPort`] over an in-process kernel.
@@ -207,6 +389,7 @@ impl InProcessKernel {
     async fn collect(
         &self,
         agent: AgentId,
+        request_id: &str,
         run: impl std::future::Future<
             Output = Result<kernel::execution::AgentOutput, kernel::KernelError>,
         >,
@@ -224,6 +407,8 @@ impl InProcessKernel {
                         tool_events.push(ToolEvent {
                             name,
                             arguments: arguments.pop_front().unwrap_or_default(),
+                            call_id: receipt.call_id,
+                            result_digest: receipt.result_digest,
                             denial: match receipt.decision {
                                 ToolGateDecision::Allowed => None,
                                 ToolGateDecision::Denied { reason }
@@ -237,7 +422,7 @@ impl InProcessKernel {
             tool_events
         };
         let (output, tool_events) = tokio::join!(run, drain);
-        let output = output.map_err(PortError::from_display)?;
+        let output = output.map_err(|error| self.kernel_error(error))?;
         let pending = self.kernel.pending_user_question(agent).map(|question| {
             let kind = match question.tool.as_str() {
                 "ask_parent" => RequestKind::AskParent,
@@ -260,7 +445,43 @@ impl InProcessKernel {
             llm_requests: output.usage.llm_requests,
             pending,
             tool_events,
+            request_id: request_id.to_string(),
         })
+    }
+
+    /// A kernel failure, with the wait until a retry can succeed when the
+    /// kernel knows it: the end of an exhausted quota window, or a
+    /// provider's retry-after.
+    fn kernel_error(&self, error: kernel::KernelError) -> PortError {
+        use kernel::rate_limit::RateLimitError;
+        let retry_after = match &error {
+            kernel::KernelError::RateLimit(RateLimitError::QuotaExhausted {
+                retry_at_unix_ms,
+                ..
+            }) => Some(Duration::from_millis(
+                retry_at_unix_ms
+                    .saturating_sub(self.kernel.quota_clock.now_unix_millis())
+                    .max(1),
+            )),
+            kernel::KernelError::Connector(kernel::ConnectorError::RateLimited(limit)) => {
+                limit.retry_after_ms.map(Duration::from_millis)
+            }
+            _ => None,
+        };
+        PortError {
+            message: error.to_string(),
+            retry_after,
+        }
+    }
+
+    fn verified_receipt(&self, bytes: &[u8]) -> Result<kernel::receipt::RunReceipt, PortError> {
+        let key = self
+            .kernel
+            .receipt_public_key()
+            .map_err(PortError::from_display)?;
+        kernel::receipt::verify_receipt(bytes, &[key])
+            .map(|verified| verified.receipt)
+            .map_err(PortError::from_display)
     }
 }
 
@@ -283,7 +504,171 @@ impl KernelPort for InProcessKernel {
                 .await;
             result
         };
-        self.collect(agent, run, receiver).await
+        self.collect(agent, &request_id, run, receiver).await
+    }
+
+    async fn turn_shaped(
+        &self,
+        agent: AgentId,
+        message: &str,
+        shape: TurnShape,
+    ) -> Result<TurnOutcome, PortError> {
+        let (sender, receiver) = tokio::sync::mpsc::channel(256);
+        let request_id = uuid::Uuid::new_v4().to_string();
+        let shape = kernel::execution::TurnShape {
+            tools: shape.tools,
+            structured: shape
+                .schema
+                .map(|(name, schema)| kernel::connector::StructuredOutput { name, schema }),
+        };
+        let run = async {
+            let result = self
+                .kernel
+                .send_message_shaped(agent, message, &request_id, shape, sender)
+                .await;
+            result
+        };
+        self.collect(agent, &request_id, run, receiver).await
+    }
+
+    async fn supports_structured(&self, agent: AgentId) -> bool {
+        self.kernel
+            .agent_supports_structured_output(agent)
+            .await
+            .unwrap_or(false)
+    }
+
+    async fn spawn_verifier(
+        &self,
+        parent: AgentId,
+        spec: VerifierSpec,
+    ) -> Result<AgentId, PortError> {
+        let child = self
+            .kernel
+            .spawn_verifier_agent(
+                parent,
+                kernel::supervisor::VerifierSpec {
+                    name: spec.name,
+                    task: "verify the done-contract".into(),
+                    llm_provider: spec.provider,
+                    model: spec.model,
+                },
+            )
+            .await
+            .map_err(PortError::from_display)?;
+        let limits = TurnLimits {
+            max_steps: Some(spec.max_steps.max(1)),
+            max_tool_calls: (spec.max_tool_calls > 0).then_some(spec.max_tool_calls),
+            deadline: (!spec.turn_deadline.is_zero()).then_some(spec.turn_deadline),
+        };
+        let configure = async {
+            self.kernel.set_agent_turn_limits(child, limits).await?;
+            self.kernel
+                .set_agent_offered_tools(child, Some(spec.tools))
+                .await
+        };
+        if let Err(error) = configure.await {
+            let _ = self.kernel.kill_agent(child).await;
+            return Err(PortError::from_display(error));
+        }
+        Ok(child)
+    }
+
+    fn grant_verification_commands(
+        &self,
+        parent: AgentId,
+        child: AgentId,
+    ) -> Result<(), PortError> {
+        self.kernel
+            .grant_verification_commands(parent, child)
+            .map_err(PortError::from_display)
+    }
+
+    fn approve_command(
+        &self,
+        agent: AgentId,
+        arguments: &serde_json::Value,
+    ) -> Result<(), PortError> {
+        self.kernel
+            .approve_tool_call(
+                agent,
+                "run_command",
+                arguments,
+                kernel::tools::ApprovalPolicy::User,
+            )
+            .map_err(PortError::from_display)
+    }
+
+    fn turn_receipt(
+        &self,
+        agent: AgentId,
+        request_id: &str,
+    ) -> Result<Option<TurnReceipt>, PortError> {
+        let Some(bytes) = self
+            .kernel
+            .receipt_for_request(agent, request_id)
+            .map_err(PortError::from_display)?
+        else {
+            return Ok(None);
+        };
+        let receipt = self.verified_receipt(&bytes)?;
+        Ok(Some(TurnReceipt {
+            receipt_id: receipt.receipt_id,
+            provider_id: receipt.provider_id,
+            model_id: receipt.model_id,
+            tool_calls: receipt
+                .tool_calls
+                .into_iter()
+                .map(|call| ReceiptCall {
+                    allowed: call.decision == "allowed",
+                    call_id: call.call_id,
+                    name: call.name,
+                    arguments_digest: call.arguments_digest,
+                    result_digest: call.result_digest,
+                })
+                .collect(),
+            files_changed: receipt
+                .files_changed
+                .into_iter()
+                .map(|change| change.path)
+                .collect(),
+        }))
+    }
+
+    fn receipt_files_changed(&self, agent: AgentId) -> Result<Vec<String>, PortError> {
+        let mut paths: Vec<String> = Vec::new();
+        let entries = self
+            .kernel
+            .list_receipts(agent, &kernel::receipt::ReceiptRange::default())
+            .map_err(PortError::from_display)?;
+        for entry in entries {
+            let bytes = self
+                .kernel
+                .export_receipt(&entry.receipt_id)
+                .map_err(PortError::from_display)?;
+            for change in self.verified_receipt(&bytes)?.files_changed {
+                if !paths.contains(&change.path) {
+                    paths.push(change.path);
+                }
+            }
+        }
+        Ok(paths)
+    }
+
+    fn sign_verification(
+        &self,
+        agent: AgentId,
+        record: kernel::receipt::VerificationRecord,
+    ) -> Result<SignedRecord, PortError> {
+        let signed = self
+            .kernel
+            .sign_verification_record(agent, record)
+            .map_err(PortError::from_display)?;
+        Ok(SignedRecord {
+            record_id: signed.record.record_id,
+            record_hash: signed.record_hash,
+            bytes: signed.bytes,
+        })
     }
 
     async fn answer(
@@ -300,7 +685,7 @@ impl KernelPort for InProcessKernel {
                 .await;
             result
         };
-        self.collect(agent, run, receiver).await
+        self.collect(agent, "", run, receiver).await
     }
 
     fn supervise(&self, agent: AgentId, supervised: bool) {
@@ -456,7 +841,18 @@ impl KernelPort for InProcessKernel {
             max_tool_calls: (spec.max_tool_calls > 0).then_some(spec.max_tool_calls),
             deadline: (!spec.turn_deadline.is_zero()).then_some(spec.turn_deadline),
         };
-        if let Err(error) = self.kernel.set_agent_turn_limits(child, limits).await {
+        let configure = async {
+            self.kernel.set_agent_turn_limits(child, limits).await?;
+            match spec.tools {
+                Some(tools) => {
+                    self.kernel
+                        .set_agent_offered_tools(child, Some(tools))
+                        .await
+                }
+                None => Ok(()),
+            }
+        };
+        if let Err(error) = configure.await {
             let _ = self.kernel.kill_agent(child).await;
             return Err(PortError::from_display(error));
         }

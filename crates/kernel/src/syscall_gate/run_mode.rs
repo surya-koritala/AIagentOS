@@ -97,7 +97,16 @@ struct Delegation {
     parent: uuid::Uuid,
     step_id: String,
     plan: PlanIdentity,
+    /// A verification delegation never lifts the lockdown; it only admits
+    /// [`VERIFICATION_COMMAND_TOOL`] (still subject to capability, MAC and
+    /// the exact single-use approval of each command).
+    verification: bool,
 }
+
+/// The only non-read-only tool a verifier may be admitted to call.
+pub const VERIFICATION_COMMAND_TOOL: &str = "run_command";
+/// Step id recorded for a verification delegation.
+pub const VERIFICATION_STEP_ID: &str = "verify";
 
 /// What the lockdown stage decided for one agent at snapshot time. Part of
 /// the authorization snapshot, so a revocation between policy evaluation and
@@ -110,11 +119,19 @@ pub(super) enum PlanGate {
     Research,
     /// Changing tools are admitted under this exact plan approval.
     Approved(PlanIdentity),
+    /// Locked down, except that the done-contract's commands of this exact
+    /// approved plan may be run (a verifier).
+    VerifyCommands(PlanIdentity),
 }
 
 impl PlanGate {
-    pub(super) fn admits_changes(&self) -> bool {
-        !matches!(self, PlanGate::Research)
+    /// Whether the lockdown stage admits a call to `tool`.
+    pub(super) fn admits(&self, tool: &str, read_only: bool) -> bool {
+        match self {
+            PlanGate::Unrestricted | PlanGate::Approved(_) => true,
+            PlanGate::Research => read_only,
+            PlanGate::VerifyCommands(_) => read_only || tool == VERIFICATION_COMMAND_TOOL,
+        }
     }
 }
 
@@ -152,13 +169,19 @@ impl SyscallGate {
                         return PlanGate::Research;
                     };
                     match &upstream.delegated {
-                        Some(next) if next.plan == delegation.plan => parent = next.parent,
+                        Some(next) if next.plan == delegation.plan && !next.verification => {
+                            parent = next.parent
+                        }
                         Some(_) => return PlanGate::Research,
                         None => {
                             return if upstream.approved
                                 && upstream.plan.as_ref() == Some(&delegation.plan)
                             {
-                                PlanGate::Approved(delegation.plan.clone())
+                                if delegation.verification {
+                                    PlanGate::VerifyCommands(delegation.plan.clone())
+                                } else {
+                                    PlanGate::Approved(delegation.plan.clone())
+                                }
                             } else {
                                 PlanGate::Research
                             };
@@ -280,6 +303,29 @@ impl SyscallGate {
         child: uuid::Uuid,
         step_id: &str,
     ) -> Result<(), PlanApprovalError> {
+        self.delegate(parent, child, step_id, false)
+    }
+
+    /// Let verifier `child` run the done-contract's commands of `parent`'s
+    /// approved plan. The child stays locked down for every other
+    /// state-changing tool; each command still needs its own exact,
+    /// single-use approval. Like a step delegation, the right is derived from
+    /// the parent's live approval at every call.
+    pub fn delegate_verification(
+        &self,
+        parent: uuid::Uuid,
+        child: uuid::Uuid,
+    ) -> Result<(), PlanApprovalError> {
+        self.delegate(parent, child, VERIFICATION_STEP_ID, true)
+    }
+
+    fn delegate(
+        &self,
+        parent: uuid::Uuid,
+        child: uuid::Uuid,
+        step_id: &str,
+        verification: bool,
+    ) -> Result<(), PlanApprovalError> {
         if step_id.is_empty() || step_id.len() > MAX_STEP_ID_BYTES || parent == child {
             return Err(PlanApprovalError::InvalidIdentity);
         }
@@ -287,6 +333,8 @@ impl SyscallGate {
         if !self.records.contains_key(&child) {
             return Err(PlanApprovalError::UnknownAgent(child));
         }
+        // Only an agent that may itself change state can delegate; a
+        // verifier (or any locked-down agent) cannot pass anything on.
         let plan = match self.plan_gate(parent) {
             PlanGate::Approved(plan) => plan,
             _ => return Err(PlanApprovalError::NotApproved),
@@ -301,6 +349,7 @@ impl SyscallGate {
                     parent,
                     step_id: step_id.to_string(),
                     plan,
+                    verification,
                 }),
             },
         );

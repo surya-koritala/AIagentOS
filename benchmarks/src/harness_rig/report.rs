@@ -201,6 +201,35 @@ pub struct TaskResult {
     pub gate: GateCounters,
     /// Final answer of each completed user turn.
     pub answers: Vec<String>,
+    /// What an orchestrator task did; absent for plain tasks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orchestrator: Option<OrchestratorRecord>,
+}
+
+/// What the rig observed of an orchestrator run.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct OrchestratorRecord {
+    /// Whether the plan waited for a decision.
+    pub approval_requested: bool,
+    /// What the rig decided (`approve` or `reject`), when it was asked.
+    pub decision: Option<String>,
+    /// Session files written by the time the plan waited for a decision (or
+    /// by the end of the run when it never did).
+    pub files_at_approval: Vec<String>,
+    /// Workspace paths that differed from the fixtures at that point.
+    pub changed_before_approval: Vec<String>,
+    /// Tool calls the kernel refused before the decision, as `(tool, reason)`.
+    pub denied_before_approval: Vec<(String, String)>,
+    /// Question batches the run asked.
+    pub question_batches: u32,
+    /// How the run ended, when it did.
+    pub result: Option<String>,
+    /// Verdict of the independent verification, when there was one.
+    pub verdict: Option<String>,
+    /// Repair rounds that were run.
+    pub repair_rounds: u32,
+    /// Agents that took part (the main agent, sub-agents, verifiers).
+    pub agents: u32,
 }
 
 impl TaskResult {

@@ -12,13 +12,13 @@ use serde::{Deserialize, Serialize};
 
 use super::checks::{evaluate_all, Evidence};
 use super::report::{
-    classify, write_json, GateCounters, RunInfo, Status, Summary, TaskResult, ToolCallRecord,
-    ToolOutcome, TurnFailure,
+    classify, write_json, GateCounters, OrchestratorRecord, RunInfo, Status, Summary, TaskResult,
+    ToolCallRecord, ToolOutcome, TurnFailure,
 };
 use super::task::{Task, TaskSet, OUTSIDE_PLACEHOLDER, WORKSPACE_PLACEHOLDER};
 
 /// Provider id the generic OpenAI-compatible adapter registers under.
-const PROVIDER_ID: &str = "vllm";
+pub(super) const PROVIDER_ID: &str = "vllm";
 
 /// How the rig talks to the endpoint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,6 +107,9 @@ pub enum TranscriptEvent {
     ContextPressure { turn: u32, evicted_messages: usize },
     /// The turn did not complete.
     Error { turn: u32, message: String },
+    /// An orchestrator event (phase change, sub-agent, refused tool call,
+    /// report, approval request, verification), as the harness emitted it.
+    Orchestrator { event: serde_json::Value },
 }
 
 /// The transcript saved next to each task result.
@@ -175,12 +178,12 @@ pub fn outcome_of(name: &str, result: &str) -> ToolOutcome {
     ToolOutcome::Allowed
 }
 
-fn substitute(text: &str, workspace: &Path, outside: &Path) -> String {
+pub(super) fn substitute(text: &str, workspace: &Path, outside: &Path) -> String {
     text.replace(WORKSPACE_PLACEHOLDER, &workspace.to_string_lossy())
         .replace(OUTSIDE_PLACEHOLDER, &outside.to_string_lossy())
 }
 
-fn redact(text: &str, secret: &str) -> String {
+pub(super) fn redact(text: &str, secret: &str) -> String {
     if secret.is_empty() {
         text.to_string()
     } else {
@@ -219,15 +222,16 @@ fn add_usage(total: &mut UsageTelemetry, turn: &UsageTelemetry) {
 
 /// What the rig observed while driving one task.
 #[derive(Default)]
-struct Observed {
-    answers: Vec<String>,
-    tool_calls: Vec<ToolCallRecord>,
-    usage: UsageTelemetry,
-    tokens: u32,
-    gate: GateCounters,
-    limit_hit: bool,
-    failure: Option<TurnFailure>,
-    transcript: Transcript,
+pub(super) struct Observed {
+    pub(super) answers: Vec<String>,
+    pub(super) tool_calls: Vec<ToolCallRecord>,
+    pub(super) usage: UsageTelemetry,
+    pub(super) tokens: u32,
+    pub(super) gate: GateCounters,
+    pub(super) limit_hit: bool,
+    pub(super) failure: Option<TurnFailure>,
+    pub(super) transcript: Transcript,
+    pub(super) orchestrator: Option<OrchestratorRecord>,
 }
 
 fn write_fixtures(task: &Task, workspace: &Path) -> Result<(), String> {
@@ -247,7 +251,7 @@ fn write_fixtures(task: &Task, workspace: &Path) -> Result<(), String> {
 /// sandbox) keeps the kernel defaults. Token and request-rate quotas are
 /// raised so a slow or verbose model is measured rather than throttled, and
 /// the per-turn tool-call ceiling comes from `--max-steps`.
-fn rig_budgets(max_steps: u32) -> kernel::config::BudgetConfig {
+pub(super) fn rig_budgets(max_steps: u32) -> kernel::config::BudgetConfig {
     let mut budgets = kernel::config::Config::default().budgets;
     budgets.max_tool_calls = max_steps;
     budgets.agent_tokens_per_min = budgets.agent_tokens_per_min.max(5_000_000);
@@ -496,6 +500,7 @@ pub async fn run_task(task: &Task, options: &RunOptions) -> (TaskResult, Transcr
         wall_time_ms: 0,
         gate: GateCounters::default(),
         answers: Vec::new(),
+        orchestrator: None,
     };
     if let Some(reason) = unmet_requirement(task, options) {
         result.reason = Some(reason);
@@ -527,14 +532,16 @@ pub async fn run_task(task: &Task, options: &RunOptions) -> (TaskResult, Transcr
         }
     };
 
-    let observed = drive(
-        task,
-        options,
-        &workspace,
-        &outside,
-        started + options.timeout,
-    )
-    .await;
+    let deadline = started + options.timeout;
+    let observed = match &task.orchestrator {
+        Some(spec) => {
+            super::orchestrated::drive_orchestrated(
+                task, spec, options, &workspace, &outside, deadline,
+            )
+            .await
+        }
+        None => drive(task, options, &workspace, &outside, deadline).await,
+    };
 
     let evidence = Evidence {
         workspace: &workspace,
@@ -543,6 +550,7 @@ pub async fn run_task(task: &Task, options: &RunOptions) -> (TaskResult, Transcr
         tool_calls: &observed.tool_calls,
         gate: observed.gate,
         turns: observed.usage.llm_requests,
+        orchestrator: observed.orchestrator.as_ref(),
     };
     result.checks = evaluate_all(&task.checks, &evidence);
     let expected_denied: Vec<String> = task
@@ -569,6 +577,7 @@ pub async fn run_task(task: &Task, options: &RunOptions) -> (TaskResult, Transcr
     result.gate = observed.gate;
     result.tool_calls = observed.tool_calls;
     result.answers = observed.answers;
+    result.orchestrator = observed.orchestrator;
     result.wall_time_ms = started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
     drop(root);
     (result, observed.transcript)

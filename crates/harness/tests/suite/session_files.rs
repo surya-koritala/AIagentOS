@@ -59,6 +59,7 @@ fn plan() -> Plan {
         will_change: vec!["notes.txt".into()],
         will_not_do: vec!["anything else".into()],
         risks: vec![],
+        done_digest: None,
     }
 }
 
@@ -74,6 +75,7 @@ fn done() -> DoneContract {
             args: vec![],
             path: Some("notes.txt".into()),
             pattern: None,
+            regex: false,
             status: CheckStatus::Pending,
             evidence: None,
         }],
@@ -442,7 +444,7 @@ proptest! {
     ) {
         let plan = Plan {
             plan_version, summary, steps, will_change,
-            will_not_do: Vec::new(), risks: Vec::new(),
+            will_not_do: Vec::new(), risks: Vec::new(), done_digest: None,
         };
         prop_assert_eq!(parse::<Plan>(&render(&plan)).unwrap(), plan);
     }
@@ -469,7 +471,7 @@ proptest! {
         let done = DoneContract { checks: vec![Check {
             id: "c1".into(), description: summary, kind: CheckKind::FileContains,
             verify: "grep".into(), manual: false, command: None, args: vec![],
-            path: Some("a.txt".into()), pattern, status: CheckStatus::Passed,
+            path: Some("a.txt".into()), pattern, regex: false, status: CheckStatus::Passed,
             evidence: Some("seen".into()),
         }]};
         prop_assert_eq!(parse::<DoneContract>(&render(&done)).unwrap(), done);

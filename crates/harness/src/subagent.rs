@@ -20,10 +20,13 @@ use crate::config::HarnessConfig;
 use crate::docs::{DecisionKind, PlanStep, SessionDoc, StepKind};
 use crate::port::{
     AgentId, ChildSpec, KernelPort, PendingRequest, PortError, RequestKind, ToolEvent, TurnOutcome,
+    TurnShape,
 };
 use crate::prompts;
 use crate::state::{ChildFinding, ChildRecord, OrchestratorEvent, SubagentResult, SubagentStatus};
+use crate::structured::PhaseReply;
 use crate::structured::{parse_reply, StructuredError};
+use crate::wait::{CancelHandle, RateLimitWaiter};
 use crate::workspace::SessionWorkspace;
 
 /// Longest answer the kernel accepts for a paused request, with headroom.
@@ -40,6 +43,8 @@ pub(crate) struct Shared {
     pub(crate) config: HarnessConfig,
     pub(crate) workspace: SessionWorkspace,
     pub(crate) events: Option<UnboundedSender<OrchestratorEvent>>,
+    /// Waits out rate limits on every model request the orchestrator makes.
+    pub(crate) waiter: RateLimitWaiter,
     /// Serialises the orchestrator's own turns on the main agent.
     main_turn: tokio::sync::Mutex<()>,
     /// Set while the main agent's turn is paused on a `spawn_agent` call; the
@@ -105,6 +110,8 @@ pub(crate) struct ChildTask {
     /// parent's plan to be approved; the kernel checks).
     pub(crate) delegate: bool,
     pub(crate) may_escalate: bool,
+    /// Tools offered to the child's model; `None` offers everything.
+    pub(crate) tools: Option<Vec<String>>,
 }
 
 /// The JSON a sub-agent (or the main agent, for an inline step) replies with.
@@ -120,6 +127,8 @@ struct StepReply {
     files_touched: Vec<String>,
     #[serde(default)]
     open_questions: Vec<String>,
+    #[serde(default)]
+    needs_replan: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -156,12 +165,18 @@ impl Shared {
         workspace: SessionWorkspace,
         events: Option<UnboundedSender<OrchestratorEvent>>,
     ) -> Self {
+        let waiter = RateLimitWaiter::new(
+            config.max_rate_limit_wait,
+            events.clone(),
+            CancelHandle::default(),
+        );
         Self {
             port,
             agent,
             config,
             workspace,
             events,
+            waiter,
             main_turn: tokio::sync::Mutex::new(()),
             main_paused: AtomicBool::new(false),
         }
@@ -252,7 +267,8 @@ impl Shared {
                 outcome = self
                     .bounded(
                         context.wall_time,
-                        self.port.answer(agent, &pending.id, &answer),
+                        self.waiter
+                            .retry(|| self.port.answer(agent, &pending.id, &answer)),
                     )
                     .await?;
             }
@@ -265,15 +281,34 @@ impl Shared {
         prompt: &str,
         step_id: &str,
     ) -> Result<(TurnOutcome, TurnContext), PortError> {
+        self.main_turn_shaped(prompt, step_id, None).await
+    }
+
+    /// One turn of the main agent with a [`TurnShape`] (no tools, and
+    /// possibly a reply schema), driven to completion.
+    pub(crate) async fn main_turn_shaped(
+        &self,
+        prompt: &str,
+        step_id: &str,
+        shape: Option<TurnShape>,
+    ) -> Result<(TurnOutcome, TurnContext), PortError> {
         let _guard = self.main_turn.lock().await;
         let mut context = TurnContext::main(step_id);
-        let outcome = self.port.turn(self.agent, prompt).await?;
+        let outcome = self
+            .waiter
+            .retry(|| async {
+                match shape.clone() {
+                    Some(shape) => self.port.turn_shaped(self.agent, prompt, shape).await,
+                    None => self.port.turn(self.agent, prompt).await,
+                }
+            })
+            .await?;
         match self.drive(self.agent, outcome, &mut context).await {
             Ok(Driven::Finished(outcome)) => Ok((outcome, context)),
-            Ok(Driven::Waiting(_)) => Err(PortError(
-                "the main agent's turn is waiting on a request that cannot be answered".into(),
+            Ok(Driven::Waiting(_)) => Err(PortError::new(
+                "the main agent's turn is waiting on a request that cannot be answered",
             )),
-            Err(ChildFail::Timeout) => Err(PortError("the main agent's turn timed out".into())),
+            Err(ChildFail::Timeout) => Err(PortError::new("the main agent's turn timed out")),
             Err(ChildFail::Port(error)) => Err(error),
         }
     }
@@ -293,6 +328,57 @@ impl Shared {
                 Ok(parse_reply::<T>(&outcome.content))
             }
         }
+    }
+
+    /// Ask the main agent for a phase reply that needs no tools. No tool
+    /// definitions are sent. When the model reports JSON-schema output the
+    /// reply is held to the phase's schema; otherwise, and whenever that
+    /// path fails, the reply is read from fenced JSON with one repair retry.
+    pub(crate) async fn ask_main_plain<T: PhaseReply>(
+        &self,
+        prompt: &str,
+    ) -> Result<Result<T, StructuredError>, PortError> {
+        let mut repair_of: Option<StructuredError> = None;
+        if self.port.supports_structured(self.agent).await {
+            let shape = TurnShape {
+                tools: Some(Vec::new()),
+                schema: Some((T::NAME.to_string(), T::schema())),
+            };
+            // A failure here is not final: the fenced path below is the
+            // fallback, whatever went wrong with the constrained request.
+            if let Ok((outcome, _)) = self
+                .main_turn_shaped(prompt, "orchestrator", Some(shape))
+                .await
+            {
+                match serde_json::from_str::<T>(outcome.content.trim())
+                    .map_err(|error| StructuredError::Shape(error.to_string()))
+                    .or_else(|_| parse_reply::<T>(&outcome.content))
+                {
+                    Ok(value) => return Ok(Ok(value)),
+                    Err(error) => repair_of = Some(error),
+                }
+            }
+        }
+        let no_tools = Some(TurnShape::no_tools());
+        let error = match repair_of {
+            // The prompt was answered, unreadably: ask for the answer again
+            // instead of the whole phase.
+            Some(error) => error,
+            None => {
+                let (outcome, _) = self
+                    .main_turn_shaped(prompt, "orchestrator", no_tools.clone())
+                    .await?;
+                match parse_reply::<T>(&outcome.content) {
+                    Ok(value) => return Ok(Ok(value)),
+                    Err(error) => error,
+                }
+            }
+        };
+        let repair = prompts::fill(prompts::REPAIR, &[("error", &error.to_string())]);
+        let (outcome, _) = self
+            .main_turn_shaped(&repair, "orchestrator", no_tools)
+            .await?;
+        Ok(parse_reply::<T>(&outcome.content))
     }
 
     /// Answer a sub-agent's question from the session, or `None` when the
@@ -388,6 +474,7 @@ impl Shared {
             prompt,
             delegate: !read_only,
             may_escalate: false,
+            tools: read_only.then(|| self.read_only_tools()),
         };
         if context.is_main {
             self.main_paused.store(true, Ordering::SeqCst);
@@ -433,7 +520,41 @@ impl Shared {
             question_rounds: 0,
             attempts: attempt,
             first_attempt,
+            needs_replan: None,
         }
+    }
+
+    /// The registered tools the registry classifies read-only, plus the two
+    /// supervisor calls.
+    pub(crate) fn read_only_tools(&self) -> Vec<String> {
+        let mut tools: Vec<String> = self
+            .port
+            .tool_names()
+            .into_iter()
+            .filter(|name| self.port.tool_is_read_only(name) == Some(true))
+            .collect();
+        for name in SUPERVISOR_TOOLS {
+            if !tools.iter().any(|tool| tool == name) {
+                tools.push(name.to_string());
+            }
+        }
+        tools
+    }
+
+    /// The tools to offer for one plan step: the ones the plan names for it
+    /// (plus the supervisor calls); for a read-only step that names none,
+    /// the read-only tools; for a changing step that names none, everything.
+    pub(crate) fn step_tools(&self, step: &PlanStep) -> Option<Vec<String>> {
+        if step.tools.is_empty() {
+            return (step.kind == StepKind::ReadOnly).then(|| self.read_only_tools());
+        }
+        let mut tools = step.tools.clone();
+        for name in SUPERVISOR_TOOLS {
+            if !tools.iter().any(|tool| tool == name) {
+                tools.push(name.to_string());
+            }
+        }
+        Some(tools)
     }
 
     /// Start a sub-agent for `task` and run it until it finishes or needs the
@@ -460,6 +581,7 @@ impl Shared {
                 max_steps: budget.max_steps,
                 max_tool_calls: budget.max_tool_calls,
                 turn_deadline: budget.wall_time,
+                tools: task.tools.clone(),
             };
             let child = match self.port.spawn_child(parent, spec).await {
                 Ok(child) => child,
@@ -501,7 +623,10 @@ impl Shared {
                 first_attempt,
             };
             let first = self
-                .bounded(Some(budget.wall_time), self.port.turn(child, &task.prompt))
+                .bounded(
+                    Some(budget.wall_time),
+                    self.waiter.retry(|| self.port.turn(child, &task.prompt)),
+                )
                 .await;
             let mut run = self
                 .continue_child(record, depth, task.may_escalate, first)
@@ -524,7 +649,8 @@ impl Shared {
         let next = self
             .bounded(
                 Some(self.config.child_budget.wall_time),
-                self.port.answer(record.agent, request_id, &answer),
+                self.waiter
+                    .retry(|| self.port.answer(record.agent, request_id, &answer)),
             )
             .await;
         self.continue_child(record, 1, true, next).await
@@ -545,6 +671,7 @@ impl Shared {
             prompt: String::new(),
             delegate: false,
             may_escalate,
+            tools: None,
         };
         let mut context = TurnContext {
             step_id: record.step_id.clone(),
@@ -635,7 +762,7 @@ impl Shared {
             if let Ok(repaired) = self
                 .bounded(
                     Some(self.config.child_budget.wall_time),
-                    self.port.turn(child, &repair),
+                    self.waiter.retry(|| self.port.turn(child, &repair)),
                 )
                 .await
             {
@@ -704,6 +831,10 @@ impl Shared {
             question_rounds: 0,
             attempts: 1,
             first_attempt: None,
+            needs_replan: reply
+                .needs_replan
+                .map(|reason| reason.trim().to_string())
+                .filter(|reason| !reason.is_empty() && reason != "null"),
         }
     }
 
@@ -774,6 +905,7 @@ impl Shared {
             prompt: self.step_prompt(step, role, read_only, narrowing),
             delegate: executing && !read_only,
             may_escalate: true,
+            tools: self.step_tools(step),
         };
         let first_task = task(None);
         let run = self.run_child(self.agent, 1, &first_task, 1, None).await;
@@ -804,6 +936,7 @@ impl Shared {
             prompt: self.step_prompt(step, &role, read_only, Some(&first)),
             delegate: executing && !read_only,
             may_escalate: true,
+            tools: self.step_tools(step),
         };
         self.run_child(self.agent, 1, &task, 2, Some(first)).await
     }
@@ -818,6 +951,7 @@ impl Shared {
             prompt: self.step_prompt(step, "orchestrator", read_only, None),
             delegate: false,
             may_escalate: false,
+            tools: None,
         };
         match self.main_turn(&task.prompt, &step.id).await {
             Ok((outcome, context)) => {
@@ -836,7 +970,10 @@ impl Shared {
     }
 }
 
-fn access_text(read_only: bool) -> &'static str {
+/// Calls a supervised sub-agent can always make to its orchestrator.
+const SUPERVISOR_TOOLS: [&str; 2] = ["ask_parent", "spawn_agent"];
+
+pub(crate) fn access_text(read_only: bool) -> &'static str {
     if read_only {
         "You can only read. The kernel refuses every tool that changes anything, so do not try; report what would need to change instead."
     } else {

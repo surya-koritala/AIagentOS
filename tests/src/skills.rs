@@ -168,8 +168,10 @@ impl Rig {
         self.script.lock().unwrap().extend(responses);
     }
 
+    /// A workspace-relative path for tool arguments. An absolute path here
+    /// would be a `\\?\` path on Windows, which the kernel refuses.
     fn path(&self, name: &str) -> String {
-        self.workspace.join(name).to_string_lossy().into_owned()
+        name.to_string()
     }
 
     /// The prompt (all message text) of the most recent provider call.

@@ -97,6 +97,18 @@ mod browser_action_props;
 mod browser_chromium;
 
 #[cfg(test)]
+mod desktop_control;
+
+#[cfg(test)]
+mod desktop_action_props;
+
+#[cfg(test)]
+mod vision_attachments;
+
+#[cfg(all(test, feature = "desktop", target_os = "linux"))]
+mod desktop_atspi;
+
+#[cfg(test)]
 mod agent_loop;
 
 #[cfg(test)]

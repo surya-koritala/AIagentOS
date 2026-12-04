@@ -15,6 +15,11 @@ wasm = ["kernel/wasm"]
 # Off by default; the tests also skip, with a printed reason, when no browser
 # executable is found.
 browser = ["resources/browser"]
+# Desktop-control tests against a real AT-SPI session
+# (tests/src/desktop_atspi.rs): Xvfb, a private session bus and a small GTK
+# application. Off by default; the tests also skip, with a printed reason,
+# when one of those is missing.
+desktop = ["resources/desktop"]
 
 [dependencies]
 kernel = { package = "starlings-kernel", path = "../crates/kernel", version = "=0.4.0-rc.1" }

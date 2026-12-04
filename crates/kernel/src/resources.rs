@@ -32,6 +32,9 @@ pub enum ResourceType {
     Browser,
     Peripheral,
     Network,
+    /// The graphical desktop: application windows read and driven through
+    /// the accessibility layer by the kernel's `desktop` subsystem.
+    Desktop,
     /// Inter-agent communication (mailboxes) routed to `IpcManager`.
     Ipc,
     /// Agent-owned persistent facts and key/value data.
@@ -88,6 +91,15 @@ pub(crate) fn provider_target_spec(
             // Element and page operations act on the agent's own open page;
             // which element is bound into the request by the kernel.
             Some(ProviderTargetSpec::Constant("browser:page"))
+        }
+        (ResourceType::Desktop, operation)
+            if crate::desktop::DESKTOP_OPERATIONS
+                .iter()
+                .any(|(name, _)| *name == operation) =>
+        {
+            // Desktop operations act on the one seat; which application,
+            // window and element is bound into the request by the kernel.
+            Some(ProviderTargetSpec::Constant("desktop:seat"))
         }
         (ResourceType::Application, "launch") => Some(ProviderTargetSpec::Argument("command")),
         (ResourceType::Application, "install" | "uninstall") => {
@@ -797,6 +809,7 @@ impl ResourceBrokerImpl {
             (ResourceType::Filesystem, 64),
             (ResourceType::Application, 8),
             (ResourceType::Browser, 16),
+            (ResourceType::Desktop, 4),
             (ResourceType::Peripheral, 8),
             (ResourceType::Network, 64),
             (ResourceType::Ipc, 256),
@@ -862,6 +875,9 @@ impl ResourceBrokerImpl {
             ResourceType::Filesystem => Ok(SandboxAction::FileAccess(target.into())),
             ResourceType::Network => Ok(SandboxAction::NetworkAccess(target)),
             ResourceType::Browser => Ok(SandboxAction::BrowserAccess(target)),
+            // Never reached: desktop requests are confined by the desktop
+            // subsystem (see `enforce_sandbox`), not by a sandbox action.
+            ResourceType::Desktop => Ok(SandboxAction::PeripheralAccess(target)),
             ResourceType::Application => Ok(SandboxAction::ProcessExec(target)),
             ResourceType::Peripheral => Ok(SandboxAction::PeripheralAccess(target)),
             ResourceType::Ipc => Ok(SandboxAction::Ipc),
@@ -909,6 +925,15 @@ impl ResourceBrokerImpl {
                 "path".into(),
                 serde_json::Value::String(resolved.to_string()),
             );
+            let isolation = manager
+                .isolation_level(actual)
+                .map_err(|_| ResourceError::OperationFailed("Sandbox denied".into()))?;
+            Ok(Some((actual, isolation)))
+        } else if request.resource_type == ResourceType::Desktop {
+            // Desktop control is by definition outside the agent's sandbox.
+            // It is confined by the desktop subsystem: the application
+            // allow-list, the action classifier, the seat and the helper
+            // process, all behind the gate's `desktop` MAC action.
             let isolation = manager
                 .isolation_level(actual)
                 .map_err(|_| ResourceError::OperationFailed("Sandbox denied".into()))?;

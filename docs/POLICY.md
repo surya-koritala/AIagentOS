@@ -60,7 +60,7 @@ decision = "audit"                # allowed, but recorded in the audit log
 | `enforcing` | `true` enforces decisions. `false` is an explicit local-operator permissive mode: everything is allowed and decisions remain available for logging. Validation and startup make this mode noisy. |
 | `default` | The decision when **no** rule matches. Declared explicitly so fallthrough is never a guess. |
 | `[[rule]].subject` | The agent's security label. CLI/kernel agents are labelled `profile:<name>` where `<name>` is `read-only` / `standard` / `elevated` / `full-access`. `*` matches any subject. |
-| `[[rule]].action` | A canonical declaration label: `read`, `write`, `delete`, `net`, `exec`, `ipc`, `browser`, `credential`, `package-install`, or `*`. These labels are generated from `SecurityAction`; use `exec`, not provider-operation names such as `execute` or `launch`. |
+| `[[rule]].action` | A canonical declaration label: `read`, `write`, `delete`, `net`, `exec`, `ipc`, `browser`, `desktop`, `credential`, `package-install`, or `*`. These labels are generated from `SecurityAction`; use `exec`, not provider-operation names such as `execute` or `launch`. |
 | `[[rule]].object` | Either a resource **label** (matched exactly, like SELinux types) **or** a path/URL **glob** matched against the raw resource. `*` matches any object. |
 | `[[rule]].decision` | `allow`, `deny`, or `audit`. A misspelling is a parse error, not a silent deny. |
 | `[[rule]].name` / `.description` | Documentation only; `name` is surfaced by `explain`. |

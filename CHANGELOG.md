@@ -34,6 +34,45 @@ moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
     URL, Glyd), run; where to keep API keys; the bubblewrap prerequisite and
     what happens without it. The release binaries stay dynamically linked
     against glibc; a static musl build is not produced.
+- Desktop control through the accessibility layer (#484), vision fallback
+  and raw input (#485), and the desktop part of the consequential-action
+  policy with session isolation (#486). Verified with an in-process fake
+  driver, `wiremock` providers, and a real AT-SPI session in an isolated Xvfb
+  display with a GTK 3 test application: **no live model, no real user
+  desktop session, no Wayland compositor, and neither macOS nor Windows has
+  been exercised**.
+  - Ten tools, outside the core set: `ui_apps`, `ui_tree`, `ui_read`,
+    `ui_screenshot`, `ui_locate` (read-only) and `ui_act`, `ui_focus`,
+    `ui_click_at`, `ui_type_text`, `ui_key`. Elements are addressed by refs
+    from the accessibility tree; results are marked
+    `untrusted_screen_content` and taint the turn. New resource type
+    `Desktop` and action label `desktop` (`CAP_EXEC`).
+  - Off by default. It needs a build with the new `desktop` feature
+    (`starlings-cli`, `starlings-resources`), `[desktop] enabled = true`, a
+    non-empty `[desktop] allowed_apps`, a MAC rule for the `desktop` action,
+    and either an interactive approver or `session = "isolated"`. Raw input
+    additionally needs `raw_input = true`; `ui_locate` needs
+    `[desktop.grounding]`.
+  - The backend is a separate process, `starlings-desktop-helper` (Linux
+    AT-SPI2; macOS and Windows answer "not implemented"), reached over a
+    versioned, token-authenticated stream. `desktop_stop` is the kill switch:
+    in-flight calls fail, the helper is killed, and every later call fails
+    closed until `desktop_resume`. It runs on kernel shutdown; killing an
+    agent ends that agent's desktop session. REPL: `/desktop stop`,
+    `/desktop resume`. No wire syscall or `starlingsctl` subcommand was added.
+  - Desktop actions are classified by the kernel from application, window,
+    role and name. New classes `file_dialog_write`, `system_settings`,
+    `install` and `terminal_input`. Consequential actions need an exact,
+    single-use approval bound to that element; password managers,
+    authentication prompts, password dialogs and Starlings itself can never
+    be controlled.
+  - Messages can carry image attachments (`StandardMessage::attachments`,
+    digest-addressed in `<data_dir>/attachments`). They are sent as
+    `image_url` parts or Anthropic image blocks only to models that report
+    vision; other models get a text note. At most 4 images of 5 MiB per
+    request; no downscaling.
+  - Isolation is a private display and session bus, not a virtual machine.
+    See [docs/COMPUTER_CONTROL.md](docs/COMPUTER_CONTROL.md).
 - File checkpoints, rewind and dry-run (#482). Verified with scripted
   in-process providers only: **no live model run has been exercised**.
   - Every mutating file tool call and every `run_command` now records the

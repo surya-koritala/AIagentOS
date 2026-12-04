@@ -46,6 +46,10 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 dirs = "6"
 scraper = "0.27"
 chromiumoxide = { version = "0.8", features = ["tokio-runtime"] }
+# Linux desktop accessibility (AT-SPI2) for the optional desktop helper.
+atspi = { version = "0.30", default-features = false, features = ["proxies", "connection", "zbus", "tokio"] }
+x11rb = { version = "0.14", default-features = false }
+png = { version = "0.18", default-features = false }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "logging", "tls12"] }
 rustls = { version = "0.23.45", default-features = false, features = ["ring", "logging", "std", "tls12"] }
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }

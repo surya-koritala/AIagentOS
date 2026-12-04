@@ -305,6 +305,7 @@ impl LlmProviderAdapter for GroqAdapter {
 
     fn translate_from_provider(&self, value: &serde_json::Value) -> Option<StandardMessage> {
         Some(StandardMessage {
+            attachments: Vec::new(),
             provider_metadata: None,
             role: value.get("role")?.as_str()?.to_string(),
             content: value.get("content")?.as_str().unwrap_or("").to_string(),

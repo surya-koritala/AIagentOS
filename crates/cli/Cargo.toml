@@ -26,6 +26,11 @@ candle = ["adapters/candle"]
 # default: it compiles chromiumoxide. Needs `[browser] enabled = true` and a
 # Chromium executable; one is never downloaded. See docs/COMPUTER_CONTROL.md.
 browser = ["dep:resources", "resources/browser"]
+# Desktop control through the accessibility helper (`ui_*` tools). Off by
+# default. Needs `[desktop] enabled = true`, an allow-list, and the helper
+# binary, which is built by `cargo build -p starlings-resources --features
+# desktop` and found next to `starlings`. See docs/COMPUTER_CONTROL.md.
+desktop = ["dep:resources", "resources/desktop"]
 
 [dependencies]
 kernel = { package = "starlings-kernel", path = "../kernel", version = "=0.4.0-rc.1" }

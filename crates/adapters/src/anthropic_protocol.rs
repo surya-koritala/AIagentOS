@@ -65,6 +65,22 @@ fn parse_blocks(blocks: &[Value]) -> Result<(String, Vec<ToolCall>), ConnectorEr
     Ok((content, calls))
 }
 
+/// Image blocks for the attachments of `message` whose bytes the connector
+/// resolved (it does so only for models that report vision).
+fn image_blocks(message: &StandardMessage) -> Vec<Value> {
+    message
+        .attachments
+        .iter()
+        .filter_map(|part| {
+            let data = part.data.as_deref()?;
+            Some(json!({
+                "type": "image",
+                "source": {"type": "base64", "media_type": part.media_type, "data": data}
+            }))
+        })
+        .collect()
+}
+
 pub(super) fn request(
     messages: &[StandardMessage],
     tools: &[ToolDefinition],
@@ -104,7 +120,14 @@ pub(super) fn request(
                 system.push(json!({"type": "text", "text": message.content}))
             }
             "user" if message.provider_metadata.is_none() => {
-                output.push(json!({"role": "user", "content": message.content}))
+                let images = image_blocks(message);
+                if images.is_empty() {
+                    output.push(json!({"role": "user", "content": message.content}))
+                } else {
+                    let mut blocks = vec![json!({"type": "text", "text": message.content})];
+                    blocks.extend(images);
+                    output.push(json!({"role": "user", "content": blocks}))
+                }
             }
             "assistant" => {
                 let blocks = if let Some(metadata) = &message.provider_metadata {
@@ -142,9 +165,16 @@ pub(super) fn request(
                 if !pending.remove(id) {
                     return Err(invalid("orphan or duplicate tool result"));
                 }
-                results.push(
-                    json!({"type": "tool_result", "tool_use_id": id, "content": message.content}),
-                );
+                let images = image_blocks(message);
+                if images.is_empty() {
+                    results.push(json!({"type": "tool_result", "tool_use_id": id, "content": message.content}));
+                } else {
+                    // A tool result may hold image blocks beside its text.
+                    let mut blocks = vec![json!({"type": "text", "text": message.content})];
+                    blocks.extend(images);
+                    results
+                        .push(json!({"type": "tool_result", "tool_use_id": id, "content": blocks}));
+                }
             }
             _ => return Err(invalid("unsupported standard message role")),
         }

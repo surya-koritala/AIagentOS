@@ -1132,6 +1132,11 @@ pub struct Config {
     /// executable path and the domain policy. See `docs/COMPUTER_CONTROL.md`.
     #[serde(default)]
     pub browser: crate::browser::BrowserSettings,
+    /// Desktop control (`ui_*` tools): off unless enabled here, with the
+    /// application allow-list, the session mode and the vision grounding
+    /// provider. See `docs/COMPUTER_CONTROL.md`.
+    #[serde(default)]
+    pub desktop: crate::desktop::DesktopSettings,
     /// Permission profile assigned to agents created by the CLI. Drives both
     /// the syscall-gate capability set (`caps_for_profile`) and the resource
     /// broker's MAC-style access rules. Defaults to "standard" (read/write/
@@ -1510,6 +1515,7 @@ impl Default for Config {
             max_browse_chars: default_max_browse_chars(),
             web_search_url: None,
             browser: crate::browser::BrowserSettings::default(),
+            desktop: crate::desktop::DesktopSettings::default(),
             permission_profile: default_permission_profile(),
             budgets: BudgetConfig::default(),
             memory: crate::context::MemoryConfig::default(),

@@ -300,6 +300,7 @@ impl LlmProviderAdapter for AzureOpenAiAdapter {
 
     fn translate_from_provider(&self, value: &serde_json::Value) -> Option<StandardMessage> {
         Some(StandardMessage {
+            attachments: Vec::new(),
             role: value.get("role")?.as_str()?.to_string(),
             content: value
                 .get("content")

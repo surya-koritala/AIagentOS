@@ -23,7 +23,7 @@
 
 use serde::{Deserialize, Serialize};
 
-/// What a browser action does, in increasing order of severity.
+/// What a browser or desktop action does, in increasing order of severity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ActionClass {
@@ -51,6 +51,16 @@ pub enum ActionClass {
     Delete,
     /// Spends money.
     Pay,
+    /// Confirms a file-chooser dialog that writes or replaces a file
+    /// (desktop control).
+    FileDialogWrite,
+    /// Changes an operating-system setting (desktop control).
+    SystemSettings,
+    /// Installs, removes or updates software (desktop control).
+    Install,
+    /// Sends keystrokes or text to a terminal emulator: command execution
+    /// outside the sandbox (desktop control).
+    TerminalInput,
     /// The element or page could not be described. Treated as consequential.
     Unknown,
 }
@@ -71,6 +81,10 @@ impl ActionClass {
             Self::AccountChange => "account_change",
             Self::Delete => "delete",
             Self::Pay => "pay",
+            Self::FileDialogWrite => "file_dialog_write",
+            Self::SystemSettings => "system_settings",
+            Self::Install => "install",
+            Self::TerminalInput => "terminal_input",
             Self::Unknown => "unknown",
         }
     }
@@ -89,6 +103,10 @@ impl ActionClass {
             Self::AccountChange,
             Self::Delete,
             Self::Pay,
+            Self::FileDialogWrite,
+            Self::SystemSettings,
+            Self::Install,
+            Self::TerminalInput,
             Self::Unknown,
         ]
         .into_iter()
@@ -575,7 +593,20 @@ pub fn normalize_label(text: &str) -> String {
     normalized
 }
 
-fn keyword_matches(normalized: &str, keyword: &str) -> bool {
+/// Keywords of the browser rule `id`, shared with the desktop classifier so
+/// both surfaces recognise the same consequential wording. Empty for an
+/// unknown id.
+pub fn rule_keywords(id: &str) -> &'static [&'static str] {
+    ACTION_RULES
+        .iter()
+        .find(|rule| rule.id == id)
+        .map_or(&[], |rule| rule.keywords)
+}
+
+/// Whether `keyword` occurs in `normalized` (see [`normalize_label`]) on a
+/// word boundary; single words of five or more letters also match as a word
+/// prefix.
+pub fn keyword_matches(normalized: &str, keyword: &str) -> bool {
     let keyword = normalize_label(keyword);
     let keyword = keyword.trim_end();
     if keyword.trim().is_empty() {

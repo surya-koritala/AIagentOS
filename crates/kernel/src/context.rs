@@ -24,9 +24,9 @@ mod clone_store;
 pub mod consolidation;
 #[path = "context/fact_index.rs"]
 pub(crate) mod fact_index;
-mod run_receipts;
 #[path = "context/memory_store.rs"]
 pub mod memory_store;
+mod run_receipts;
 #[path = "context/shared_spills.rs"]
 mod shared_spills;
 pub use branching::{

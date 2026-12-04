@@ -10,6 +10,10 @@ moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
 
+- wasmtime 49.0.7 → 51.0.1 for RUSTSEC-2026-0633 to 0643 and 0646 to 0648
+  (published 2026-12-04; the 49 line has no patched release). It pulls in
+  zstd 0.14 and the matching cranelift, wasm-encoder and wit crates. Only the
+  optional `wasm` kernel feature uses it.
 - `ui_locate` coordinates: the grounding request states the image size and
   one coordinate convention, and replies are converted to pixels in one
   place. New `[desktop.grounding] coordinate_format` (`auto`, the default,

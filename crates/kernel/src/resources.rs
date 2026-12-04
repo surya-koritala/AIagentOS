@@ -79,8 +79,15 @@ pub(crate) fn provider_target_spec(
             Some(ProviderTargetSpec::Argument("url"))
         }
         (ResourceType::Network, "search") => Some(ProviderTargetSpec::Constant("web:search")),
-        (ResourceType::Browser, "navigate" | "click" | "type" | "read") => {
-            Some(ProviderTargetSpec::Argument("url"))
+        (ResourceType::Browser, "navigate") => Some(ProviderTargetSpec::Argument("url")),
+        (ResourceType::Browser, operation)
+            if crate::browser::BROWSER_OPERATIONS
+                .iter()
+                .any(|(name, _)| *name == operation) =>
+        {
+            // Element and page operations act on the agent's own open page;
+            // which element is bound into the request by the kernel.
+            Some(ProviderTargetSpec::Constant("browser:page"))
         }
         (ResourceType::Application, "launch") => Some(ProviderTargetSpec::Argument("command")),
         (ResourceType::Application, "install" | "uninstall") => {
@@ -482,6 +489,9 @@ pub struct ResourceBrokerImpl {
     /// File checkpoint store. When installed, the prior state of every
     /// workspace path a changing operation touches is recorded before it runs.
     checkpoints: std::sync::OnceLock<Arc<crate::file_checkpoints::CheckpointStore>>,
+    /// Set once the kernel has registered its own confined browser provider.
+    /// Until then a browser request from a non-trusted sandbox fails closed.
+    confined_browser: std::sync::atomic::AtomicBool,
 }
 
 /// Longest a `run_command` may run; also the default. The container backend
@@ -802,6 +812,7 @@ impl ResourceBrokerImpl {
             path_policy: std::sync::OnceLock::new(),
             web: Arc::new(crate::web::WebToolsConfig::default()),
             checkpoints: std::sync::OnceLock::new(),
+            confined_browser: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -812,6 +823,14 @@ impl ResourceBrokerImpl {
         store: Arc<crate::file_checkpoints::CheckpointStore>,
     ) {
         let _ = self.checkpoints.set(store);
+    }
+
+    /// Declare that the registered browser provider confines itself (private
+    /// profile, egress proxy applying the browser domain policy), so browser
+    /// requests from non-trusted sandboxes may reach it. The kernel calls
+    /// this for its own provider only.
+    pub(crate) fn mark_browser_confined(&self) {
+        self.confined_browser.store(true, Ordering::Release);
     }
 
     /// Install the per-path policy consulted by composite filesystem tools.
@@ -887,6 +906,16 @@ impl ResourceBrokerImpl {
                 "path".into(),
                 serde_json::Value::String(resolved.to_string()),
             );
+            let isolation = manager
+                .isolation_level(actual)
+                .map_err(|_| ResourceError::OperationFailed("Sandbox denied".into()))?;
+            Ok(Some((actual, isolation)))
+        } else if request.resource_type == ResourceType::Browser {
+            // The browser is confined by the browser subsystem itself: a
+            // private profile outside the workspace tree and an egress proxy
+            // that applies the browser domain policy to all of its traffic.
+            // The sandbox's own URL allowlist (ports 80/443, per-request
+            // pinning) is for the kernel's HTTP client and does not apply.
             let isolation = manager
                 .isolation_level(actual)
                 .map_err(|_| ResourceError::OperationFailed("Sandbox denied".into()))?;
@@ -1050,6 +1079,7 @@ impl ResourceBrokerImpl {
             Some((_, ref isolation))
                 if request.resource_type == ResourceType::Browser
                     && *isolation != IsolationLevel::Trusted
+                    && !self.confined_browser.load(Ordering::Acquire)
         ) {
             self.permission_system.log_action(
                 request.agent_id,

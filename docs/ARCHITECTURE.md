@@ -135,6 +135,7 @@ which CI verifies against every public kernel module.
 | `syscall_server`, `mcp`, `mcp_server`; experimental `syscall_interface` | Versioned JSON/TLS ABI and MCP; numbered prototype outside v1 | `syscall-vfs`, `wire-protocol` |
 | `agentpkg`, `package`, `agent_package`, `marketplace`, `agent_hub`, `tool_registry_share` | apt-like packages and registry | `package-trust` |
 | `execution` | resumable think→act→observe loop | `turn-checkpoints` |
+| `browser` | Device class with a pluggable low-level driver (as `drivers/input`): per-agent browser sessions, action classifier, egress proxy. The DevTools driver lives in `resources::cdp`. See [COMPUTER_CONTROL.md](COMPUTER_CONTROL.md) | `tool-governance` |
 | `connector`, `memory_manager`, `models` | LLM/model/retrieval backends | `llm-memory-backends` |
 | `database` | Durable external data access helper | `durable-state` |
 | `github`, `vision`, `voice` | External and multimodal providers | `resource-providers` |

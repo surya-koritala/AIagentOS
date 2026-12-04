@@ -1816,7 +1816,13 @@ impl AgentExecutor {
             }
 
             turn.tool_calls_made += 1;
-            let arguments = tool_call.arguments.to_string();
+            // Observers (events, receipts, telemetry) see the arguments with
+            // secret values replaced by digests.
+            let arguments = self.tool_registry.display_arguments(
+                self.agent_id,
+                &tool_call.name,
+                &tool_call.arguments,
+            );
             let arguments_digest = crate::resources::opaque_identity(arguments.as_bytes());
             self.emit(StreamEvent::ToolCallStarted {
                 name: tool_call.name.clone(),

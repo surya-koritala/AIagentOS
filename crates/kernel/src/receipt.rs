@@ -1004,6 +1004,16 @@ impl TurnObserver for TurnTap {
                             }
                             _ => None,
                         });
+                // Browser results lead with the kernel's action class.
+                let browser_action_class = crate::browser::action_class_of_result(result);
+                let approval_used = approval_used.or_else(|| {
+                    (decision == "allowed"
+                        && receipt.executed
+                        && browser_action_class
+                            .and_then(crate::browser::ActionClass::from_label)
+                            .is_some_and(crate::browser::ActionClass::is_consequential))
+                    .then(|| "user".to_string())
+                });
                 if let Some(spans) = &self.spans {
                     spans.tool_finished(ToolSpanData {
                         call_id: &receipt.call_id,
@@ -1012,6 +1022,7 @@ impl TurnObserver for TurnTap {
                         required_capabilities: &required_capabilities,
                         approval_used: approval_used.as_deref(),
                         result_preview: result,
+                        browser_action_class,
                     });
                 }
                 let mut state = self.lock();

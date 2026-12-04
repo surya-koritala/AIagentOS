@@ -32,6 +32,42 @@ moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
     run a turn in which only read-only tools execute.
   - Receipts now populate `files_changed` and gain `mode` (`normal` |
     `dry_run`) and per-tool `executed`; older receipts still verify.
+- Browser control over the DevTools protocol (#483) with the browser part of
+  the consequential-action policy (#486). Verified with an in-process fake
+  driver and with a real headless Chromium against local mock pages only:
+  **no live model has driven the browser and no public site was visited**.
+  - Ten tools, outside the core set and offered only while a browser is
+    available: `browser_navigate`, `browser_back`, `browser_snapshot`,
+    `browser_read`, `browser_wait`, `browser_screenshot` (read-only) and
+    `browser_click`, `browser_type`, `browser_select`, `browser_press`.
+    Elements are addressed by refs from the accessibility snapshot, never by
+    coordinates. Tabs, upload and download tools are not shipped.
+  - Off by default. It needs a build with the new `browser` feature
+    (`starlings-cli`, `starlings-resources`), `[browser] enabled = true`, a
+    Chromium named by `[browser] executable` or
+    `STARLINGS_BROWSER_EXECUTABLE` (never downloaded), and a MAC rule allowing
+    the `browser` action for the profile. Otherwise the tools answer
+    `browser unavailable`.
+  - One browser per agent with a private profile outside the workspace,
+    closed with the agent, its sandbox, or after an idle timeout. The domain
+    policy (`allowed_hosts`, `denied_hosts`, `allowed_ports`; `EgressPolicy`
+    semantics) is enforced by a per-session loopback egress proxy that all
+    browser traffic must use, so it covers redirects and subresources.
+  - Every click, type, select and key press is classified from the element
+    and its form (`read`, `input`, `navigate`, `submit`, `send`, `download`,
+    `upload`, `secret_entry`, `account_change`, `delete`, `pay`, `unknown`).
+    Classes above `submit` need an exact, single-use approval bound to the
+    element's role and name and the page host; an element that changed is
+    refused. The class is in the tool result, the audit log, the tool span
+    (`starlings.browser.action_class`) and the receipt. Text typed into
+    secret fields is redacted from the execution stream.
+  - Changed: browser tool declarations with classified operations no longer
+    carry a static `user` approval; the registry decides per call and
+    requires `CAP_EXEC` for operations that act on a page. The `standard`
+    profile gains the Browser resource rule (previously `elevated` only) and
+    `read-only` gains its read-only operations; MAC still denies by default.
+  - See `docs/COMPUTER_CONTROL.md`. Two rig tasks (`requires = ["browser"]`)
+    are defined but always skipped: the rig has no browser fixture yet.
 - Signed run receipts (#480) and OpenTelemetry GenAI spans (#481). Verified
   with scripted in-process providers and local mock collectors only: **no live
   model run and no real collector has been exercised**.

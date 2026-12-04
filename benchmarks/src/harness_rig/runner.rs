@@ -147,6 +147,15 @@ pub fn unmet_requirement(task: &Task, options: &RunOptions) -> Option<String> {
             );
         }
     }
+    if task.requires.iter().any(|req| req == "browser") {
+        // The rig installs no browser driver and serves no fixture site, so
+        // browser tasks cannot run yet. They are kept as the task definitions
+        // a browser-enabled rig would use.
+        return Some(
+            "requires browser control: the rig has no browser driver or fixture site yet (see docs/COMPUTER_CONTROL.md)"
+                .to_string(),
+        );
+    }
     None
 }
 

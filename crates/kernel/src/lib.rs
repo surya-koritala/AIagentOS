@@ -7,6 +7,7 @@ pub mod agent;
 pub mod agent_package;
 pub mod agent_struct;
 pub mod auth;
+pub mod browser;
 pub mod budget;
 pub mod cfs;
 pub mod cgroups;
@@ -1152,6 +1153,7 @@ pub struct AgentKernelImpl {
     pub connector: Arc<AgentConnectorImpl>,
     pub resource_broker: Arc<ResourceBrokerImpl>,
     pub tool_registry: Arc<ToolRegistry>,
+    browser: Arc<crate::browser::BrowserManager>,
     pub tool_vfs: crate::vfs::ToolVfs,
     /// Signed, tenant-scoped package supply chain backed by the same durable
     /// SQLite boundary as agents, auth, quotas, and operator state.
@@ -1580,6 +1582,7 @@ impl AgentKernelImpl {
             .resource_broker
             .web_config()
             .set_search_url(web_search_url);
+        kernel.configure_browser(config.browser.clone());
         Ok(kernel)
     }
 
@@ -1733,6 +1736,18 @@ impl AgentKernelImpl {
         // git (git_commit/git_diff), and file-editing (edit/create/delete_file)
         // sets. Interior mutability (#10) lets these land on the Arc directly.
         let tool_registry = Arc::new(ToolRegistry::with_default_toolset());
+        // Browser control: the kernel-side provider and action classifier.
+        // It answers "browser unavailable" until an entry point installs a
+        // driver (`install_browser_driver`) and the operator enables it.
+        let browser =
+            crate::browser::BrowserManager::new(sandbox_manager.clone(), observability.clone());
+        resource_broker
+            .register_provider(Box::new(crate::browser::BrowserResourceProvider::new(
+                browser.clone(),
+            )))
+            .expect("built-in browser provider registration must be unique");
+        resource_broker.mark_browser_confined();
+        tool_registry.set_call_assessor(browser.clone());
         // Composite filesystem tools (grep/glob/apply_patch) ask the gate's
         // MAC engine about every file they touch below the authorized root.
         resource_broker.set_path_policy(syscall_gate.clone());
@@ -1756,6 +1771,7 @@ impl AgentKernelImpl {
             connector,
             resource_broker,
             tool_registry,
+            browser,
             tool_vfs: crate::vfs::ToolVfs::default(),
             package_registry,
             quota_clock,
@@ -2103,6 +2119,56 @@ impl AgentKernelImpl {
         // foreign-scoped names perform registry and gate lookups before the
         // generic unavailable result is produced.
         registered & namespace_visible
+    }
+
+    /// The kernel's browser subsystem.
+    pub fn browser(&self) -> &Arc<crate::browser::BrowserManager> {
+        &self.browser
+    }
+
+    /// Install the low-level browser driver (for example
+    /// `resources::cdp::ChromiumDriver`). Browser tools are offered to models
+    /// once a driver is installed, browser use is enabled, and the configured
+    /// executable exists.
+    pub fn install_browser_driver(&self, driver: Arc<dyn crate::browser::BrowserDriver>) {
+        self.browser.install_driver(driver);
+        self.tool_registry
+            .set_offer_browser_tools(self.browser.availability().is_ok());
+    }
+
+    /// Apply operator browser settings (`[browser]`): enablement, executable
+    /// and domain policy.
+    pub fn configure_browser(&self, settings: crate::browser::BrowserSettings) {
+        self.browser.configure(settings);
+        self.tool_registry
+            .set_offer_browser_tools(self.browser.availability().is_ok());
+    }
+
+    /// What the kernel would do with one browser element action right now:
+    /// the action class, the deciding rule and the element it resolves to.
+    /// A local UI shows this when asking the user to approve the call with
+    /// [`approve_tool_call`](Self::approve_tool_call). Nothing is granted or
+    /// executed.
+    pub fn browser_action_preview(
+        &self,
+        agent_id: AgentId,
+        tool_name: &str,
+        arguments: &serde_json::Value,
+    ) -> Result<serde_json::Value, KernelError> {
+        let prepared = self
+            .tool_registry
+            .prepare_execution(agent_id, tool_name, arguments)
+            .map_err(KernelError::Policy)?;
+        prepared
+            .request
+            .parameters
+            .get(crate::browser::ACTION_CONTEXT_PARAMETER)
+            .cloned()
+            .ok_or_else(|| {
+                KernelError::Policy(format!(
+                    "tool '{tool_name}' is not a classified browser action"
+                ))
+            })
     }
 
     /// Grant one exact, single-use tool approval from a trusted in-process
@@ -3840,6 +3906,8 @@ impl AgentKernelImpl {
             }
         }
 
+        // The agent's browser dies with its sandbox.
+        self.browser.close_agent(agent_id).await;
         if let Some(sandbox_id) = self.sandbox_manager.get_sandbox_for_agent(agent_id) {
             if let Err(error) = self.sandbox_manager.destroy_sandbox(sandbox_id) {
                 failures.push(format!("sandbox cleanup failed for {agent_id}: {error}"));
@@ -6106,6 +6174,8 @@ impl AgentKernelImpl {
     /// Graceful shutdown — persist all agent states, terminate sessions.
     pub async fn shutdown(&self) -> Result<Vec<AgentId>, KernelError> {
         let _ = self.event_tx.send(KernelEvent::ShutdownInitiated);
+        // Close every agent browser and delete its profile.
+        self.browser.shutdown().await;
 
         let mut stopped = Vec::new();
         let mut failures = Vec::new();

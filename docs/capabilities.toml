@@ -57,12 +57,27 @@ maturity = "integrated"
 release = "v1.0"
 tracking_issue = 472
 kernel_modules = ["skills", "supervisor"]
-source_paths = ["crates/harness/src/lib.rs", "crates/harness/src/orchestrator.rs", "crates/harness/src/subagent.rs", "crates/harness/src/workspace.rs", "crates/kernel/src/supervisor.rs", "crates/kernel/src/syscall_gate/run_mode.rs", "crates/cli/src/orchestrate.rs", "docs/HARNESS.md", "crates/kernel/src/skills.rs", "crates/kernel/src/skills/format.rs", "crates/kernel/src/syscall_gate/skill_scope.rs", "crates/cli/src/skill_commands.rs", "docs/SKILLS.md"]
-public_entry_points = ["crates/cli/src/main.rs::run_orchestrated"]
+source_paths = ["crates/harness/src/lib.rs", "crates/harness/src/orchestrator.rs", "crates/harness/src/subagent.rs", "crates/harness/src/workspace.rs", "crates/kernel/src/supervisor.rs", "crates/kernel/src/syscall_gate/run_mode.rs", "crates/cli/src/orchestrate.rs", "crates/cli/src/session.rs", "docs/HARNESS.md", "crates/kernel/src/skills.rs", "crates/kernel/src/skills/format.rs", "crates/kernel/src/syscall_gate/skill_scope.rs", "crates/cli/src/skill_commands.rs", "docs/SKILLS.md"]
+public_entry_points = ["crates/cli/src/session.rs::run_turn", "crates/harness-server/src/hub.rs::ConversationHub"]
 runtime_call_paths = ["crates/harness/src/orchestrator.rs::Orchestrator::handle", "crates/kernel/src/supervisor.rs::AgentKernelImpl::spawn_supervised_agent", "crates/kernel/src/syscall_gate/run_mode.rs::SyscallGate::approve_plan"]
 test_evidence = ["crates/harness/tests/suite/flow.rs", "crates/harness/tests/suite/subagents.rs", "crates/harness/tests/suite/session_files.rs", "crates/cli/tests/orchestrate.rs", "tests/src/os_enforcement.rs", "tests/src/gate_adversarial_props.rs", "crates/kernel/src/skills/tests.rs", "tests/src/skills.rs", "crates/cli/tests/skill_commands.rs"]
 platforms = ["linux", "macos", "windows"]
-limitations = ["Tested only with a scripted in-process model: no live model has been run, so prompt quality, triage accuracy, structured-output reliability, cost and latency are unknown. Replies are parsed from fenced JSON with one repair retry; router JSON-schema output is not used. The run-mode lockdown and plan approval are enforced in the syscall gate and covered by gate tests, but have had no independent security review. The harness does not wait out rate limits, the CLI is the only surface, and a run cannot be resumed across CLI invocations. Skills (#478, docs/SKILLS.md) are managed only by local starlingsctl commands, their turn restriction is applied by the agent executor rather than for direct wire or MCP callers, and declared network hosts are recorded but not separately enforced. Tests have been run on Linux only."]
+limitations = ["Tested only with a scripted in-process model: no live model has been run, so prompt quality, triage accuracy, structured-output reliability, cost and latency are unknown. Replies are parsed from fenced JSON with one repair retry; router JSON-schema output is not used. The run-mode lockdown and plan approval are enforced in the syscall gate and covered by gate tests, but have had no independent security review. The orchestrator is hosted per thread by the conversation hub (see conversation-protocol); a plan approval left pending is lost when the hosting process restarts and the run is resumed with `--conversation`. Skills (#478, docs/SKILLS.md) are managed only by local starlingsctl commands, their turn restriction is applied by the agent executor rather than for direct wire or MCP callers, and declared network hosts are recorded but not separately enforced. Tests have been run on Linux only."]
+
+[[capability]]
+id = "conversation-protocol"
+title = "Conversation protocol: threads, turns, items and server requests, with an ACP agent"
+owner = "userland"
+maturity = "integrated"
+release = "v1.0"
+tracking_issue = 488
+kernel_modules = ["conversation"]
+source_paths = ["crates/kernel/src/conversation.rs", "crates/harness-server/src/hub.rs", "crates/harness-server/src/turn.rs", "crates/harness-server/src/local.rs", "crates/sdk/src/conversation.rs", "crates/sdk/src/parity.rs", "crates/cli/src/session.rs", "crates/cli/src/acp/mod.rs", "crates/cli/src/acp/schema.rs", "crates/tui/src/conversation.rs", "docs/PROTOCOL.md", "docs/ACP.md", "docs/PARITY.md"]
+public_entry_points = ["crates/sdk/src/conversation.rs::ThreadClient", "crates/harness-server/src/hub.rs::ConversationHub", "crates/cli/src/acp/mod.rs::serve"]
+runtime_call_paths = ["crates/kernel/src/syscall_server.rs::dispatch", "crates/kernel/src/conversation.rs::authorize_answer", "crates/harness-server/src/hub.rs::ConversationHub", "crates/kernel/src/execution.rs::AgentExecutor"]
+test_evidence = ["crates/harness-server/tests/wire.rs", "crates/harness-server/tests/tui.rs", "crates/cli/tests/orchestrate.rs", "crates/cli/tests/acp.rs", "tests/src/surface_parity.rs", "scripts/tests/test_verify_wire_fixtures.py"]
+platforms = ["linux", "macos", "windows"]
+limitations = ["Tested only with a scripted in-process model: no live model has been run. The ACP agent targets protocol version 1 and is tested in process against the schema types in this repository; it has not been validated against a real ACP client. The desktop commands for turns are written but the desktop shell is not compiled in the default workspace run and the Svelte UI does not call them. Turns and pending server requests live in the hosting process: they survive a client reconnect, not a server restart. No agent- or service-scoped credential type exists on the wire, so the refusal of such a caller is covered through the roles that do exist (reader, other user, other tenant) and through the agent's own tool path. Steering applies to direct turns only. The orchestrator is not driven by a remote kernel client (`WireKernel`); it runs server-side only. Rewind and dry-run have no wire operation: only the `starlings` CLI reaches them (docs/PARITY.md). Tests have been run on Linux only."]
 
 [[capability]]
 id = "rust-coding-userland"

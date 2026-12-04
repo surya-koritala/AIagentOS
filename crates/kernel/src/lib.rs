@@ -19,6 +19,7 @@ pub mod config;
 pub mod connector;
 pub mod context;
 pub mod context_paging;
+pub mod conversation;
 pub mod custom_tools;
 pub mod data_inventory;
 pub mod database;
@@ -1265,6 +1266,11 @@ pub struct AgentKernelImpl {
     pending_user_questions: DashMap<AgentId, PendingUserQuestion>,
     /// Agents with a supervising orchestrator attached (see `supervisor.rs`).
     supervised_agents: dashmap::DashSet<AgentId>,
+    /// What the surface attached to each agent can answer (see
+    /// `conversation.rs`). Absent means headless.
+    agent_interaction: DashMap<AgentId, crate::conversation::AgentInteraction>,
+    /// User-space server of the conversation wire operations.
+    conversation_host: std::sync::OnceLock<Arc<dyn crate::conversation::ConversationHost>>,
     pub(crate) lifecycle_counters: crate::metrics::LifecycleCounters,
     /// Stable, bounded-cardinality request outcomes and latency. Correlation
     /// identifiers remain in trace spans and never become metric labels.
@@ -1875,6 +1881,8 @@ impl AgentKernelImpl {
             user_interactive: std::sync::atomic::AtomicBool::new(false),
             pending_user_questions: DashMap::new(),
             supervised_agents: dashmap::DashSet::new(),
+            agent_interaction: DashMap::new(),
+            conversation_host: std::sync::OnceLock::new(),
             lifecycle_counters: crate::metrics::LifecycleCounters::default(),
             request_telemetry: crate::telemetry::RequestTelemetry::default(),
             background_task_panics: std::sync::atomic::AtomicU64::new(0),
@@ -5495,7 +5503,9 @@ impl AgentKernelImpl {
             None => None,
         };
         self.scheduler.set_running(agent_id);
-        executor.set_user_interactive(self.user_interactive());
+        let interaction = self.agent_interaction(agent_id);
+        executor.set_user_interactive(self.user_interactive() || interaction.user_questions);
+        executor.set_approval_interactive(interaction.tool_approvals);
         executor.set_supervised(self.is_supervised(agent_id));
         executor.set_dry_run(self.dry_run(agent_id));
         let baseline = stored.checkpoint.clone();
@@ -6001,9 +6011,14 @@ impl AgentKernelImpl {
             )));
         }
         // Claim the question so two answers cannot both resume the turn.
+        // A pause that waits for a tool approval is decided through
+        // `answer_tool_approval`, never by a text answer.
         let Some((_, pending)) = self
             .pending_user_questions
-            .remove_if(&agent_id, |_, pending| pending.question.id == question_id)
+            .remove_if(&agent_id, |_, pending| {
+                pending.question.id == question_id
+                    && pending.question.tool != crate::execution::TOOL_APPROVAL_PAUSE
+            })
         else {
             return Err(KernelError::Policy(format!(
                 "agent {agent_id} has no pending user question '{question_id}'"
@@ -6271,7 +6286,9 @@ impl AgentKernelImpl {
             .await;
         executor.set_turn_observer(Some(audit.observer()));
         self.scheduler.set_running(agent_id);
-        executor.set_user_interactive(self.user_interactive());
+        let interaction = self.agent_interaction(agent_id);
+        executor.set_user_interactive(self.user_interactive() || interaction.user_questions);
+        executor.set_approval_interactive(interaction.tool_approvals);
         executor.set_supervised(self.is_supervised(agent_id));
         executor.set_dry_run(self.dry_run(agent_id));
         executor.set_turn_shape(shape);

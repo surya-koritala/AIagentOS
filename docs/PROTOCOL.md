@@ -24,7 +24,8 @@ invent a privileged operation outside it.
 | Rust SDK (`KernelClient`) | Canonical typed programmatic client | Covers the public wire contract and is the shared implementation boundary for first-party remote clients. |
 | `starlings-tui` | Focused interactive operator view | May expose a deliberate subset, but shared operations must match `starlingsctl` authorization, target identity, state, errors, and metrics. Missing breadth is not called parity. |
 | Tauri/Svelte desktop | Focused end-user/operator application | May expose a deliberate subset, but its backend must use `KernelClient`; shared operations follow the same security and state contract. |
-| `starlings` | Embedded single-agent developer shell | Not an operator client and not a feature-parity target. It hosts a kernel in-process for an interactive conversation. Administrative automation belongs in `starlingsctl`. |
+| `starlings` | Embedded single-agent developer shell | Not an operator client and not a feature-parity target. That statement is about administrative operations, which belong in `starlingsctl`; its conversation features are tracked in [PARITY.md](PARITY.md). It hosts a kernel in-process and drives it through the same conversation hub the server installs (it builds no executor of its own). |
+| `starlings acp` | Agent Client Protocol agent on stdio | Maps ACP sessions and prompts onto threads and turns; see [ACP.md](ACP.md). |
 | Raw JSON / MCP | Interoperability surfaces | Must match protocol authorization and typed failure semantics; they do not define first-party UX breadth. |
 
 “Parity” means behavioral parity for an operation a surface exposes, not an
@@ -346,6 +347,153 @@ request token is signalled cooperatively. The original stream ends with
 any provider delta is visible, retry and failover are suppressed to prevent
 duplicated output. A socket write failure drops the stream immediately; a
 silent disconnected peer is bounded by the per-frame inactivity timeout.
+
+## Conversation layer
+
+Protocol 2 adds a conversation layer on top of the message operations:
+threads, turns, typed items and server-initiated requests. The wire types are
+defined in `crates/kernel/src/conversation.rs`; the kernel authorizes every
+operation and routes it to a registered `ConversationHost`. The host is
+user space (`crates/harness-server`, `ConversationHub`), because an
+orchestrated turn runs `harness::Orchestrator` and the kernel crate must not
+depend on the harness. `starlings-server` installs the hub; a server without
+one answers every conversation operation with a typed error.
+
+Everything here has been exercised with a scripted in-process model only
+(`crates/harness-server/tests/wire.rs`). **No live model has been run.**
+
+### Threads
+
+A thread is a conversation with one agent, and `thread_id` is the agent's id.
+
+| Operation | Reply | Notes |
+|---|---|---|
+| `thread_start {agent_id?, title?, provider?, profile?}` | `thread` | Without `agent_id` a new agent is created in the caller's tenant. |
+| `thread_resume {thread_id}` | `thread` | The thread, its current turn and its pending server requests. |
+| `thread_fork {thread_id, title?}` | `thread` | A new agent that starts with a copy of the conversation. |
+| `thread_list` | `threads` | Threads visible to the caller. |
+| `thread_files_list {thread_id}` / `thread_files_read {thread_id, name}` | `thread_files` / `thread_file` | The orchestrator's session documents (`brief.md`, `plan.md`, ...). |
+
+### Turns
+
+| Operation | Reply | Notes |
+|---|---|---|
+| `turn_start {thread_id, turn_id, input, mode?, client?}` | stream of `turn_item` | Streams on this connection until `turn_completed`. A thread runs one turn at a time; a second `turn_start` is refused. |
+| `turn_attach {thread_id, turn_id, after_sequence?}` | stream of `turn_item` | Re-attach after a lost connection; items after `after_sequence` are sent again from the turn's bounded log. |
+| `turn_steer {thread_id, turn_id, text}` | `turn_control {accepted}` | Queues a user message for a running direct turn. An orchestrated turn takes feedback at its plan approval instead. |
+| `turn_interrupt {thread_id, turn_id}` | `turn_control {accepted}` | Stops a running or waiting turn. Pending requests are cancelled; a pending tool call does not run. |
+| `turn_status {thread_id}` | `turn_status` | State (`running`, `waiting_for_client`, `completed`), last sequence and stop reason. |
+
+A turn runs detached from the connection that started it. Steering,
+interrupts and answers are sent from a second authenticated connection,
+because the first is occupied by the stream. A silent stream carries
+`turn_keepalive` frames (no sequence number) every 20 seconds.
+
+`mode` is `direct` (default: the kernel's ordinary `send_message` path, so
+budgets, receipts, memory, the syscall gate and telemetry apply unchanged),
+`orchestrate` (the orchestrator plans) or `auto` (the orchestrator's triage
+decides). An orchestrated turn with empty input resumes the thread's run.
+
+`client` declares what the client can answer: `{user_questions,
+tool_approvals, plan_approvals}`, all `false` by default. The default is the
+headless behaviour that existed before this layer: questions go unanswered,
+a call that needs approval is refused, and a plan ends the turn at the report
+with stop reason `awaiting_approval` and nothing changed. The server pauses
+and asks only for the kinds the client declared.
+
+### Items
+
+Each `turn_item` carries `thread_id`, `turn_id`, a `sequence` starting at 0
+and one item, tagged by `type`:
+
+- every turn: `turn_started`, `agent_message_delta`, `agent_message`,
+  `tool_call_started`, `tool_call_completed` (with argument and result
+  digests and the gate decision), `context_pressure`, `steering_applied`,
+  `server_request`, `server_request_resolved`, `error`, `turn_completed`
+  (always last: stop reason, content, usage, receipt id);
+- orchestrated turns also: `mode_chosen`, `phase_changed`, `brief_updated`,
+  `plan_updated`, `file_updated`, `subagent_started`, `subagent_finished`,
+  `tool_denied`, `report`, `plan_approved`, `waiting` (a rate limit is being
+  waited out), `verifier_started`, `verified` (one verification: verdict and
+  checks), `repair_started`, `verification` (the final report's checks:
+  result, `verified`, `failed`, `not_verified`, `manual_checks` and the
+  verification summary; the result may be `failed`, in which case the stop
+  reason is still `completed` and the CLI exits with status 1).
+
+`reasoning` is defined but never emitted: the kernel stream does not carry
+provider reasoning today. An orchestrated turn spans several kernel turns, so
+its `turn_completed` has no single `receipt_id`; list the agent's receipts
+instead.
+
+Stop reasons: `completed`, `interrupted`, `failed`, `awaiting_approval`,
+`rejected`.
+
+### Server requests
+
+A `server_request` item asks the client for something and the turn waits in
+state `waiting_for_client`. It carries `request_id`, `created_at`,
+`timeout_ms`, `on_timeout` and a body tagged by `kind`:
+
+| Kind | Asked when | Valid answers | Default timeout | On timeout |
+|---|---|---|---|---|
+| `user_question` | the agent calls `ask_user`, or the orchestrator has questions | `answer {text}` | 30 minutes | `proceed_unanswered`: the agent is told nobody answered |
+| `tool_approval` | the gate needs an exact approval for one call | `approve`, `deny {reason?}` | 10 minutes | `deny` |
+| `plan_approval` | the orchestrator's plan needs a decision | `approve`, `request_changes {feedback}`, `reject` | 60 minutes | `leave_pending`: the turn ends `awaiting_approval`, nothing changed |
+
+Answer with `server_request_answer {thread_id, request_id, answer}`; the reply
+is `server_request_answered {request_id, resolution}` and the stream carries
+`server_request_resolved`. A request is resolved at most once: a second
+answer, or an answer after the timeout, is refused. An answer of the wrong
+shape for the request kind is refused.
+
+A tool approval grants the gate's exact, single-use approval for that call
+(agent, tool, argument digest) and the call then goes through
+`ToolRegistry::authorize_and_acquire_call` like any other. An identical call
+later in the turn asks again.
+
+A pending request survives a lost connection: `thread_resume` lists it, and
+`turn_attach` delivers the `server_request` item again. It does not survive a
+server restart, since turns live in the hosting process.
+
+### Who may answer
+
+`conversation::authorize_answer` is the single rule:
+
+- the trusted system caller (an open loopback server or the shared-secret
+  operator) may answer anything;
+- a tenant principal must hold at least the `user` role, be in the turn's
+  tenant, and be the user who started the turn unless it is a tenant
+  administrator;
+- a turn the system operator started is answered only by the system operator;
+- a tool whose declaration requires `administrator` approval is approved only
+  by an administrator or the system caller.
+
+Refusals are `authorization_denied`. An agent cannot approve its own call:
+agents hold no wire credential, `server_request_answer` is not a tool, and
+`approve_tool_call` remains absent from the wire and from MCP. The wire has
+three roles (`admin`, `user`, `read_only`) and **no agent- or service-scoped
+credential type**, so "a token scoped as an agent without operator rights" is
+covered by the roles that exist: the tests refuse a read-only credential,
+another user of the same tenant, a credential of another tenant, a tenant
+credential on an operator's turn, and an agent that tries to reach the
+approval through its tools
+(`only_the_turn_owner_or_a_tenant_admin_may_approve_a_tool_call`,
+`a_tenant_credential_cannot_answer_a_turn_the_operator_started`,
+`an_agent_cannot_approve_its_own_call`).
+
+### SDK
+
+`starlings_sdk::ThreadClient` wraps two connections (stream and control):
+`start` / `resume` / `fork`, `start_turn(input, options) -> TurnStream`,
+`attach_turn`, `steer`, `interrupt`, `status`, `answer_question`, `approve`,
+`deny`, `request_changes`, `reject`, `files`, `read_file`. `TurnStream::next`
+yields `TurnEvent::Item` and `TurnEvent::Request`. `KernelClient` keeps every
+existing method and gains the same operations one call at a time.
+
+The orchestrator is hosted server-side only. A `WireKernel` that would let a
+remote client run the orchestrator against the wire was not built: it would
+need plan approval, run mode and supervised spawning exposed as wire
+operations, which widens what a wire credential can do.
 
 ## Errors
 
@@ -731,11 +879,11 @@ distributed kernel.
 Versioned fixtures:
 
 - `protocol/v1/error.json`
-- `protocol/v1/requests.json` (all 84 v1 operations)
+- `protocol/v1/requests.json` (all 100 v1 operations)
 - `protocol/v2/hello.json`
 - `protocol/v2/typed-error.json`
 - `protocol/v2/describe-protocol-request.json`
-- `protocol/v2/requests.json` (all 115 v2 operations)
+- `protocol/v2/requests.json` (all 144 v2 operations)
 - `protocol/v2/send-message-stream.json`
 - `protocol/v2/stream-event.json`
 - `protocol/v2/stream-completed.json`

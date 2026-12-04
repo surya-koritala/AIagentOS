@@ -54,6 +54,19 @@ V2_ONLY_OPERATIONS = {
     "set_node_profile",
     "storage_backup_status",
     "storage_data_inventory",
+    # Conversation layer (kept together; see wire_contract.rs).
+    "thread_start",
+    "thread_resume",
+    "thread_fork",
+    "thread_list",
+    "turn_start",
+    "turn_attach",
+    "turn_steer",
+    "turn_interrupt",
+    "turn_status",
+    "server_request_answer",
+    "thread_files_list",
+    "thread_files_read",
 }
 
 

@@ -41,7 +41,13 @@ pub enum StreamEvent {
     /// A text token from the LLM.
     Token(String),
     /// A tool call is starting.
-    ToolCallStarted { name: String, arguments: String },
+    /// `call_id` is the provider's tool call id; the matching
+    /// [`ToolCallResult`](Self::ToolCallResult) carries it in its receipt.
+    ToolCallStarted {
+        call_id: String,
+        name: String,
+        arguments: String,
+    },
     /// A tool call completed. `result` is a display preview (the first 200
     /// characters); `receipt` describes the whole call.
     ToolCallResult {
@@ -62,6 +68,18 @@ pub enum StreamEvent {
         id: String,
         question: String,
         choices: Vec<String>,
+    },
+    /// The gate refused a tool call because it needs an exact approval, a
+    /// surface that can answer approvals is attached, and the turn is pausing
+    /// until that call is approved or denied (see
+    /// [`AgentKernelImpl::answer_tool_approval`](crate::AgentKernelImpl::answer_tool_approval)).
+    /// `id` is the tool call id. Never emitted for a headless turn, which
+    /// reports the denial to the model instead.
+    ToolApprovalRequested {
+        id: String,
+        tool: String,
+        arguments: String,
+        policy: crate::tools::ApprovalPolicy,
     },
     /// Execution complete.
     Done(AgentOutput),
@@ -101,6 +119,30 @@ pub struct UserQuestion {
     /// The tool call's full arguments as JSON text.
     #[serde(default)]
     pub arguments: String,
+    /// For a tool-approval pause (`tool` is [`TOOL_APPROVAL_PAUSE`]): the tool
+    /// whose call is waiting. Empty otherwise.
+    #[serde(default)]
+    pub target_tool: String,
+    /// For a tool-approval pause: the approval level the tool's declaration
+    /// requires.
+    #[serde(default)]
+    pub approval_policy: Option<crate::tools::ApprovalPolicy>,
+}
+
+/// [`UserQuestion::tool`] of a pause that waits for a tool approval rather
+/// than for an answer.
+pub const TOOL_APPROVAL_PAUSE: &str = "tool_approval";
+
+/// The decision on a tool call that paused its turn for approval.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToolApprovalDecision {
+    /// The exact call was approved; the kernel holds a single-use grant for it.
+    Approved,
+    /// The call was refused. `reason` is shown to the model.
+    Denied {
+        /// Why, in the approver's words; may be empty.
+        reason: String,
+    },
 }
 
 /// Longest answer accepted for a user question, in bytes.
@@ -476,6 +518,14 @@ pub enum TurnResult {
     Paused(GenerationCheckpoint),
 }
 
+/// What became of one tool call.
+enum ToolExecution {
+    /// The call ran or was refused; the text goes to the model.
+    Done(Box<ToolOutcome>),
+    /// The gate wants an approval and a surface is attached to give one.
+    NeedsApproval(crate::tools::ApprovalPolicy),
+}
+
 /// Output from the agent execution loop.
 #[derive(Debug, Clone)]
 pub struct AgentOutput {
@@ -636,6 +686,13 @@ pub struct AgentExecutor {
     /// `ask_parent` and `spawn_agent` calls. When false those tools answer
     /// headlessly.
     supervised: bool,
+    /// Whether a surface is attached that can approve or deny tool calls.
+    /// When false (the default) a call that needs approval is reported to
+    /// the model as denied, exactly as before.
+    approval_interactive: bool,
+    /// Decisions supplied for tool calls that paused for approval, keyed by
+    /// tool call id. A call listed here is never asked about again.
+    approval_decisions: std::collections::HashMap<String, ToolApprovalDecision>,
     /// Answers supplied for paused `ask_user` calls, keyed by tool call id.
     user_answers: std::collections::HashMap<String, String>,
     /// The question the current pause is waiting on, until the kernel takes it.
@@ -730,6 +787,8 @@ impl AgentExecutor {
             user_interactive: false,
             supervised: false,
             user_answers: std::collections::HashMap::new(),
+            approval_interactive: false,
+            approval_decisions: std::collections::HashMap::new(),
             pending_user_question: None,
             messages: vec![StandardMessage::system(&system_prompt)],
             cancel_token: CancellationToken::new(),
@@ -1303,6 +1362,32 @@ impl AgentExecutor {
         self.supervised = supervised;
     }
 
+    /// Declare whether a surface is attached that can approve or deny tool
+    /// calls. With one attached, a call the gate refuses with
+    /// `ApprovalRequired` pauses the turn instead of being reported to the
+    /// model as denied.
+    pub fn set_approval_interactive(&mut self, interactive: bool) {
+        self.approval_interactive = interactive;
+    }
+
+    /// Record the decision on a tool call that paused for approval. The call
+    /// is made again when the turn resumes: an approved call consumes the
+    /// kernel's single-use grant, a denied call is reported to the model.
+    pub fn supply_approval_decision(&mut self, call_id: &str, decision: ToolApprovalDecision) {
+        self.approval_decisions
+            .insert(call_id.to_string(), decision);
+    }
+
+    /// Close the tool calls a paused turn left open, so the conversation is
+    /// well formed for the next turn, and persist it. Used when a pause is
+    /// abandoned instead of answered.
+    pub fn abandon_pending_tool_calls(&mut self, reason: &str) -> Result<(), KernelError> {
+        let pending = self.pending_tool_calls();
+        self.skip_tool_calls(&pending, reason);
+        self.pending_user_question = None;
+        self.save_conversation()
+    }
+
     /// Record the user's answer to a paused `ask_user` call. The answer
     /// becomes that call's tool result when the turn is resumed.
     pub fn supply_user_answer(&mut self, question_id: &str, answer: &str) {
@@ -1372,6 +1457,7 @@ impl AgentExecutor {
             choices,
             tool: operation,
             arguments: tool_call.arguments.to_string(),
+            ..UserQuestion::default()
         })
     }
 
@@ -1952,6 +2038,7 @@ impl AgentExecutor {
                     tool_call.name, malformed.error, malformed.raw
                 );
                 self.emit(StreamEvent::ToolCallStarted {
+                    call_id: tool_call.id.clone(),
                     name: tool_call.name.clone(),
                     arguments: malformed.raw.clone(),
                 })
@@ -2007,9 +2094,13 @@ impl AgentExecutor {
                 &tool_call.arguments,
             );
             let arguments_digest = crate::resources::opaque_identity(arguments.as_bytes());
+            // A call resumed after an approval pause is announced again (the
+            // resumed segment has its own receipt and trace); stream
+            // consumers pair the events by `call_id`.
             self.emit(StreamEvent::ToolCallStarted {
+                call_id: tool_call.id.clone(),
                 name: tool_call.name.clone(),
-                arguments,
+                arguments: arguments.clone(),
             })
             .await;
             let started = std::time::Instant::now();
@@ -2019,9 +2110,35 @@ impl AgentExecutor {
                 executed,
                 files_changed,
                 dry_run,
-            } = self
-                .execute_tool_step(tool_call, turn.tool_calls_made)
-                .await;
+            } = match self
+                .execute_tool_or_ask(tool_call, turn.tool_calls_made)
+                .await
+            {
+                ToolExecution::Done(outcome) => *outcome,
+                ToolExecution::NeedsApproval(policy) => {
+                    // Pause at this tool boundary with the call still open.
+                    // It is made again, once, when the turn resumes with a
+                    // decision.
+                    turn.tool_calls_made -= 1;
+                    self.emit(StreamEvent::ToolApprovalRequested {
+                        id: tool_call.id.clone(),
+                        tool: tool_call.name.clone(),
+                        arguments: arguments.clone(),
+                        policy,
+                    })
+                    .await;
+                    self.pending_user_question = Some(UserQuestion {
+                        id: tool_call.id.clone(),
+                        question: format!("Approve this call to '{}'?", tool_call.name),
+                        choices: vec!["approve".into(), "deny".into()],
+                        tool: TOOL_APPROVAL_PAUSE.into(),
+                        arguments,
+                        target_tool: tool_call.name.clone(),
+                        approval_policy: Some(policy),
+                    });
+                    return Ok(BatchOutcome::Paused(Box::new(self.pause(turn).await)));
+                }
+            };
             self.dry_run_calls.extend(dry_run);
             let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
             self.emit(StreamEvent::ToolCallResult {
@@ -2606,15 +2723,65 @@ impl AgentExecutor {
         &self,
         tool_call: &crate::connector::ToolCall,
     ) -> (String, ToolGateDecision) {
-        let outcome = self.execute_tool_step(tool_call, 1).await;
-        (outcome.result, outcome.decision)
+        match self.execute_tool_or_ask(tool_call, 1).await {
+            ToolExecution::Done(outcome) => (outcome.result, outcome.decision),
+            ToolExecution::NeedsApproval(policy) => {
+                let denial = crate::syscall_gate::GateDenial::ApprovalRequired {
+                    tool: tool_call.name.clone(),
+                    policy,
+                };
+                (
+                    format!(
+                        "Tool '{}' denied by kernel: {}",
+                        tool_call.name,
+                        crate::tools::ToolAuthorizationError::Denied(denial.clone())
+                    ),
+                    ToolGateDecision::Denied {
+                        reason: crate::tools::ToolAuthorizationError::Denied(denial).to_string(),
+                    },
+                )
+            }
+        }
     }
 
+    /// [`execute_tool`](Self::execute_tool), except that a call the gate
+    /// refuses for want of an approval is handed back as
+    /// [`ToolExecution::NeedsApproval`] when a surface that can answer is
+    /// attached and the call has not been decided yet.
+    async fn execute_tool_or_ask(
+        &self,
+        tool_call: &crate::connector::ToolCall,
+        step_index: usize,
+    ) -> ToolExecution {
+        if let Some(ToolApprovalDecision::Denied { reason }) =
+            self.approval_decisions.get(&tool_call.id)
+        {
+            let reason = if reason.trim().is_empty() {
+                "the user denied this call".to_string()
+            } else {
+                format!("the user denied this call: {}", reason.trim())
+            };
+            return ToolExecution::Done(Box::new(ToolOutcome::denied(
+                format!(
+                    "Tool '{}' was not executed: {reason}. Do not retry it unchanged.",
+                    tool_call.name
+                ),
+                reason,
+            )));
+        }
+        match self.execute_tool_step(tool_call, step_index).await {
+            Ok(outcome) => ToolExecution::Done(Box::new(outcome)),
+            Err(policy) => ToolExecution::NeedsApproval(policy),
+        }
+    }
+
+    /// Run one tool call through the gate. `Err(policy)` means the gate
+    /// asked for an approval this turn is able to wait for.
     async fn execute_tool_step(
         &self,
         tool_call: &crate::connector::ToolCall,
         step_index: usize,
-    ) -> ToolOutcome {
+    ) -> Result<ToolOutcome, crate::tools::ApprovalPolicy> {
         // Dry-run turn: a changing call (or one to an unknown tool) is judged
         // by the gate's decision function and never reaches a provider.
         if self.dry_run && self.tool_registry.is_read_only(&tool_call.name) != Some(true) {
@@ -2643,7 +2810,7 @@ impl AgentExecutor {
                 "note": "not executed",
             })
             .to_string();
-            return ToolOutcome {
+            return Ok(ToolOutcome {
                 result,
                 decision,
                 executed: false,
@@ -2654,7 +2821,7 @@ impl AgentExecutor {
                     resource: verdict.resource,
                     would: verdict.would,
                 }),
-            };
+            });
         }
 
         // Resolve action, capabilities, and resource using the binding's
@@ -2684,13 +2851,26 @@ impl AgentExecutor {
                         .collect::<Vec<_>>()
                         .join(", ")
                 );
-                return ToolOutcome::denied(message, "tool not found".into());
+                return Ok(ToolOutcome::denied(message, "tool not found".into()));
             }
             Err(error) => {
-                return ToolOutcome::denied(
+                if let crate::tools::ToolAuthorizationError::Denied(
+                    crate::syscall_gate::GateDenial::ApprovalRequired { policy, .. },
+                ) = &error
+                {
+                    // Ask only once per call: a decided call that is still
+                    // refused (for example the grant did not match) is
+                    // reported like any other denial.
+                    if self.approval_interactive
+                        && !self.approval_decisions.contains_key(&tool_call.id)
+                    {
+                        return Err(*policy);
+                    }
+                }
+                return Ok(ToolOutcome::denied(
                     format!("Tool '{}' denied by kernel: {error}", tool_call.name),
                     error.to_string(),
-                )
+                ));
             }
         };
 
@@ -2710,13 +2890,13 @@ impl AgentExecutor {
                 } else {
                     serde_json::json!({"answered": true, "answer": answer}).to_string()
                 };
-                return ToolOutcome {
+                return Ok(ToolOutcome {
                     result,
                     decision: ToolGateDecision::Allowed,
                     executed: true,
                     files_changed: Vec::new(),
                     dry_run: None,
-                };
+                });
             }
         }
 
@@ -2768,13 +2948,13 @@ impl AgentExecutor {
             }
         };
 
-        ToolOutcome {
+        Ok(ToolOutcome {
             result,
             decision: ToolGateDecision::Allowed,
             executed: true,
             files_changed: scope.take_changes(),
             dry_run: None,
-        }
+        })
     }
 
     /// Record the turn's taint, and publish it with the conversation to the

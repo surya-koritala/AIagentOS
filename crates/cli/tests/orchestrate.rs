@@ -1,20 +1,24 @@
-//! The terminal loops of `starlings --orchestrate`, against a real kernel and
-//! a scripted in-process model (no network, no live model).
+//! The terminal loops of `starlings` and `starlings --orchestrate`: the CLI's
+//! turn front end over the in-process conversation hub, against a real
+//! kernel and a scripted in-process model (no network, no live model).
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use harness::state::{OrchestratorCommand, Outcome, RunResult};
-use harness::{AutoApprove, HarnessConfig, InProcessKernel, Orchestrator};
+use harness::{AutoApprove, HarnessConfig};
+use harness_server::{ConversationHub, HubConfig};
 use kernel::connector::{
     LlmProviderAdapter, LlmResponse, LlmSession, LlmUsage, ProviderCapabilities, ProviderType,
     StandardMessage, ToolCall, ToolDefinition,
 };
+use kernel::conversation::{StopReason, TurnMode};
 use kernel::{AgentConfig, AgentKernelImpl, ConnectorError, Priority, ProviderId};
 use serde_json::{json, Value};
-use starlings_cli::orchestrate::{run_headless, run_interactive, EXIT_APPROVAL_NEEDED};
+use starlings_cli::orchestrate::EXIT_APPROVAL_NEEDED;
+use starlings_cli::session::{run_turn, Terminal, TurnReport};
+use tokio::sync::Notify;
 
 struct Scripted(ProviderId);
 
@@ -72,6 +76,15 @@ fn reply(messages: &[StandardMessage]) -> (String, Vec<ToolCall>) {
             }],
         ),
         phase if phase.starts_with("step ") => fenced(json!({"status": "done", "summary": "ok"})),
+        "" if prompt.contains("write the draft") && tool_results == 0 => (
+            String::new(),
+            vec![ToolCall {
+                id: "call_draft".into(),
+                name: "write_file".into(),
+                arguments: json!({"path": "draft.txt", "content": "draft"}),
+                malformed: None,
+            }],
+        ),
         _ => ("plain".into(), Vec::new()),
     }
 }
@@ -149,12 +162,18 @@ impl LlmProviderAdapter for Scripted {
     }
 }
 
-async fn orchestrator(config: HarnessConfig) -> (Orchestrator, PathBuf, tempfile::TempDir) {
-    let dir = tempfile::tempdir().unwrap();
-    let workspace = dir.path().join("workspace");
-    std::fs::create_dir_all(&workspace).unwrap();
+struct Session {
+    kernel: Arc<AgentKernelImpl>,
+    hub: ConversationHub,
+    thread: kernel::AgentId,
+    workspace: PathBuf,
+    data: PathBuf,
+    _dir: Option<tempfile::TempDir>,
+}
+
+fn kernel_at(data: &std::path::Path) -> Arc<AgentKernelImpl> {
     let mut kernel_config = kernel::config::Config {
-        data_dir: dir.path().join("data"),
+        data_dir: data.to_path_buf(),
         ..kernel::config::Config::default()
     };
     // The tests are not about the rate limiter; see docs/HARNESS.md.
@@ -165,6 +184,26 @@ async fn orchestrator(config: HarnessConfig) -> (Orchestrator, PathBuf, tempfile
     kernel
         .register_provider(Arc::new(Scripted("scripted".into())))
         .unwrap();
+    kernel
+}
+
+fn hub_on(kernel: &Arc<AgentKernelImpl>, config: HarnessConfig) -> ConversationHub {
+    ConversationHub::install(
+        kernel,
+        HubConfig {
+            default_provider: "scripted".into(),
+            harness: config,
+            ..HubConfig::default()
+        },
+    )
+}
+
+async fn session(config: HarnessConfig) -> Session {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let data = dir.path().join("data");
+    let kernel = kernel_at(&data);
     let agent = kernel
         .create_agent_full(AgentConfig {
             name: "cli-agent".into(),
@@ -184,34 +223,78 @@ async fn orchestrator(config: HarnessConfig) -> (Orchestrator, PathBuf, tempfile
         .await
         .unwrap()
         .id;
-    let port = Arc::new(InProcessKernel::new(kernel));
-    let orchestrator = Orchestrator::attach(port, agent, config, None)
-        .await
-        .unwrap();
-    (orchestrator, workspace, dir)
+    let hub = hub_on(&kernel, config);
+    hub.start_thread(Some(agent), None).await.unwrap();
+    Session {
+        kernel,
+        hub,
+        thread: agent,
+        workspace,
+        data,
+        _dir: Some(dir),
+    }
 }
 
-fn request(text: &str) -> OrchestratorCommand {
-    OrchestratorCommand::Request {
-        text: text.into(),
-        mode: None,
-    }
+/// Run one headless turn (`-c` / pipe mode): nobody answers.
+async fn headless(session: &Session, input: &str, mode: TurnMode) -> (TurnReport, String) {
+    let mut out = Vec::new();
+    let mut progress = Vec::new();
+    let mut terminal = Terminal {
+        read_line: None,
+        out: &mut out,
+        progress: &mut progress,
+        interrupt: Arc::new(Notify::new()),
+    };
+    let report = run_turn(&session.hub, session.thread, input, mode, &mut terminal)
+        .await
+        .unwrap();
+    let text = report.headless_text();
+    (report, text)
+}
+
+/// Run one interactive turn with these typed lines. Returns the report, the
+/// text shown, the prompts read, and the progress lines.
+async fn interactive(
+    session: &Session,
+    input: &str,
+    mode: TurnMode,
+    lines: &[&str],
+) -> (TurnReport, String, Vec<String>, String) {
+    let mut lines: VecDeque<String> = lines.iter().map(|line| line.to_string()).collect();
+    let mut prompts = Vec::new();
+    let mut read_line = |prompt: &str| {
+        prompts.push(prompt.to_string());
+        lines.pop_front()
+    };
+    let mut out = Vec::new();
+    let mut progress = Vec::new();
+    let report = {
+        let mut terminal = Terminal {
+            read_line: Some(&mut read_line),
+            out: &mut out,
+            progress: &mut progress,
+            interrupt: Arc::new(Notify::new()),
+        };
+        run_turn(&session.hub, session.thread, input, mode, &mut terminal)
+            .await
+            .unwrap()
+    };
+    let mut text = String::from_utf8(out).unwrap();
+    text.push_str(&report.outcome.content);
+    (report, text, prompts, String::from_utf8(progress).unwrap())
 }
 
 #[tokio::test]
 async fn headless_run_reports_the_plan_and_exits_needing_approval() {
-    let (mut orchestrator, workspace, _dir) = orchestrator(HarnessConfig::default()).await;
-    let mut out = Vec::new();
-    let code = run_headless(&mut orchestrator, "add a note", &mut out)
-        .await
-        .unwrap();
-    let text = String::from_utf8(out).unwrap();
-    assert_eq!(code, EXIT_APPROVAL_NEEDED);
+    let session = session(HarnessConfig::default()).await;
+    let (report, text) = headless(&session, "add a note", TurnMode::Auto).await;
+    assert_eq!(report.exit_code(), EXIT_APPROVAL_NEEDED);
+    assert_eq!(report.outcome.stop_reason, StopReason::AwaitingApproval);
     assert!(text.contains("== Report (plan version 1) =="), "{text}");
     assert!(text.contains("[CHANGES STATE, pending] s2"));
     assert!(text.contains("Approval needed: plan version 1"));
     assert!(text.contains("Nothing was changed"));
-    assert!(!workspace.join("notes.txt").exists());
+    assert!(!session.workspace.join("notes.txt").exists());
 }
 
 #[tokio::test]
@@ -220,13 +303,9 @@ async fn headless_run_with_auto_approve_finishes_with_status_zero() {
         auto_approve: AutoApprove::Always,
         ..HarnessConfig::default()
     };
-    let (mut orchestrator, workspace, _dir) = orchestrator(config).await;
-    let mut out = Vec::new();
-    let code = run_headless(&mut orchestrator, "add a note", &mut out)
-        .await
-        .unwrap();
-    let text = String::from_utf8(out).unwrap();
-    assert_eq!(code, 0, "{text}");
+    let session = session(config).await;
+    let (report, text) = headless(&session, "add a note", TurnMode::Auto).await;
+    assert_eq!(report.exit_code(), 0, "{text}");
     assert!(text.contains("== Final report =="));
     assert!(text.contains("Verification: verified"), "{text}");
     let done = text
@@ -236,75 +315,186 @@ async fn headless_run_with_auto_approve_finishes_with_status_zero() {
         .unwrap_or_default();
     assert!(done.contains("c1 — the note exists"), "{text}");
     assert_eq!(
-        std::fs::read_to_string(workspace.join("notes.txt")).unwrap(),
+        std::fs::read_to_string(session.workspace.join("notes.txt")).unwrap(),
         "hello"
     );
 }
 
-/// Run the interactive loop with these typed lines.
-async fn interactive(
-    orchestrator: &mut Orchestrator,
-    lines: &[&str],
-) -> (Outcome, String, Vec<String>) {
-    let mut lines: VecDeque<String> = lines.iter().map(|line| line.to_string()).collect();
-    let mut prompts = Vec::new();
-    let mut read_line = |prompt: &str| {
-        prompts.push(prompt.to_string());
-        lines.pop_front()
-    };
-    let mut out = Vec::new();
-    let outcome = run_interactive(
-        orchestrator,
-        request("add a note"),
-        &mut read_line,
-        &mut out,
-    )
-    .await
-    .unwrap();
-    (outcome, String::from_utf8(out).unwrap(), prompts)
-}
-
 #[tokio::test]
 async fn interactive_run_asks_reports_and_waits_for_a_clear_decision() {
-    let (mut orchestrator, workspace, _dir) = orchestrator(HarnessConfig::default()).await;
+    let session = session(HarnessConfig::default()).await;
     // Answer the question by number, fumble the approval twice, then approve.
-    let (outcome, text, prompts) = interactive(&mut orchestrator, &["1", "yes", "c", "a"]).await;
+    let (report, text, prompts, progress) = interactive(
+        &session,
+        "add a note",
+        TurnMode::Auto,
+        &["1", "yes", "c", "a"],
+    )
+    .await;
     assert!(text.contains("? Short or long wording?"));
     assert!(text.contains("1) short"));
     assert!(text.contains("== Approval needed: plan version 1 =="));
+    assert!(text.contains("s2 — write the note"), "{text}");
     assert!(text.contains("'yes' is ambiguous here"));
     assert!(text.contains("say what should change"));
     assert_eq!(prompts.len(), 4);
-    let Outcome::Finished { report } = outcome else {
-        panic!("expected the run to finish");
-    };
-    assert_eq!(report.result, RunResult::Completed);
+    assert_eq!(report.outcome.stop_reason, StopReason::Completed);
+    assert_eq!(report.verification.as_deref(), Some("completed"));
+    assert_eq!(report.exit_code(), 0);
     assert!(text.contains("== Final report =="));
+    assert!(progress.contains("Plan version 1 approved."), "{progress}");
     assert_eq!(
-        std::fs::read_to_string(workspace.join("notes.txt")).unwrap(),
+        std::fs::read_to_string(session.workspace.join("notes.txt")).unwrap(),
         "hello"
     );
 }
 
 #[tokio::test]
 async fn interactive_change_request_shows_a_new_plan_and_reject_changes_nothing() {
-    let (mut orchestrator, workspace, _dir) = orchestrator(HarnessConfig::default()).await;
-    let (outcome, text, _) =
-        interactive(&mut orchestrator, &["2", "c use a different name", "r"]).await;
+    let session = session(HarnessConfig::default()).await;
+    let (report, text, _, _) = interactive(
+        &session,
+        "add a note",
+        TurnMode::Auto,
+        &["2", "c use a different name", "r"],
+    )
+    .await;
     assert!(text.contains("== Report (plan version 1) =="));
     assert!(text.contains("== Report (plan version 2) =="));
-    let Outcome::Finished { report } = outcome else {
-        panic!("expected the run to finish");
-    };
-    assert_eq!(report.result, RunResult::Rejected);
-    assert!(!workspace.join("notes.txt").exists());
+    assert_eq!(report.outcome.stop_reason, StopReason::Rejected);
+    assert_eq!(report.verification.as_deref(), Some("rejected"));
+    assert!(!session.workspace.join("notes.txt").exists());
 }
 
 #[tokio::test]
 async fn end_of_input_at_the_approval_prompt_leaves_the_plan_unapproved() {
-    let (mut orchestrator, workspace, _dir) = orchestrator(HarnessConfig::default()).await;
-    let (outcome, text, _) = interactive(&mut orchestrator, &["short"]).await;
-    assert!(matches!(outcome, Outcome::NeedsApproval { .. }));
+    let session = session(HarnessConfig::default()).await;
+    let (report, text, _, _) =
+        interactive(&session, "add a note", TurnMode::Auto, &["short"]).await;
+    assert!(report.undecided);
+    assert_eq!(report.outcome.stop_reason, StopReason::Interrupted);
     assert!(text.contains("the plan stays unapproved"));
-    assert!(!workspace.join("notes.txt").exists());
+    assert!(!session.workspace.join("notes.txt").exists());
+
+    // `/resume` (an empty orchestrated turn) shows the same plan again, and
+    // approving it then carries it out.
+    let (report, text, prompts, _) = interactive(&session, "", TurnMode::Auto, &["a"]).await;
+    assert!(
+        text.contains("== Approval needed: plan version 1 =="),
+        "{text}"
+    );
+    assert_eq!(prompts, ["approve/changes/reject › "]);
+    assert_eq!(report.outcome.stop_reason, StopReason::Completed);
+    assert_eq!(
+        std::fs::read_to_string(session.workspace.join("notes.txt")).unwrap(),
+        "hello"
+    );
+}
+
+/// `starlings --orchestrate --conversation <ID>`: a headless run leaves a
+/// plan waiting, the process exits, and a later process resumes the same
+/// conversation and approves it.
+#[tokio::test]
+async fn an_orchestrated_conversation_resumes_in_a_new_process() {
+    let mut first = session(HarnessConfig::default()).await;
+    let (report, _) = headless(&first, "add a note", TurnMode::Auto).await;
+    assert_eq!(report.exit_code(), EXIT_APPROVAL_NEEDED);
+    let thread = first.thread;
+    let workspace = first.workspace.clone();
+    let data = first.data.clone();
+    let dir = first._dir.take();
+    first.hub.shutdown().await;
+    drop(first);
+
+    // A new kernel on the same data directory, as a new process would boot.
+    let kernel = kernel_at(&data);
+    let hub = hub_on(&kernel, HarnessConfig::default());
+    // What `--conversation <ID>` does: attach the thread to the stored agent.
+    let info = hub.start_thread(Some(thread), None).await.unwrap();
+    assert_eq!(info.thread_id, thread.to_string());
+    let resumed = Session {
+        kernel,
+        hub,
+        thread,
+        workspace: workspace.clone(),
+        data,
+        _dir: dir,
+    };
+    let (report, text, _, _) = interactive(&resumed, "", TurnMode::Auto, &["a"]).await;
+    assert!(text.contains("== Approval needed: plan version"), "{text}");
+    assert_eq!(report.outcome.stop_reason, StopReason::Completed, "{text}");
+    assert_eq!(
+        std::fs::read_to_string(workspace.join("notes.txt")).unwrap(),
+        "hello"
+    );
+    assert!(resumed.kernel.get_agent_status(thread).is_ok());
+}
+
+/// The plain session is the same runtime: a direct turn through the hub.
+#[tokio::test]
+async fn a_plain_prompt_is_a_direct_turn_on_the_kernel_path() {
+    let session = session(HarnessConfig::default()).await;
+    let (report, text) = headless(&session, "say something", TurnMode::Direct).await;
+    assert_eq!(report.exit_code(), 0);
+    assert_eq!(text, "plain\n");
+    // The kernel wrote the run receipt: this was `send_message`, not an
+    // executor private to the CLI.
+    assert!(report.outcome.receipt_id.is_some());
+    let receipts = session
+        .kernel
+        .list_receipts(session.thread, &kernel::receipt::ReceiptRange::default())
+        .unwrap();
+    assert_eq!(receipts.len(), 1);
+}
+
+/// `--dry-run` on the hub path: the kernel judges the changing call and does
+/// not run it.
+#[tokio::test]
+async fn a_dry_run_turn_through_the_hub_changes_nothing() {
+    let session = session(HarnessConfig::default()).await;
+    session.kernel.set_dry_run(session.thread, true);
+    let (report, _) = headless(&session, "write the draft", TurnMode::Direct).await;
+    assert_eq!(report.exit_code(), 0);
+    assert!(!session.workspace.join("draft.txt").exists());
+
+    session.kernel.set_dry_run(session.thread, false);
+    let (report, _) = headless(&session, "write the draft", TurnMode::Direct).await;
+    assert_eq!(report.exit_code(), 0);
+    assert_eq!(
+        std::fs::read_to_string(session.workspace.join("draft.txt")).unwrap(),
+        "draft"
+    );
+}
+
+/// What `/checkpoints` and `/undo` do in the REPL: the kernel's rewind API
+/// on the conversation of the hub's own turn.
+#[tokio::test]
+async fn a_change_made_through_the_hub_is_checkpointed_and_undone() {
+    let session = session(HarnessConfig::default()).await;
+    let (report, _) = headless(&session, "write the draft", TurnMode::Direct).await;
+    assert_eq!(report.exit_code(), 0);
+    assert!(session.workspace.join("draft.txt").exists());
+
+    let conversation = session
+        .kernel
+        .agent_conversation_id(session.thread)
+        .await
+        .unwrap();
+    let checkpoints = session
+        .kernel
+        .list_checkpoints(session.thread, Some(&conversation));
+    assert_eq!(checkpoints.len(), 1, "{checkpoints:?}");
+    session
+        .kernel
+        .undo_last_step(
+            session.thread,
+            Some(&conversation),
+            kernel::file_checkpoints::RewindOptions {
+                force: false,
+                preview: false,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(!session.workspace.join("draft.txt").exists());
 }

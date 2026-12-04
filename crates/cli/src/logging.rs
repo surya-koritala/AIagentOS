@@ -15,12 +15,30 @@ use tracing_subscriber::EnvFilter;
 /// startup; a second call is ignored (so it never panics if something already
 /// set a global subscriber).
 pub fn init_logging() {
+    init(false)
+}
+
+/// Like [`init_logging`], but every line goes to standard error. Used where
+/// standard output carries a protocol (`starlings acp`).
+#[allow(dead_code)] // `starlings-server` includes this file and does not use it.
+pub fn init_logging_to_stderr() {
+    init(true)
+}
+
+fn init(stderr: bool) {
     // Default to `info` when RUST_LOG is unset or unparseable.
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
 
     let json = matches!(log_format().as_deref(), Some("json") | Some("JSON"));
 
-    if json {
+    if stderr {
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_target(false)
+            .with_ansi(false)
+            .with_writer(std::io::stderr)
+            .try_init();
+    } else if json {
         let _ = tracing_subscriber::fmt()
             .json()
             .with_env_filter(filter)

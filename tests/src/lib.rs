@@ -145,4 +145,7 @@ mod client_conformance;
 mod client_metrics_parity;
 
 #[cfg(test)]
+mod surface_parity;
+
+#[cfg(test)]
 mod skills;

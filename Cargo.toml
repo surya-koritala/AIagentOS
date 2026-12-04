@@ -9,6 +9,7 @@ members = [
     "crates/tui",
     "crates/coding-agent",
     "crates/harness",
+    "crates/harness-server",
     "tests",
     "examples",
     "benchmarks",

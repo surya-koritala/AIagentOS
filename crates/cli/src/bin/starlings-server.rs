@@ -286,6 +286,20 @@ async fn main() {
     // Background scheduler observer. Durable fixed-epoch quota needs no timer.
     let _runtime = kernel.start_runtime();
 
+    // The conversation layer (`thread_*`, `turn_*`, server requests) is
+    // served by a user-space host: it runs each thread's turns, including
+    // the orchestrator, on this kernel. Without it those operations answer
+    // "unavailable"; everything else on the wire is unaffected.
+    match harness_server::HubConfig::from_config(&config) {
+        Ok(hub_config) => {
+            harness_server::ConversationHub::install(&kernel, hub_config);
+        }
+        Err(error) => {
+            eprintln!("starlings-server: invalid [orchestrator] configuration: {error}");
+            std::process::exit(1);
+        }
+    }
+
     // Optional Prometheus scrape endpoint. Only started when explicitly
     // configured, so the default deployment opens no extra port. Shares the
     // same kernel Arc, so the exposition is always live.

@@ -3490,6 +3490,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "chrono",
+ "coding-agent",
  "futures",
  "proptest",
  "rusqlite",
@@ -6698,11 +6699,13 @@ dependencies = [
  "serde_json",
  "starlings-adapters",
  "starlings-harness",
+ "starlings-harness-server",
  "starlings-kernel",
  "starlings-resources",
  "starlings-sdk",
  "tempfile",
  "tokio",
+ "tokio-util",
  "tracing",
  "tracing-subscriber",
  "uuid",
@@ -6727,6 +6730,27 @@ dependencies = [
  "tokio",
  "tokio-util",
  "toml 1.1.6+spec-1.1.0",
+ "uuid",
+]
+
+[[package]]
+name = "starlings-harness-server"
+version = "0.4.0-rc.1"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "dashmap",
+ "proptest",
+ "serde",
+ "serde_json",
+ "starlings-harness",
+ "starlings-kernel",
+ "starlings-sdk",
+ "starlings-tui",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tracing",
  "uuid",
 ]
 
@@ -7153,6 +7177,7 @@ dependencies = [
  "serde",
  "serde_json",
  "starlings-cli",
+ "starlings-harness-server",
  "starlings-kernel",
  "starlings-sdk",
  "tauri",

@@ -42,6 +42,9 @@ use tokio::net::ToSocketAddrs;
 
 // Re-export the kernel wire types that appear in this crate's public API, so
 // SDK consumers can name them without depending on the kernel directly.
+pub use conversation::{
+    ThreadClient, ThreadStartOptions, TurnEvent, TurnOptions, TurnOutcome, TurnStream,
+};
 pub use kernel::auth::{ApiKeyDescriptor, IssuedApiKey, Role, Tenant, User};
 pub use kernel::cloning::CloneResult;
 pub use kernel::cluster_control::{
@@ -52,6 +55,10 @@ pub use kernel::cluster_control::{
     NodeAvailability, NodeControlAudit, NodeControlStatus, NodeIdentity, NodeProfile,
 };
 pub use kernel::context::{ContextPressureStats, DeletionReceipt};
+pub use kernel::conversation::{
+    ClientCapabilities, ServerRequest, ServerRequestAnswer, ServerRequestBody, StopReason,
+    ThreadFile, ThreadInfo, TimeoutPolicy, TurnItem, TurnMode, TurnState, TurnStatus, TurnUsage,
+};
 pub use kernel::data_inventory::{DataInventoryEntry, StorageDataInventory};
 pub use kernel::init_system::{ServiceHistoryEntry, ServiceRuntimeInfo};
 pub use kernel::operator_control::{OperatorTunable, OperatorTunableAudit};
@@ -131,6 +138,8 @@ pub struct ReservedAgentIdentity {
 }
 
 pub mod cluster;
+pub mod conversation;
+pub mod parity;
 pub mod patterns;
 
 pub use cluster::{
@@ -3943,6 +3952,11 @@ fn safe_to_replay_after_reconnect(call: &Syscall) -> bool {
     matches!(
         call,
         Syscall::ListAgents
+            | Syscall::ThreadResume { .. }
+            | Syscall::ThreadList
+            | Syscall::TurnStatus { .. }
+            | Syscall::ThreadFilesList { .. }
+            | Syscall::ThreadFilesRead { .. }
             | Syscall::GetAgentStatus { .. }
             | Syscall::WaitAgent { .. }
             | Syscall::ListGenerationCheckpoints { .. }

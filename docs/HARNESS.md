@@ -154,6 +154,10 @@ look, then write the note
 - 2026-01-01T10:02:15Z — step: s1 ended as Done
 ```
 
+`findings.md` is cleared when a new request is planned; `decisions.md` and
+`log.md` are the conversation's history and keep growing. Plan versions keep
+counting across requests in a conversation.
+
 (The examples show the shape. The exact wording of each line is whatever
 `SessionDoc::body` renders; the JSON block is the contract.)
 

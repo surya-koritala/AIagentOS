@@ -351,11 +351,15 @@ impl Orchestrator {
                 self.retire_children().await;
                 let history = std::mem::take(&mut self.state.history);
                 let phase = self.state.phase;
+                // Plan versions keep counting within a conversation, so a
+                // version names one plan only.
+                let plan_version = self.state.plan_version;
                 self.state = OrchestratorState {
                     phase,
                     history,
                     request: text,
                     mode,
+                    plan_version,
                     ..OrchestratorState::default()
                 };
                 self.shared.port.revoke_approval(self.shared.agent);
@@ -557,6 +561,16 @@ impl Orchestrator {
                 to: Phase::Final,
             });
             return self.save();
+        }
+        // Findings belong to one request; decisions and the log are the
+        // conversation's history and are kept.
+        if self
+            .shared
+            .workspace
+            .read::<Findings>()?
+            .is_some_and(|findings| !findings.items.is_empty())
+        {
+            self.write(&Findings::default()).await?;
         }
         self.shared
             .workspace

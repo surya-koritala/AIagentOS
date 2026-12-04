@@ -598,12 +598,23 @@ impl SandboxManagerImpl {
                         "untrusted sandbox workspace must be owned by the service user".into(),
                     ));
                 }
-                if !existed || metadata.mode() & 0o077 != 0 {
+                // A directory this call created, and the private managed
+                // workspace, are made owner-only. A directory that already
+                // existed outside the managed root is the user's (typically
+                // the directory the CLI was started in): its permissions are
+                // never changed, only reported when others may write to it.
+                if !existed || (managed_workspace && metadata.mode() & 0o077 != 0) {
                     std::fs::set_permissions(
                         &config.workspace_dir,
                         std::fs::Permissions::from_mode(0o700),
                     )
                     .map_err(|error| SandboxError::CreationFailed(error.to_string()))?;
+                } else if metadata.mode() & 0o022 != 0 {
+                    tracing::warn!(
+                        workspace = %config.workspace_dir.display(),
+                        mode = format!("{:o}", metadata.mode() & 0o777),
+                        "the workspace is writable by other users; its permissions are left as they are"
+                    );
                 }
             }
             let workspace = std::fs::canonicalize(&config.workspace_dir)
@@ -3965,7 +3976,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn existing_owned_workspace_is_hardened_before_use() {
+    fn an_existing_user_workspace_keeps_its_permissions() {
         use std::os::unix::fs::PermissionsExt;
 
         let mgr = SandboxManagerImpl::new();
@@ -3982,8 +3993,22 @@ mod tests {
             .unwrap()
             .permissions()
             .mode();
-        assert_eq!(mode & 0o077, 0);
+        assert_eq!(
+            mode & 0o777,
+            0o755,
+            "a pre-existing directory is not chmodded"
+        );
 
+        mgr.destroy_sandbox(sid).unwrap();
+        std::fs::remove_dir_all(&config.workspace_dir).unwrap();
+
+        // A directory the sandbox creates itself is owner-only.
+        let sid = mgr.create_sandbox(uuid::Uuid::new_v4(), &config).unwrap();
+        let mode = std::fs::metadata(&config.workspace_dir)
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o077, 0);
         mgr.destroy_sandbox(sid).unwrap();
         std::fs::remove_dir_all(config.workspace_dir).unwrap();
     }

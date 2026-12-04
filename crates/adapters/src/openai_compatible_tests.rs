@@ -175,6 +175,11 @@ async fn discovery_reads_glyd_model_as_typed_with_max_model_len() {
     assert!(info.capabilities.reasoning_content);
     let session = adapter.create_session().await.unwrap();
     assert_eq!(session.model_info().unwrap().context_window, Some(4096));
+    // Later sessions reuse the listing; an explicit listing refreshes it.
+    assert_eq!(adapter.model_info("Qwen/Qwen3.5-9B:linnet").await, info);
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    adapter.list_models().await.unwrap();
+    assert_eq!(server.received_requests().await.unwrap().len(), 2);
 }
 
 #[tokio::test]

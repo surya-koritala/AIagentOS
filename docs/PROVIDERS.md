@@ -125,8 +125,10 @@ field is the first of:
 3. **Default**: what the adapter assumes for its API family.
 
 `source` records which layer supplied the model's values (`configured`,
-`discovered` or `default`). Discovery runs when an agent's session is opened,
-is bounded to five seconds, and is never fatal: a missing, failing, slow or
+`discovered` or `default`). Discovery runs when an agent's session is opened
+(an OpenAI-compatible adapter keeps the first successful listing for later
+sessions; `starlings models` always asks again), is bounded to five seconds,
+and is never fatal: a missing, failing, slow or
 malformed listing falls back to configured and default values and is logged.
 
 | Endpoint | Request | Context window read from | Other fields read |

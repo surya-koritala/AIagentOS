@@ -525,6 +525,16 @@ impl LlmProviderAdapter for OpenAiCompatibleAdapter {
     }
 
     async fn model_info(&self, model_id: &str) -> ModelInfo {
+        // One listing per adapter: a gateway's catalogue can be large, and
+        // every agent session asks. `list_models` always refreshes.
+        let already_discovered = self
+            .discovered
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some();
+        if already_discovered {
+            return self.effective(model_id);
+        }
         if let Err(error) = self.discover().await {
             tracing::warn!(
                 provider = %self.endpoint.provider_id,

@@ -132,7 +132,25 @@ pub struct ReceiptToolCall {
     /// Approval policy (`user` or `administrator`) whose single-use grant this
     /// call consumed. `None` when the tool needs no approval or did not run.
     pub approval_used: Option<String>,
+    /// Whether the tool binding ran. False for denied and unevaluated calls
+    /// and for every changing call of a dry-run turn, whose `decision` is
+    /// what the gate would have ruled.
+    #[serde(default = "default_executed")]
+    pub executed: bool,
 }
+
+fn default_executed() -> bool {
+    true
+}
+
+fn default_mode() -> String {
+    RECEIPT_MODE_NORMAL.to_string()
+}
+
+/// `mode` of a receipt for an ordinary turn.
+pub const RECEIPT_MODE_NORMAL: &str = "normal";
+/// `mode` of a receipt for a dry-run turn: no changing tool call executed.
+pub const RECEIPT_MODE_DRY_RUN: &str = "dry_run";
 
 /// How a run ended.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -247,8 +265,13 @@ pub struct RunReceipt {
     pub stop: ReceiptStop,
     /// Token usage and estimated cost.
     pub usage: ReceiptUsage,
-    /// Files the run changed. Empty when the tool layer did not report them.
+    /// Files the run changed, one entry per path: the digest before the
+    /// run's first change to it and after its last. Sorted by path. Empty
+    /// when the run changed no workspace file.
     pub files_changed: Vec<ReceiptFileChange>,
+    /// [`RECEIPT_MODE_NORMAL`] or [`RECEIPT_MODE_DRY_RUN`].
+    #[serde(default = "default_mode")]
+    pub mode: String,
     /// Position of this receipt in the agent's chain, starting at 1.
     pub sequence: u64,
     /// Hash of the agent's previous receipt; `None` for the first.
@@ -440,6 +463,11 @@ impl ReceiptSigner {
             key_id: self.key_id.clone(),
             public_key: self.key_pair.public_key().as_ref().to_vec(),
         }
+    }
+
+    /// Sign an already domain-separated message with the installation key.
+    pub(crate) fn sign_message(&self, message: &[u8]) -> signature::Signature {
+        self.key_pair.sign(message)
     }
 
     /// Sign a receipt under [`RECEIPT_SIGNING_DOMAIN`].
@@ -906,6 +934,8 @@ pub struct ReceiptRange {
 struct TapState {
     tool_calls: Vec<ReceiptToolCall>,
     tool_content: Vec<ReceiptToolContent>,
+    /// Net file changes of the turn, by path.
+    files_changed: std::collections::BTreeMap<String, ReceiptFileChange>,
     pending_arguments: Option<String>,
     stop: Option<TurnStop>,
     tool_call_tier: Option<crate::connector::ToolCallTier>,
@@ -921,6 +951,7 @@ pub(crate) struct TurnTap {
     tool_registry: Arc<crate::tools::ToolRegistry>,
     spans: Option<TurnSpans>,
     include_content: bool,
+    dry_run: bool,
 }
 
 impl TurnTap {
@@ -967,14 +998,28 @@ impl TurnObserver for TurnTap {
                             .collect()
                     })
                     .unwrap_or_default();
-                let approval_used = security.as_ref().and_then(|security| {
-                    match (decision, security.approval_policy) {
-                        ("allowed", crate::tools::ApprovalPolicy::User) => Some("user".to_string()),
-                        ("allowed", crate::tools::ApprovalPolicy::Administrator) => {
-                            Some("administrator".to_string())
-                        }
-                        _ => None,
-                    }
+                let approval_used =
+                    security
+                        .as_ref()
+                        .filter(|_| receipt.executed)
+                        .and_then(|security| match (decision, security.approval_policy) {
+                            ("allowed", crate::tools::ApprovalPolicy::User) => {
+                                Some("user".to_string())
+                            }
+                            ("allowed", crate::tools::ApprovalPolicy::Administrator) => {
+                                Some("administrator".to_string())
+                            }
+                            _ => None,
+                        });
+                // Browser results lead with the kernel's action class.
+                let browser_action_class = crate::browser::action_class_of_result(result);
+                let approval_used = approval_used.or_else(|| {
+                    (decision == "allowed"
+                        && receipt.executed
+                        && browser_action_class
+                            .and_then(crate::browser::ActionClass::from_label)
+                            .is_some_and(crate::browser::ActionClass::is_consequential))
+                    .then(|| "user".to_string())
                 });
                 if let Some(spans) = &self.spans {
                     spans.tool_finished(ToolSpanData {
@@ -984,6 +1029,7 @@ impl TurnObserver for TurnTap {
                         required_capabilities: &required_capabilities,
                         approval_used: approval_used.as_deref(),
                         result_preview: result,
+                        browser_action_class,
                     });
                 }
                 let mut state = self.lock();
@@ -1004,7 +1050,19 @@ impl TurnObserver for TurnTap {
                     duration_ms: receipt.duration_ms,
                     required_capabilities,
                     approval_used,
+                    executed: receipt.executed,
                 });
+                for change in &receipt.files_changed {
+                    state
+                        .files_changed
+                        .entry(change.path.clone())
+                        .and_modify(|entry| entry.after_digest = change.after_digest.clone())
+                        .or_insert_with(|| ReceiptFileChange {
+                            path: change.path.clone(),
+                            before_digest: change.before_digest.clone(),
+                            after_digest: change.after_digest.clone(),
+                        });
+                }
             }
             StreamEvent::Paused { .. } => self.lock().stop = Some(TurnStop::Paused),
             _ => {}
@@ -1183,11 +1241,12 @@ impl<'a> TurnAudit<'a> {
         }
         let kernel = self.kernel;
         kernel.turn_audit.active.remove(&self.agent_id);
-        let (tool_calls, tool_content, observed_stop, tier, provider_id, model_id) = {
+        let (tool_calls, tool_content, files_changed, observed_stop, tier, provider_id, model_id) = {
             let mut state = self.tap.lock();
             (
                 std::mem::take(&mut state.tool_calls),
                 std::mem::take(&mut state.tool_content),
+                std::mem::take(&mut state.files_changed),
                 state.stop,
                 state.tool_call_tier,
                 state.provider_id.take(),
@@ -1305,7 +1364,13 @@ impl<'a> TurnAudit<'a> {
             policy_version: self.policy_version.clone(),
             stop,
             usage,
-            files_changed: Vec::new(),
+            files_changed: files_changed.into_values().collect(),
+            mode: if self.tap.dry_run {
+                RECEIPT_MODE_DRY_RUN
+            } else {
+                RECEIPT_MODE_NORMAL
+            }
+            .to_string(),
             sequence: 0,
             previous_receipt_hash: None,
             content,
@@ -1465,6 +1530,7 @@ impl crate::AgentKernelImpl {
                 tool_registry: Arc::clone(&self.tool_registry),
                 spans,
                 include_content,
+                dry_run: self.dry_run(agent_id),
             }),
             started_at,
             receipt_id,
@@ -1563,6 +1629,13 @@ impl crate::AgentKernelImpl {
         verify_receipt_chain(&borrowed, &[self.receipt_public_key()?], true)
     }
 }
+
+mod verification;
+pub use verification::{
+    verify_verification_record, SignedVerificationRecord, VerificationCheck, VerificationEvidence,
+    VerificationRecord, VerifiedVerificationRecord, VERIFICATION_RECORD_FORMAT,
+    VERIFICATION_RECORD_SCHEMA_VERSION, VERIFICATION_RECORD_SIGNING_DOMAIN,
+};
 
 #[cfg(test)]
 #[path = "receipt_tests.rs"]

@@ -56,13 +56,13 @@ owner = "userland"
 maturity = "integrated"
 release = "v1.0"
 tracking_issue = 472
-kernel_modules = ["supervisor"]
-source_paths = ["crates/harness/src/lib.rs", "crates/harness/src/orchestrator.rs", "crates/harness/src/subagent.rs", "crates/harness/src/workspace.rs", "crates/kernel/src/supervisor.rs", "crates/kernel/src/syscall_gate/run_mode.rs", "crates/cli/src/orchestrate.rs", "crates/cli/src/session.rs", "docs/HARNESS.md"]
+kernel_modules = ["skills", "supervisor"]
+source_paths = ["crates/harness/src/lib.rs", "crates/harness/src/orchestrator.rs", "crates/harness/src/subagent.rs", "crates/harness/src/workspace.rs", "crates/kernel/src/supervisor.rs", "crates/kernel/src/syscall_gate/run_mode.rs", "crates/cli/src/orchestrate.rs", "crates/cli/src/session.rs", "docs/HARNESS.md", "crates/kernel/src/skills.rs", "crates/kernel/src/skills/format.rs", "crates/kernel/src/syscall_gate/skill_scope.rs", "crates/cli/src/skill_commands.rs", "docs/SKILLS.md"]
 public_entry_points = ["crates/cli/src/session.rs::run_turn", "crates/harness-server/src/hub.rs::ConversationHub"]
 runtime_call_paths = ["crates/harness/src/orchestrator.rs::Orchestrator::handle", "crates/kernel/src/supervisor.rs::AgentKernelImpl::spawn_supervised_agent", "crates/kernel/src/syscall_gate/run_mode.rs::SyscallGate::approve_plan"]
-test_evidence = ["crates/harness/tests/suite/flow.rs", "crates/harness/tests/suite/subagents.rs", "crates/harness/tests/suite/session_files.rs", "crates/cli/tests/orchestrate.rs", "tests/src/os_enforcement.rs", "tests/src/gate_adversarial_props.rs"]
+test_evidence = ["crates/harness/tests/suite/flow.rs", "crates/harness/tests/suite/subagents.rs", "crates/harness/tests/suite/session_files.rs", "crates/cli/tests/orchestrate.rs", "tests/src/os_enforcement.rs", "tests/src/gate_adversarial_props.rs", "crates/kernel/src/skills/tests.rs", "tests/src/skills.rs", "crates/cli/tests/skill_commands.rs"]
 platforms = ["linux", "macos", "windows"]
-limitations = ["Tested only with a scripted in-process model: no live model has been run, so prompt quality, triage accuracy, structured-output reliability, cost and latency are unknown. Replies are parsed from fenced JSON with one repair retry; router JSON-schema output is not used. The run-mode lockdown and plan approval are enforced in the syscall gate and covered by gate tests, but have had no independent security review. The harness does not wait out rate limits. The orchestrator is hosted per thread by the conversation hub (see conversation-protocol); a plan approval left pending is lost when the hosting process restarts and the run is resumed with `--conversation`. Tests have been run on Linux only."]
+limitations = ["Tested only with a scripted in-process model: no live model has been run, so prompt quality, triage accuracy, structured-output reliability, cost and latency are unknown. Replies are parsed from fenced JSON with one repair retry; router JSON-schema output is not used. The run-mode lockdown and plan approval are enforced in the syscall gate and covered by gate tests, but have had no independent security review. The orchestrator is hosted per thread by the conversation hub (see conversation-protocol); a plan approval left pending is lost when the hosting process restarts and the run is resumed with `--conversation`. Skills (#478, docs/SKILLS.md) are managed only by local starlingsctl commands, their turn restriction is applied by the agent executor rather than for direct wire or MCP callers, and declared network hosts are recorded but not separately enforced. Tests have been run on Linux only."]
 
 [[capability]]
 id = "conversation-protocol"
@@ -77,7 +77,7 @@ public_entry_points = ["crates/sdk/src/conversation.rs::ThreadClient", "crates/h
 runtime_call_paths = ["crates/kernel/src/syscall_server.rs::dispatch", "crates/kernel/src/conversation.rs::authorize_answer", "crates/harness-server/src/hub.rs::ConversationHub", "crates/kernel/src/execution.rs::AgentExecutor"]
 test_evidence = ["crates/harness-server/tests/wire.rs", "crates/harness-server/tests/tui.rs", "crates/cli/tests/orchestrate.rs", "crates/cli/tests/acp.rs", "tests/src/surface_parity.rs", "scripts/tests/test_verify_wire_fixtures.py"]
 platforms = ["linux", "macos", "windows"]
-limitations = ["Tested only with a scripted in-process model: no live model has been run. The ACP agent targets protocol version 1 and is tested in process against the schema types in this repository; it has not been validated against a real ACP client. The desktop commands for turns are written but the desktop shell is not compiled in the default workspace run and the Svelte UI does not call them. Turns and pending server requests live in the hosting process: they survive a client reconnect, not a server restart. No agent- or service-scoped credential type exists on the wire, so the refusal of such a caller is covered through the roles that do exist (reader, other user, other tenant) and through the agent's own tool path. Steering applies to direct turns only. The orchestrator is not driven by a remote kernel client (`WireKernel`); it runs server-side only. Rewind, dry-run, skills and computer-control visibility are pending on every surface (docs/PARITY.md). Tests have been run on Linux only."]
+limitations = ["Tested only with a scripted in-process model: no live model has been run. The ACP agent targets protocol version 1 and is tested in process against the schema types in this repository; it has not been validated against a real ACP client. The desktop commands for turns are written but the desktop shell is not compiled in the default workspace run and the Svelte UI does not call them. Turns and pending server requests live in the hosting process: they survive a client reconnect, not a server restart. No agent- or service-scoped credential type exists on the wire, so the refusal of such a caller is covered through the roles that do exist (reader, other user, other tenant) and through the agent's own tool path. Steering applies to direct turns only. The orchestrator is not driven by a remote kernel client (`WireKernel`); it runs server-side only. Rewind and dry-run have no wire operation: only the `starlings` CLI reaches them (docs/PARITY.md). Tests have been run on Linux only."]
 
 [[capability]]
 id = "rust-coding-userland"
@@ -135,13 +135,13 @@ maturity = "public-api-e2e"
 release = "v0.4"
 tracking_issue = 108
 qualification_issue = 127
-kernel_modules = ["custom_tools", "mac", "policy", "syscall_gate"]
+kernel_modules = ["browser", "custom_tools", "mac", "policy", "syscall_gate"]
 source_paths = ["crates/kernel/src/config.rs", "crates/kernel/src/tools.rs", "crates/kernel/src/policy.rs", "crates/kernel/src/mcp.rs", "crates/kernel/src/syscall_gate.rs", "crates/kernel/src/execution.rs", "docs/POLICY.md", "docs/THREAT_MODEL.md"]
 public_entry_points = ["crates/kernel/src/syscall_server.rs::CallTool", "crates/kernel/src/mcp_server.rs::handle_tools_call", "crates/sdk/src/lib.rs::KernelClient::call_tool"]
 runtime_call_paths = ["crates/kernel/src/tools.rs::ToolRegistry::authorize_and_acquire_call", "crates/kernel/src/syscall_gate.rs::SyscallGate::authorize_and_acquire_tool_call_declared", "crates/kernel/src/resources.rs::ResourceBrokerImpl::execute (ToolCallGuard held)"]
-test_evidence = ["crates/kernel/src/config.rs", "crates/kernel/src/tools.rs", "crates/kernel/src/policy.rs", "crates/kernel/src/custom_tools.rs", "crates/kernel/src/mcp.rs", "crates/kernel/src/syscall_gate.rs", "tests/src/gate_adversarial_props.rs", "tests/src/os_enforcement.rs", "tests/src/policy_props.rs"]
+test_evidence = ["crates/kernel/src/config.rs", "crates/kernel/src/tools.rs", "crates/kernel/src/policy.rs", "crates/kernel/src/custom_tools.rs", "crates/kernel/src/mcp.rs", "crates/kernel/src/syscall_gate.rs", "tests/src/gate_adversarial_props.rs", "tests/src/os_enforcement.rs", "tests/src/policy_props.rs", "tests/src/browser_control.rs", "tests/src/browser_action_props.rs"]
 platforms = ["linux", "macos", "windows"]
-limitations = ["Declarations, policy validation, model-visible non-secret summaries, and public call paths fail closed, but production qualification still requires independent security review, approval UX, and broader provider isolation tracked by #124 and #127."]
+limitations = ["Browser control (`browser` module, docs/COMPUTER_CONTROL.md) is off by default, was exercised only with a fake driver and a local headless Chromium, and has had no live-model run or security review.", "Declarations, policy validation, model-visible non-secret summaries, and public call paths fail closed, but production qualification still requires independent security review, approval UX, and broader provider isolation tracked by #124 and #127."]
 
 [[capability]]
 id = "resource-accounting"
@@ -549,7 +549,7 @@ maturity = "unit-tested"
 release = "v0.9"
 tracking_issue = 128
 qualification_issue = 127
-kernel_modules = ["editing", "function_calling", "indexer", "learning", "modules", "planning"]
+kernel_modules = ["editing", "file_checkpoints", "function_calling", "indexer", "learning", "modules", "planning"]
 source_paths = ["crates/kernel/src", "docs/SECONDARY_CAPABILITIES.md"]
 public_entry_points = []
 runtime_call_paths = []

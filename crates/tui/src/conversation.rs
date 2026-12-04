@@ -519,6 +519,22 @@ impl ConversationView {
                 "plan version {plan_version} approved{}",
                 if automatic { " by configuration" } else { "" }
             )),
+            TurnItem::Waiting { reason, until } => {
+                self.note(format!("rate limited, waiting until {until}: {reason}"))
+            }
+            TurnItem::VerifierStarted { round, .. } => self.note(if round == 0 {
+                "independent verifier started".to_string()
+            } else {
+                format!("independent verifier started (after repair round {round})")
+            }),
+            TurnItem::Verified { verdict, checks } => self.note(format!(
+                "verification: {verdict} ({} check(s))",
+                checks.as_array().map_or(0, Vec::len)
+            )),
+            TurnItem::RepairStarted { round, failing } => self.note(format!(
+                "repair round {round}: {} failing check(s) sent back",
+                failing.as_array().map_or(0, Vec::len)
+            )),
             TurnItem::Verification { result, .. } => self.note(format!("result: {result}")),
             TurnItem::Error { message, .. } => self.note(format!("✗ {message}")),
             TurnItem::TurnCompleted {

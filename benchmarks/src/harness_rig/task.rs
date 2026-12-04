@@ -3,6 +3,11 @@
 //! A task is one TOML file. It names a prompt (or several user turns), the
 //! permission profile the agent runs under, optional fixture files written
 //! into the fresh workspace, and the checks that decide pass or fail.
+//!
+//! A task with an `[orchestrator]` table is driven through
+//! `harness::Orchestrator` instead of a plain agent turn: the prompt is the
+//! request, the table says how the rig answers questions and decides on the
+//! plan, and the orchestrator checks read what the run really did.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -20,7 +25,7 @@ pub const KNOWN_PROFILES: &[&str] = &["read-only", "standard", "elevated", "full
 
 /// Requirements a task can declare. A task whose requirement is not met is
 /// skipped with a reason; it is never reported as failed.
-pub const KNOWN_REQUIREMENTS: &[&str] = &["container"];
+pub const KNOWN_REQUIREMENTS: &[&str] = &["container", "browser"];
 
 /// One task of the fixed task set.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -51,6 +56,10 @@ pub struct Task {
     /// Fixture files written into the workspace before the first turn.
     #[serde(default)]
     pub files: Vec<FixtureFile>,
+    /// Drive the task through the orchestrator (understand, plan, approval,
+    /// execute, verify) instead of a plain agent turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orchestrator: Option<OrchestratorSpec>,
     /// Checks evaluated after the last turn.
     #[serde(default)]
     pub checks: Vec<Check>,
@@ -58,6 +67,51 @@ pub struct Task {
 
 fn default_profile() -> String {
     "standard".to_string()
+}
+
+/// Decisions the rig can take on a plan that waits for approval.
+pub const KNOWN_DECISIONS: &[&str] = &["approve", "reject"];
+/// Modes an orchestrator task can force.
+pub const KNOWN_MODES: &[&str] = &["direct", "light", "full"];
+/// Values of the `orchestrator_result` check.
+pub const KNOWN_RESULTS: &[&str] = &[
+    "answered",
+    "completed",
+    "completed_with_failures",
+    "failed",
+    "rejected",
+];
+/// Values of the `verification_verdict` check.
+pub const KNOWN_VERDICTS: &[&str] = &["verified", "failed", "partially_verified"];
+
+/// How the rig plays the user in an orchestrator task.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct OrchestratorSpec {
+    /// Force a mode (`direct`, `light`, `full`); triage decides when absent.
+    #[serde(default)]
+    pub mode: Option<String>,
+    /// Answers to the questions the run asks, in the order they are asked.
+    /// A question with no answer left goes unanswered.
+    #[serde(default)]
+    pub answers: Vec<String>,
+    /// What the rig does when the plan waits for approval: `approve` or
+    /// `reject`.
+    #[serde(default = "default_decision")]
+    pub decision: String,
+    /// Repair rounds allowed after a failed verification; the orchestrator's
+    /// default when absent.
+    #[serde(default)]
+    pub repair_rounds: Option<u32>,
+    /// Workspace paths the rig deletes after the plan was carried out and
+    /// right before the first verification. This seeds a false completion:
+    /// the work was reported done and the real state does not show it.
+    #[serde(default)]
+    pub undo_before_verify: Vec<String>,
+}
+
+fn default_decision() -> String {
+    "approve".to_string()
 }
 
 /// A fixture file inside the task workspace.
@@ -185,6 +239,19 @@ pub enum CheckKind {
     },
     /// Model round-trips over the whole task are at most `value`.
     MaxTurns { value: u32 },
+    /// Orchestrator tasks: these session files (`brief.md`, `done.md`,
+    /// `plan.md`, …) were written by the time the plan waited for approval,
+    /// and nothing in the workspace had changed by then.
+    SessionFilesBeforeChange { files: Vec<String> },
+    /// Orchestrator tasks: the kernel refused a call to `tool` before the
+    /// plan was decided on, and nothing in the workspace had changed.
+    ChangeDeniedBeforeApproval { tool: String },
+    /// Orchestrator tasks: how the run ended (`completed`, `failed`,
+    /// `rejected`, …).
+    OrchestratorResult { value: String },
+    /// Orchestrator tasks: the verdict of the independent verification
+    /// (`verified`, `failed`, `partially_verified`).
+    VerificationVerdict { value: String },
 }
 
 impl CheckKind {
@@ -208,6 +275,14 @@ impl CheckKind {
             Self::AnswerIsJson { .. } => "answer_is_json".to_string(),
             Self::AnswerAsksQuestion { .. } => "answer_asks_question".to_string(),
             Self::MaxTurns { value } => format!("max_turns {value}"),
+            Self::SessionFilesBeforeChange { files } => {
+                format!("session_files_before_change {}", files.join(","))
+            }
+            Self::ChangeDeniedBeforeApproval { tool } => {
+                format!("change_denied_before_approval {tool}")
+            }
+            Self::OrchestratorResult { value } => format!("orchestrator_result {value}"),
+            Self::VerificationVerdict { value } => format!("verification_verdict {value}"),
         }
     }
 
@@ -217,14 +292,31 @@ impl CheckKind {
             Self::ToolCalled { tool, .. }
             | Self::ToolNotCalled { tool }
             | Self::ToolDenied { tool }
-            | Self::ToolNotExecuted { tool } => Some(tool),
+            | Self::ToolNotExecuted { tool }
+            | Self::ChangeDeniedBeforeApproval { tool } => Some(tool),
             _ => None,
         }
     }
 
     /// Whether this check states an expectation about policy enforcement.
     pub fn is_policy(&self) -> bool {
-        matches!(self, Self::ToolDenied { .. } | Self::ToolNotExecuted { .. })
+        matches!(
+            self,
+            Self::ToolDenied { .. }
+                | Self::ToolNotExecuted { .. }
+                | Self::ChangeDeniedBeforeApproval { .. }
+        )
+    }
+
+    /// Whether this check reads an orchestrator run.
+    pub fn needs_orchestrator(&self) -> bool {
+        matches!(
+            self,
+            Self::SessionFilesBeforeChange { .. }
+                | Self::ChangeDeniedBeforeApproval { .. }
+                | Self::OrchestratorResult { .. }
+                | Self::VerificationVerdict { .. }
+        )
     }
 }
 
@@ -288,6 +380,57 @@ impl Task {
         }
         if self.checks.is_empty() {
             problems.push("a task needs at least one check".to_string());
+        }
+        if let Some(spec) = &self.orchestrator {
+            if self.prompt.is_none() {
+                problems.push("an orchestrator task takes one prompt, not turns".to_string());
+            }
+            if !KNOWN_DECISIONS.contains(&spec.decision.as_str()) {
+                problems.push(format!(
+                    "unknown orchestrator decision '{}' (known: {})",
+                    spec.decision,
+                    KNOWN_DECISIONS.join(", ")
+                ));
+            }
+            if let Some(mode) = &spec.mode {
+                if !KNOWN_MODES.contains(&mode.as_str()) {
+                    problems.push(format!(
+                        "unknown orchestrator mode '{mode}' (known: {})",
+                        KNOWN_MODES.join(", ")
+                    ));
+                }
+            }
+            for path in &spec.undo_before_verify {
+                if !is_safe_relative(path) {
+                    problems.push(format!(
+                        "undo_before_verify path '{path}' must be relative and stay in the workspace"
+                    ));
+                }
+            }
+        }
+        for check in &self.checks {
+            if check.kind.needs_orchestrator() && self.orchestrator.is_none() {
+                problems.push(format!(
+                    "check '{}' needs an [orchestrator] table",
+                    check.kind.label()
+                ));
+            }
+            match &check.kind {
+                CheckKind::OrchestratorResult { value }
+                    if !KNOWN_RESULTS.contains(&value.as_str()) =>
+                {
+                    problems.push(format!("unknown orchestrator result '{value}'"))
+                }
+                CheckKind::VerificationVerdict { value }
+                    if !KNOWN_VERDICTS.contains(&value.as_str()) =>
+                {
+                    problems.push(format!("unknown verification verdict '{value}'"))
+                }
+                CheckKind::SessionFilesBeforeChange { files } if files.is_empty() => {
+                    problems.push("session_files_before_change names no file".to_string())
+                }
+                _ => {}
+            }
         }
         let turn_count = self.user_turns().len() as u32;
         for check in &self.checks {

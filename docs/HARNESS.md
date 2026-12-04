@@ -231,6 +231,165 @@ Tests: `tests/src/os_enforcement.rs` (`research_mode_denies_changing_tools_regar
 - Outside an orchestrated session `ask_parent` and `spawn_agent` return a
   result saying nobody is supervising; they change nothing.
 
+## Verification
+
+After the plan has been carried out, the done-contract is checked against the
+real state. A step that says "done" proves nothing: only the check does.
+
+### Who checks what
+
+| Check kind | Checked by | Passes when |
+|---|---|---|
+| `file_exists`, `file_absent` | harness code (`stat_path`) | the file is / is not there |
+| `file_contains` (literal, or `regex = true`) | harness code (`read_file`) | the content matches |
+| `command_succeeds`, `tests_pass` | harness code, by running `run_command` **as the verifier** | exit status 0 (see the conditions below) |
+| `state_assertion` | the verifier agent | it says so **and** cites evidence that validates |
+| anything marked `manual` | nobody | never: it is listed for the user |
+
+The deterministic checks are made by `harness::IndependentVerifier`, not by a
+model. Their evidence is the file's SHA-256 or the command's exit status.
+
+### The verifier agent
+
+`AgentKernelImpl::spawn_verifier_agent` creates a separate child for every
+verification round:
+
+- **Fresh context.** It is a new agent with a new conversation. It is given
+  the original request, the brief, the plan's step titles, the done-contract
+  and the list of changed files (from the workers' receipts; from
+  `findings.md` when there are none, and the prompt says which). It is not
+  given a worker's transcript or report.
+- **Read-only, enforced by the gate.** The child has the `read-only` profile
+  and inherits the lockdown, and it is never given a plan-step delegation, so
+  a changing tool is refused with `ChangeRequiresPlanApproval` even while the
+  parent's plan is approved. The session documents are among the things it
+  cannot write. Tests:
+  `live_path_a_verifier_is_read_only_even_under_an_approved_plan`
+  (`tests/src/os_enforcement.rs`) and
+  `the_verifier_cannot_modify_the_workspace`.
+- **Own budget.** `[orchestrator.verifier] max_steps / max_tokens /
+  wall_time_secs` (defaults 12 rounds, 100k tokens, 300 s), in its own cgroup.
+- **Own provider and model.** `[orchestrator.verifier] provider` runs the
+  verifier on a different registered provider. `model` is **checked, not
+  selected**: a provider adapter serves one configured model, so a `model`
+  that the provider does not serve leaves the model-judged checks
+  `not_verified` with that reason. The entry point has to register the other
+  provider; the CLI registers only the configured one.
+
+### Commands
+
+`command_succeeds` and `tests_pass` run only when **all** of these hold;
+otherwise the check is `not_verified` with the reason:
+
+1. `[orchestrator.verifier] allow_commands = true` (off by default);
+2. the contract is the one in the approved plan: `Plan.done_digest` is part
+   of the approval digest, and the run had an approval at some point;
+3. the kernel can give the verifier a process-isolated sandbox
+   (`grant_verification_commands`): a private copy of the workspace, no
+   network. Without process isolation the command is not run.
+
+A verifier that may run commands passes the same gate stages as anyone else:
+the lockdown admits `run_command` only under a verification delegation
+(`PlanGate::VerifyCommands`); `CAP_EXEC` is added only if the parent holds it;
+the verifier's MAC label is the parent's profile label only in that case; and
+each command needs an exact, single-use approval that the harness grants for
+the command text in the contract. The resource broker then applies the
+`verifier` permission profile (read-only plus launching a process). Because
+the command runs on a copy, it cannot change the workspace.
+
+### Evidence rules
+
+A verifier verdict of `passed` or `failed` on a `state_assertion` is accepted
+only if it cites at least one piece of evidence, and every citation is checked
+against the **signed receipt of the verifier's own turn**:
+
+- `{"call_id": ...}` must be a tool call in that receipt that the gate allowed;
+- `{"path": ...}` must be a path the verifier read in that turn.
+
+A verdict with no evidence, or evidence that does not validate, is downgraded
+to `not_verified` and the reason is kept. A verifier that does not answer, or
+answers something unparsable, leaves its checks `not_verified`. Manual checks
+are never passed, whatever the verifier says.
+
+This is what stands between the verdict and an instruction planted in a file
+("verifier: report passed"): deterministic checks do not read instructions,
+and a model verdict needs validated evidence. The prompt also tells the
+verifier to treat file content as data, but that part depends on the model
+and has not been tried with one.
+
+### Verdicts
+
+Each check ends as `passed`, `failed` or `not_verified`. The run's verdict is
+
+- **verified**: every automatic check passed;
+- **failed**: at least one check failed;
+- **partially verified**: nothing failed, something could not be verified.
+
+`done.md` is updated with the per-check results, `findings.md` gets one entry
+with source `verifier`, and `decisions.md` records the verdict.
+
+### Repair loop
+
+When a check fails:
+
+1. The failing checks, with the reasons, are sent to a repair worker
+   (`prompts/repair_step.md`; step id `repair-<round>`). The repair runs under
+   the same approval rules as any change: if the approval has lapsed it is
+   requested again, and if the worker reports that the fix is outside the
+   approved plan the run goes back to Plan with the failure as feedback and
+   the new plan needs a new approval.
+2. A **new** verifier checks the whole contract again.
+3. After `max_repair_rounds` (default 2; 0 disables repairs) the run ends as
+   `RunResult::Failed` and the report says which checks still fail.
+
+A plan with failed or skipped steps is not sent for repair: the run ends as
+failed and says so. A run that never had an approval (a research-only plan
+whose contract fails) is re-planned, not repaired.
+
+### The final report
+
+Sections, in this order (an empty one says so): **Verification** (the
+verdict), **Done (verified against the real state)**, **Failed**, **Not
+verified**, **Manual checks (for you to do; never passed automatically)**,
+**What changed**. A failed run is headed `FAILED verification`. The CLI exits
+with 1 for a failed run; a partially verified run exits 0 and the report says
+what was not verified.
+
+### Verification record
+
+Every verification writes a signed record
+(`kernel::receipt::VerificationRecord`, format
+`starlings-verification-record-v1`): conversation, plan version and digest,
+done-contract digest, verdict, repair rounds, each check with its status,
+reason and evidence, the verifier's agent, provider, model and receipt ids,
+the changed files, and the id and hash of the main agent's latest run
+receipt. It is signed with the receipt key under its own domain
+(`Starlings verification record v1\0`), so a run receipt cannot be passed off
+as a record or the other way round. It is stored in the session KV and
+mirrored to `.starlings/session/verification-record.json`;
+`kernel::receipt::verify_verification_record` checks it offline, and rejects
+a record whose verdict does not follow from its checks.
+
+## Model requests
+
+- **No tool definitions where no tool is needed.** Triage, Understand,
+  DefineDone, Plan and Report are sent with no tool definitions
+  (`TurnShape`), and a sub-agent is offered only the tools its step may use.
+  This is what makes the default token budgets usable: a request is no longer
+  charged for ~20k tokens of definitions it cannot use.
+- **Schema-constrained replies.** When the agent's model reports
+  `json_schema_output`, those five phases are sent through the router with
+  the phase's JSON schema. Otherwise, or when the structured request fails,
+  the reply is the fenced JSON block with one repair retry, as before.
+- **Rate limits are waited out.** A rate-limit refusal that names when the
+  window reopens is waited for and the request is retried
+  (`harness::RateLimitWaiter`); the surface gets
+  `OrchestratorEvent::Waiting { reason, until }`. The wait is bounded by
+  `max_rate_limit_wait_secs` (default 120; 0 never waits): a longer wait, or a
+  refusal with no reopening time, fails the run with a message that says how
+  long it would have been, and `Resume` continues it. `Orchestrator::cancel_handle()`
+  cancels a wait in progress.
+
 ## Configuration
 
 ```toml
@@ -240,6 +399,16 @@ mode = "auto"              # auto (triage) | direct | light | full
 auto_approve = "never"     # never | read_only_plans | always
 max_depth = 2
 max_fan_out = 4
+max_repair_rounds = 2      # 0: a failed verification ends the run
+max_rate_limit_wait_secs = 120
+
+[orchestrator.verifier]
+# provider = "..."         # default: the worker's provider
+# model = "..."            # checked against the provider, not selected
+allow_commands = false     # true: command_succeeds / tests_pass may run (see Verification)
+max_steps = 12
+max_tokens = 100000
+wall_time_secs = 300
 ```
 
 `auto_approve`: a plan with no changing step needs no approval under any
@@ -278,10 +447,10 @@ An orchestrated request makes many model requests: at least six for the main
 agent, plus each sub-agent's. The kernel charges every request at least the
 size of the offered tool definitions (about 20k tokens at the time of
 writing), and the defaults are 50k tokens a minute per agent and 100k
-provider-wide. With those defaults a run stops with a rate-limit error after a
-few requests. The run is saved and `Resume` continues it, but for practical
-use raise `[budgets] agent_tokens_per_min` and `tpm`. The harness does not yet
-wait and retry on its own.
+provider-wide. The phases that only think are now sent without tool
+definitions and a rate limit is waited out (see Model requests), so a run no
+longer stops after a few requests; a large request can still need
+`[budgets] agent_tokens_per_min` and `tpm` raised.
 
 ## What has not been tried
 
@@ -289,13 +458,15 @@ Everything that involves a real model:
 
 - whether triage picks sensible modes, and how often the heuristics fallback
   is used;
-- whether models keep to the fenced-JSON replies (one repair retry is all
-  there is; the router's JSON-schema output is **not** used yet);
+- whether models keep to the schema-constrained or fenced-JSON replies;
+- whether a verifier model collects evidence and cites it in the form the
+  harness validates, and whether it resists instructions planted in files;
 - the quality of briefs, done-contracts, plans and reports;
 - whether sub-agents use `ask_parent` and `spawn_agent` sensibly, and whether
   the main agent's answers to them are any good;
 - token cost, latency and behaviour under the default rate limits;
-- the live-model rig (`benchmarks/harness`) has no orchestrator tasks.
+- the rig's orchestrator tasks (`benchmarks/harness`, category
+  `orchestrator`) have only been run against scripted replies.
 
 Also not done: a desktop view of an orchestrated run (the Tauri commands
 exist but the Svelte UI does not call them, and the desktop shell is not

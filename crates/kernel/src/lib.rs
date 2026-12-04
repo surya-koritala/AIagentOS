@@ -7,6 +7,7 @@ pub mod agent;
 pub mod agent_package;
 pub mod agent_struct;
 pub mod auth;
+pub mod browser;
 pub mod budget;
 pub mod cfs;
 pub mod cgroups;
@@ -25,6 +26,7 @@ pub mod database;
 pub mod docker_sandbox;
 pub mod editing;
 pub mod execution;
+pub mod file_checkpoints;
 pub mod function_calling;
 pub mod indexer;
 pub mod init_system;
@@ -62,6 +64,7 @@ pub mod scheduler;
 mod schema;
 #[cfg(target_os = "linux")]
 pub mod seccomp;
+pub mod skills;
 pub mod storage;
 pub mod storage_encryption;
 pub mod supervisor;
@@ -1152,6 +1155,7 @@ pub struct AgentKernelImpl {
     pub connector: Arc<AgentConnectorImpl>,
     pub resource_broker: Arc<ResourceBrokerImpl>,
     pub tool_registry: Arc<ToolRegistry>,
+    browser: Arc<crate::browser::BrowserManager>,
     pub tool_vfs: crate::vfs::ToolVfs,
     /// Signed, tenant-scoped package supply chain backed by the same durable
     /// SQLite boundary as agents, auth, quotas, and operator state.
@@ -1274,6 +1278,8 @@ pub struct AgentKernelImpl {
     pub(crate) background_task_panics: std::sync::atomic::AtomicU64,
     /// Signed run receipts and trace spans for every turn (the audit layer).
     pub(crate) turn_audit: crate::receipt::TurnAuditState,
+    /// File checkpoint store and per-agent dry-run switches.
+    pub(crate) rewind: crate::file_checkpoints::RewindState,
     /// Serializes public service lifecycle, rolling reload, and supervisor
     /// recovery so two control paths cannot create duplicate live instances.
     service_operation_lock: tokio::sync::Mutex<()>,
@@ -1552,6 +1558,10 @@ impl AgentKernelImpl {
             KernelError::Policy(format!("invalid memory configuration: {error}"))
         })?;
         kernel.context_manager.set_memory_config(config.memory);
+        config.skills.validate().map_err(|error| {
+            KernelError::Policy(format!("invalid skills configuration: {error}"))
+        })?;
+        kernel.context_manager.set_skill_config(config.skills);
         kernel
             .sandbox_manager
             .configure_process_sandbox(config.sandbox.resolved(&config.data_dir));
@@ -1583,6 +1593,7 @@ impl AgentKernelImpl {
             .resource_broker
             .web_config()
             .set_search_url(web_search_url);
+        kernel.configure_browser(config.browser.clone());
         Ok(kernel)
     }
 
@@ -1675,6 +1686,7 @@ impl AgentKernelImpl {
         resource_broker
             .register_provider(Box::new(crate::vfs::data::MemoryResourceProvider {
                 context: context_manager.clone(),
+                sandbox: Some(sandbox_manager.clone()),
             }))
             .expect("built-in memory provider registration must be unique");
 
@@ -1736,9 +1748,25 @@ impl AgentKernelImpl {
         // git (git_commit/git_diff), and file-editing (edit/create/delete_file)
         // sets. Interior mutability (#10) lets these land on the Arc directly.
         let tool_registry = Arc::new(ToolRegistry::with_default_toolset());
+        // Browser control: the kernel-side provider and action classifier.
+        // It answers "browser unavailable" until an entry point installs a
+        // driver (`install_browser_driver`) and the operator enables it.
+        let browser =
+            crate::browser::BrowserManager::new(sandbox_manager.clone(), observability.clone());
+        resource_broker
+            .register_provider(Box::new(crate::browser::BrowserResourceProvider::new(
+                browser.clone(),
+            )))
+            .expect("built-in browser provider registration must be unique");
+        resource_broker.mark_browser_confined();
+        tool_registry.set_call_assessor(browser.clone());
         // Composite filesystem tools (grep/glob/apply_patch) ask the gate's
         // MAC engine about every file they touch below the authorized root.
         resource_broker.set_path_policy(syscall_gate.clone());
+        let rewind =
+            crate::file_checkpoints::RewindState::open(context_manager.database_directory())
+                .map_err(|error| KernelError::Policy(error.to_string()))?;
+        resource_broker.set_checkpoint_store(Arc::clone(&rewind.store));
 
         Ok(Self {
             agent_manager,
@@ -1755,6 +1783,7 @@ impl AgentKernelImpl {
             connector,
             resource_broker,
             tool_registry,
+            browser,
             tool_vfs: crate::vfs::ToolVfs::default(),
             package_registry,
             quota_clock,
@@ -1815,6 +1844,7 @@ impl AgentKernelImpl {
             request_telemetry: crate::telemetry::RequestTelemetry::default(),
             background_task_panics: std::sync::atomic::AtomicU64::new(0),
             turn_audit: crate::receipt::TurnAuditState::default(),
+            rewind,
             service_operation_lock: tokio::sync::Mutex::new(()),
             service_health_checks: DashMap::new(),
             service_directory: std::sync::RwLock::new(None),
@@ -2103,6 +2133,56 @@ impl AgentKernelImpl {
         // foreign-scoped names perform registry and gate lookups before the
         // generic unavailable result is produced.
         registered & namespace_visible
+    }
+
+    /// The kernel's browser subsystem.
+    pub fn browser(&self) -> &Arc<crate::browser::BrowserManager> {
+        &self.browser
+    }
+
+    /// Install the low-level browser driver (for example
+    /// `resources::cdp::ChromiumDriver`). Browser tools are offered to models
+    /// once a driver is installed, browser use is enabled, and the configured
+    /// executable exists.
+    pub fn install_browser_driver(&self, driver: Arc<dyn crate::browser::BrowserDriver>) {
+        self.browser.install_driver(driver);
+        self.tool_registry
+            .set_offer_browser_tools(self.browser.availability().is_ok());
+    }
+
+    /// Apply operator browser settings (`[browser]`): enablement, executable
+    /// and domain policy.
+    pub fn configure_browser(&self, settings: crate::browser::BrowserSettings) {
+        self.browser.configure(settings);
+        self.tool_registry
+            .set_offer_browser_tools(self.browser.availability().is_ok());
+    }
+
+    /// What the kernel would do with one browser element action right now:
+    /// the action class, the deciding rule and the element it resolves to.
+    /// A local UI shows this when asking the user to approve the call with
+    /// [`approve_tool_call`](Self::approve_tool_call). Nothing is granted or
+    /// executed.
+    pub fn browser_action_preview(
+        &self,
+        agent_id: AgentId,
+        tool_name: &str,
+        arguments: &serde_json::Value,
+    ) -> Result<serde_json::Value, KernelError> {
+        let prepared = self
+            .tool_registry
+            .prepare_execution(agent_id, tool_name, arguments)
+            .map_err(KernelError::Policy)?;
+        prepared
+            .request
+            .parameters
+            .get(crate::browser::ACTION_CONTEXT_PARAMETER)
+            .cloned()
+            .ok_or_else(|| {
+                KernelError::Policy(format!(
+                    "tool '{tool_name}' is not a classified browser action"
+                ))
+            })
     }
 
     /// Grant one exact, single-use tool approval from a trusted in-process
@@ -3312,6 +3392,7 @@ impl AgentKernelImpl {
                 .map_or(0, crate::storage::BackupErasureGuard::deleted_count);
             crash_live_erasure_after_step_for_test("agent.backups_purged");
             self.prepare_live_agent_for_erasure(agent_id).await?;
+            self.rewind.store.purge_agent(agent_id);
             crash_live_erasure_after_step_for_test("agent.live_resources_removed");
             let receipt = self
                 .context_manager
@@ -3421,6 +3502,7 @@ impl AgentKernelImpl {
             let agent_ids = self.context_manager.list_agents_for_tenant(tenant_id)?;
             for agent_id in agent_ids {
                 self.prepare_live_agent_for_erasure(agent_id).await?;
+                self.rewind.store.purge_agent(agent_id);
             }
             crash_live_erasure_after_step_for_test("tenant.live_agents_removed");
             let receipt = self
@@ -3838,6 +3920,8 @@ impl AgentKernelImpl {
             }
         }
 
+        // The agent's browser dies with its sandbox.
+        self.browser.close_agent(agent_id).await;
         if let Some(sandbox_id) = self.sandbox_manager.get_sandbox_for_agent(agent_id) {
             if let Err(error) = self.sandbox_manager.destroy_sandbox(sandbox_id) {
                 failures.push(format!("sandbox cleanup failed for {agent_id}: {error}"));
@@ -3917,6 +4001,7 @@ impl AgentKernelImpl {
         let _ = self.cleanup_agent_resources(agent_id).await;
         self.agent_manager.purge_agent(agent_id);
         self.syscall_gate.purge_agent_stats(agent_id);
+        self.rewind.store.purge_agent(agent_id);
         let _ = self.context_manager.purge_agent_data(agent_id);
         self.lifecycle_locks.remove(&agent_id);
     }
@@ -5276,6 +5361,7 @@ impl AgentKernelImpl {
         executor.set_user_interactive(self.user_interactive() || interaction.user_questions);
         executor.set_approval_interactive(interaction.tool_approvals);
         executor.set_supervised(self.is_supervised(agent_id));
+        executor.set_dry_run(self.dry_run(agent_id));
         let baseline = stored.checkpoint.clone();
         let audit = self
             .begin_turn_audit(
@@ -5595,7 +5681,7 @@ impl AgentKernelImpl {
         agent_id: AgentId,
         message: &str,
     ) -> Result<AgentOutput, KernelError> {
-        self.send_message_inner(agent_id, message, None, None, None)
+        self.send_message_inner(agent_id, message, None, None, None, None)
             .await
     }
 
@@ -5632,8 +5718,77 @@ impl AgentKernelImpl {
             Some(request_id.to_string()),
             Some(events),
             request_fence,
+            None,
         )
         .await
+    }
+
+    /// [`send_message_stream`](Self::send_message_stream) with a
+    /// [`TurnShape`](crate::execution::TurnShape): the turn offers only the
+    /// named tools (none, for an empty list) and, when a schema is given and
+    /// no tool is offered, holds the reply to that schema. Everything else is
+    /// the ordinary turn path: lifecycle, turn admission, token and cost
+    /// budgets, rate limits, the receipt and the saved conversation.
+    ///
+    /// A schema is refused up front when the agent's model does not report
+    /// JSON-schema output or tools would be offered with it.
+    pub async fn send_message_shaped(
+        &self,
+        agent_id: AgentId,
+        message: &str,
+        request_id: &str,
+        shape: crate::execution::TurnShape,
+        events: tokio::sync::mpsc::Sender<crate::execution::StreamEvent>,
+    ) -> Result<AgentOutput, KernelError> {
+        if request_id.is_empty() || request_id.len() > 128 {
+            return Err(KernelError::Policy(
+                "request id must contain 1..=128 bytes".into(),
+            ));
+        }
+        if shape.structured.is_some() {
+            if shape.tools.as_ref().is_none_or(|tools| !tools.is_empty()) {
+                return Err(KernelError::Policy(
+                    "a structured turn must offer no tools".into(),
+                ));
+            }
+            if !self.agent_supports_structured_output(agent_id).await? {
+                return Err(KernelError::Policy(
+                    "the agent's model does not report JSON-schema output".into(),
+                ));
+            }
+        }
+        self.send_message_inner(
+            agent_id,
+            message,
+            Some(request_id.to_string()),
+            Some(events),
+            None,
+            Some(shape),
+        )
+        .await
+    }
+
+    /// Whether `agent_id`'s model reports JSON-schema constrained output.
+    pub async fn agent_supports_structured_output(
+        &self,
+        agent_id: AgentId,
+    ) -> Result<bool, KernelError> {
+        let executor = self.ensure_executor(agent_id).await?;
+        let executor = executor.lock().await;
+        Ok(executor.supports_structured_output())
+    }
+
+    /// Limit the tool definitions offered to `agent_id`'s model in every
+    /// later turn to `tools` (`None` lifts the limit). This trims the prompt;
+    /// it grants and forbids nothing — the gate still decides every call.
+    pub async fn set_agent_offered_tools(
+        &self,
+        agent_id: AgentId,
+        tools: Option<Vec<String>>,
+    ) -> Result<(), KernelError> {
+        let executor = self.ensure_executor(agent_id).await?;
+        executor.lock().await.set_offered_tools(tools);
+        Ok(())
     }
 
     /// Declare whether a user is attached who can answer `ask_user`
@@ -5856,6 +6011,7 @@ impl AgentKernelImpl {
         request_id: Option<String>,
         events: Option<tokio::sync::mpsc::Sender<crate::execution::StreamEvent>>,
         request_fence: Option<ActiveRequestFence>,
+        shape: Option<crate::execution::TurnShape>,
     ) -> Result<AgentOutput, KernelError> {
         // Serialize executor creation against pause/stop/kill and reject work
         // unless the agent is currently runnable.
@@ -5984,7 +6140,10 @@ impl AgentKernelImpl {
         executor.set_user_interactive(self.user_interactive() || interaction.user_questions);
         executor.set_approval_interactive(interaction.tool_approvals);
         executor.set_supervised(self.is_supervised(agent_id));
+        executor.set_dry_run(self.dry_run(agent_id));
+        executor.set_turn_shape(shape);
         let run_result = executor.run_resumable(message).await;
+        executor.set_turn_shape(None);
         executor.clear_event_channel();
         executor.set_turn_observer(None);
         drop(registration);
@@ -6110,6 +6269,8 @@ impl AgentKernelImpl {
     /// Graceful shutdown — persist all agent states, terminate sessions.
     pub async fn shutdown(&self) -> Result<Vec<AgentId>, KernelError> {
         let _ = self.event_tx.send(KernelEvent::ShutdownInitiated);
+        // Close every agent browser and delete its profile.
+        self.browser.shutdown().await;
 
         let mut stopped = Vec::new();
         let mut failures = Vec::new();

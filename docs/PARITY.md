@@ -9,7 +9,7 @@ when a feature is left undeclared, or when anything short of "yes" has no reason
 
 `yes` works; `partial` works with the stated gap; `no` is deliberately not offered;
 `pending` is not built yet. Features marked † are required of every surface: a surface
-without full support must say why. The others exist on no surface yet.
+without full support must say why. The others are newer kernel features.
 
 None of this has been run against a live model; the declarations rest on the tests
 named under each surface.
@@ -35,11 +35,11 @@ named under each surface.
 | Plan mode / orchestrator † | yes | no [19] | partial [20] | partial [21] | yes | partial [22] |
 | Sub-agent visibility † | yes | no [23] | yes | partial [24] | yes | pending [25] |
 | Memory commands † | no [26] | no [27] | pending [28] | pending [29] | yes | no [30] |
-| Rewind | pending [31] | pending [32] | pending [33] | pending [34] | pending [35] | pending [36] |
+| Rewind | partial [31] | pending [32] | pending [33] | pending [34] | pending [35] | pending [36] |
 | Receipts † | no [37] | no [38] | partial [39] | partial [40] | yes | no [41] |
-| Dry-run | pending [42] | pending [43] | pending [44] | pending [45] | pending [46] | pending [47] |
-| Computer/browser control visibility | pending [48] | pending [49] | pending [50] | pending [51] | pending [52] | pending [53] |
-| Skills | pending [54] | pending [55] | pending [56] | pending [57] | pending [58] | pending [59] |
+| Dry-run | yes | pending [42] | pending [43] | pending [44] | pending [45] | pending [46] |
+| Computer/browser control visibility | partial [47] | pending [48] | pending [49] | pending [50] | pending [51] | partial [52] |
+| Skills | partial [53] | pending [54] | partial [55] | pending [56] | partial [57] | partial [58] |
 
 ## Notes
 
@@ -73,32 +73,31 @@ named under each surface.
 28. **Memory commands — TUI** (pending): no memory view; use `starlingsctl memory`
 29. **Memory commands — desktop** (pending): no memory commands in the desktop backend
 30. **Memory commands — ACP** (no): ACP has no memory operations; use `starlingsctl memory`
-31. **Rewind — starlings CLI** (pending): the conversation protocol has no rewind operation yet
-32. **Rewind — starlings-code** (pending): the conversation protocol has no rewind operation yet
-33. **Rewind — TUI** (pending): the conversation protocol has no rewind operation yet
-34. **Rewind — desktop** (pending): the conversation protocol has no rewind operation yet
-35. **Rewind — server / SDK** (pending): the conversation protocol has no rewind operation yet
-36. **Rewind — ACP** (pending): the conversation protocol has no rewind operation yet
+31. **Rewind — starlings CLI** (partial): `/checkpoints`, `/rewind` and `/undo` in the interactive REPL; there is no headless flag
+32. **Rewind — starlings-code** (pending): the kernel has file checkpoints and rewind, but the conversation protocol has no rewind operation yet
+33. **Rewind — TUI** (pending): the kernel has file checkpoints and rewind, but the conversation protocol has no rewind operation yet
+34. **Rewind — desktop** (pending): the kernel has file checkpoints and rewind, but the conversation protocol has no rewind operation yet
+35. **Rewind — server / SDK** (pending): the kernel has file checkpoints and rewind, but the conversation protocol has no rewind operation yet
+36. **Rewind — ACP** (pending): the kernel has file checkpoints and rewind, but the conversation protocol has no rewind operation yet
 37. **Receipts — starlings CLI** (no): receipts are listed and verified with `starlingsctl receipts`; the REPL does not print them
 38. **Receipts — starlings-code** (no): receipts are listed and verified with `starlingsctl receipts`
 39. **Receipts — TUI** (partial): a turn's receipt id is shown; listing and verifying is `starlingsctl receipts`
 40. **Receipts — desktop** (partial): a turn's receipt id is returned to the UI; there is no list or verify view
 41. **Receipts — ACP** (no): ACP has no receipt operations; use `starlingsctl receipts`
-42. **Dry-run — starlings CLI** (pending): no dry-run operation exists in the kernel or on the wire yet
-43. **Dry-run — starlings-code** (pending): no dry-run operation exists in the kernel or on the wire yet
-44. **Dry-run — TUI** (pending): no dry-run operation exists in the kernel or on the wire yet
-45. **Dry-run — desktop** (pending): no dry-run operation exists in the kernel or on the wire yet
-46. **Dry-run — server / SDK** (pending): no dry-run operation exists in the kernel or on the wire yet
-47. **Dry-run — ACP** (pending): no dry-run operation exists in the kernel or on the wire yet
-48. **Computer/browser control visibility — starlings CLI** (pending): computer and browser control tools are not part of the kernel tool catalogue yet
-49. **Computer/browser control visibility — starlings-code** (pending): computer and browser control tools are not part of the kernel tool catalogue yet
-50. **Computer/browser control visibility — TUI** (pending): computer and browser control tools are not part of the kernel tool catalogue yet
-51. **Computer/browser control visibility — desktop** (pending): computer and browser control tools are not part of the kernel tool catalogue yet
-52. **Computer/browser control visibility — server / SDK** (pending): computer and browser control tools are not part of the kernel tool catalogue yet
-53. **Computer/browser control visibility — ACP** (pending): computer and browser control tools are not part of the kernel tool catalogue yet
-54. **Skills — starlings CLI** (pending): skills are not part of the conversation protocol yet
-55. **Skills — starlings-code** (pending): skills are not part of the conversation protocol yet
-56. **Skills — TUI** (pending): skills are not part of the conversation protocol yet
-57. **Skills — desktop** (pending): skills are not part of the conversation protocol yet
-58. **Skills — server / SDK** (pending): skills are not part of the conversation protocol yet
-59. **Skills — ACP** (pending): skills are not part of the conversation protocol yet
+42. **Dry-run — starlings-code** (pending): the kernel has dry-run turns, but no wire operation switches them on yet
+43. **Dry-run — TUI** (pending): the kernel has dry-run turns, but no wire operation switches them on yet
+44. **Dry-run — desktop** (pending): the kernel has dry-run turns, but no wire operation switches them on yet
+45. **Dry-run — server / SDK** (pending): the kernel has dry-run turns, but no wire operation switches them on yet
+46. **Dry-run — ACP** (pending): `starlings acp` does not accept `--dry-run`
+47. **Computer/browser control visibility — starlings CLI** (partial): in a build with the `browser` feature and `[browser] enabled`, browser tool calls are shown as tool-call lines; the action class, snapshots and screenshots are not shown
+48. **Computer/browser control visibility — starlings-code** (pending): `starlings-server` installs no browser driver, so browser tools are unavailable to wire clients
+49. **Computer/browser control visibility — TUI** (pending): `starlings-server` installs no browser driver, so browser tools are unavailable to wire clients
+50. **Computer/browser control visibility — desktop** (pending): `starlings-server` installs no browser driver, so browser tools are unavailable to wire clients
+51. **Computer/browser control visibility — server / SDK** (pending): `starlings-server` installs no browser driver, so browser tools are unavailable to wire clients
+52. **Computer/browser control visibility — ACP** (partial): in a build with the `browser` feature and `[browser] enabled`, browser tool calls are sent as tool calls of kind `other`; the action class, snapshots and screenshots are not sent
+53. **Skills — starlings CLI** (partial): the model loads enabled skills through the `skill` and `skill_read` tools and the calls are shown like any tool call; listing, installing and enabling are `starlingsctl skill` commands; not exercised through this surface's own tests
+54. **Skills — starlings-code** (pending): listing and managing skills is `starlingsctl skill`; this surface has not been exercised with a skill
+55. **Skills — TUI** (partial): the model loads enabled skills through the `skill` and `skill_read` tools and the calls are shown like any tool call; listing, installing and enabling are `starlingsctl skill` commands; not exercised through this surface's own tests
+56. **Skills — desktop** (pending): listing and managing skills is `starlingsctl skill`; this surface has not been exercised with a skill
+57. **Skills — server / SDK** (partial): the model loads enabled skills through the `skill` and `skill_read` tools and the calls are shown like any tool call; listing, installing and enabling are `starlingsctl skill` commands; not exercised through this surface's own tests
+58. **Skills — ACP** (partial): the model loads enabled skills through the `skill` and `skill_read` tools and the calls are shown like any tool call; listing, installing and enabling are `starlingsctl skill` commands; not exercised through this surface's own tests

@@ -40,7 +40,8 @@ moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
     are kept, and `--orchestrate --conversation <id>` resumes a run in a new
     process. Behaviour changes: `--conversation` takes a thread (agent) id;
     the interactive REPL now asks before a tool call that needs approval;
-    `/plan` and `/learn` are gone; the CLI no longer adds README or manifest
+    `/plan` and `/learn` are gone (`/checkpoints`, `/rewind` and `/undo` are
+    kept and now act on the kernel-owned conversation); the CLI no longer adds README or manifest
     excerpts to the system prompt.
   - `starlings acp`: an Agent Client Protocol (version 1) agent on stdio. See
     `docs/ACP.md`.
@@ -49,8 +50,171 @@ moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
   - Desktop: turn commands and item forwarding in the Rust backend; the Svelte
     UI does not use them yet.
   - `docs/PARITY.md` is generated from each surface's `surface_capabilities()`
-    and checked by `tests/src/surface_parity.rs`. Rewind, dry-run, skills and
-    computer-control visibility are pending on every surface.
+    and checked by `tests/src/surface_parity.rs`. Of the newer kernel
+    features only the `starlings` CLI reaches rewind (REPL commands) and
+    dry-run (`--dry-run`); wire clients have no operation for either.
+  - Turn items `waiting`, `verifier_started`, `verified` and `repair_started`
+    carry the orchestrator's rate-limit waits and independent verification;
+    `verification` gains `failed`, `manual_checks` and the verification
+    summary, and its result may be `failed`.
+- Linux installer and three-command quickstart (#489). The install path was
+  run end to end against a locally built archive; **no release with CLI
+  archives is published yet, and no provider recipe was exercised against a
+  live endpoint**.
+  - `scripts/install.sh` downloads `starlings-<tag>-<target>.zip` and
+    `SHA256SUMS` for the latest or a pinned release, refuses a checksum
+    mismatch, requires a valid Sigstore signature of `SHA256SUMS` whenever
+    `cosign` is installed, checks the archive holds exactly the five shipped
+    binaries, and installs them into `~/.local/bin` without root. Flags:
+    `--version`, `--prefix`, `--dry-run`, `--signature auto|require|skip`,
+    `--uninstall`, `--from-source`, `--base-url`. It stops with a reason on
+    non-Linux hosts, musl, glibc older than 2.35 and unknown CPU
+    architectures. The publishing repository is one variable
+    (`STARLINGS_REPO`).
+  - `starlings` started with no usable model provider now prints what is
+    missing, where the configuration file is expected and a working example,
+    and exits with status 1 before the data directory, database or an agent
+    row is created. Previously it booted the kernel and then failed with
+    `failed to connect to LLM provider 'azure-openai'`.
+  - [docs/QUICKSTART.md](docs/QUICKSTART.md): install, configure (llama.cpp,
+    Ollama's OpenAI-compatible endpoint, OpenRouter, any OpenAI-compatible
+    URL, Glyd), run; where to keep API keys; the bubblewrap prerequisite and
+    what happens without it. The release binaries stay dynamically linked
+    against glibc; a static musl build is not produced.
+- File checkpoints, rewind and dry-run (#482). Verified with scripted
+  in-process providers only: **no live model run has been exercised**.
+  - Every mutating file tool call and every `run_command` now records the
+    prior state of the workspace paths it changes in a content-addressed
+    store under `<data_dir>/checkpoints` (outside every workspace, not
+    reachable by any tool). `delete_file` keeps the deleted content. Defaults:
+    8 MiB per file, 64 MiB per deleted file, 256 MiB per store, 4096 records
+    per agent; command manifests up to 2000 files / 32 MiB.
+  - Kernel API: `list_checkpoints`, `rewind_files`, `rewind_conversation`,
+    `rewind`, `undo_last_step`, `set_checkpoint_limits`. A file changed
+    outside the journal is reported as a conflict and kept unless forced; a
+    rewind is itself a checkpoint (redo); conversation rewind forks and never
+    deletes the original. REPL: `/checkpoints`, `/rewind`, `/undo`. No wire
+    syscall or `starlingsctl` subcommand was added. External side effects,
+    processes, symlinks and over-cap files are not restored; see
+    [docs/CHECKPOINTS.md](docs/CHECKPOINTS.md).
+  - `dry_run_tool_call` returns the gate verdict through the same decision
+    function as a real call, without taking a slot, consuming an approval or
+    writing audit records. `starlings --dry-run` / `AgentExecutor::set_dry_run`
+    run a turn in which only read-only tools execute.
+  - Receipts now populate `files_changed` and gain `mode` (`normal` |
+    `dry_run`) and per-tool `executed`; older receipts still verify.
+- Browser control over the DevTools protocol (#483) with the browser part of
+  the consequential-action policy (#486). Verified with an in-process fake
+  driver and with a real headless Chromium against local mock pages only:
+  **no live model has driven the browser and no public site was visited**.
+  - Ten tools, outside the core set and offered only while a browser is
+    available: `browser_navigate`, `browser_back`, `browser_snapshot`,
+    `browser_read`, `browser_wait`, `browser_screenshot` (read-only) and
+    `browser_click`, `browser_type`, `browser_select`, `browser_press`.
+    Elements are addressed by refs from the accessibility snapshot, never by
+    coordinates. Tabs, upload and download tools are not shipped.
+  - Off by default. It needs a build with the new `browser` feature
+    (`starlings-cli`, `starlings-resources`), `[browser] enabled = true`, a
+    Chromium named by `[browser] executable` or
+    `STARLINGS_BROWSER_EXECUTABLE` (never downloaded), and a MAC rule allowing
+    the `browser` action for the profile. Otherwise the tools answer
+    `browser unavailable`.
+  - One browser per agent with a private profile outside the workspace,
+    closed with the agent, its sandbox, or after an idle timeout. The domain
+    policy (`allowed_hosts`, `denied_hosts`, `allowed_ports`; `EgressPolicy`
+    semantics) is enforced by a per-session loopback egress proxy that all
+    browser traffic must use, so it covers redirects and subresources.
+  - Every click, type, select and key press is classified from the element
+    and its form (`read`, `input`, `navigate`, `submit`, `send`, `download`,
+    `upload`, `secret_entry`, `account_change`, `delete`, `pay`, `unknown`).
+    Classes above `submit` need an exact, single-use approval bound to the
+    element's role and name and the page host; an element that changed is
+    refused. The class is in the tool result, the audit log, the tool span
+    (`starlings.browser.action_class`) and the receipt. Text typed into
+    secret fields is redacted from the execution stream.
+  - Changed: browser tool declarations with classified operations no longer
+    carry a static `user` approval; the registry decides per call and
+    requires `CAP_EXEC` for operations that act on a page. The `standard`
+    profile gains the Browser resource rule (previously `elevated` only) and
+    `read-only` gains its read-only operations; MAC still denies by default.
+  - See `docs/COMPUTER_CONTROL.md`. Two rig tasks (`requires = ["browser"]`)
+    are defined but always skipped: the rig has no browser fixture yet.
+- Independent verification against the done-contract (#479), rate-limit
+  waiting, schema-constrained phase replies and orchestrator tasks in the rig.
+  Verified with scripted in-process models and wiremock only: **no live model
+  run has been made**.
+  - After a plan is carried out the harness checks the done-contract against
+    the real state. `file_exists`, `file_absent` and `file_contains` (literal
+    or `regex = true`) are checked by harness code; `state_assertion` is
+    judged by a separate verifier agent (`spawn_verifier_agent`: fresh
+    conversation, read-only enforced by the gate even under an approved plan,
+    own budget and cgroup, optional `[orchestrator.verifier] provider`), and a
+    verdict counts only if its evidence is found in the verifier's own signed
+    receipt. `command_succeeds` / `tests_pass` run only with
+    `[orchestrator.verifier] allow_commands = true`, a contract that was part
+    of the approved plan, and a process-isolated private copy of the workspace
+    without network; otherwise they are `not_verified`. Manual checks are
+    never passed automatically.
+  - Run verdict `verified` / `failed` / `partially verified`. A failed check
+    starts a repair round (`[orchestrator] max_repair_rounds`, default 2)
+    under the normal approval rules, followed by a new verifier; at the bound
+    the run ends as `RunResult::Failed` (CLI exit status 1). The final report
+    has the sections Done, Failed, Not verified, Manual checks and What
+    changed. **Behaviour change:** a run whose contract fails used to end as
+    completed; a research-only plan whose automatic checks fail is re-planned.
+  - `Plan.done_digest` binds the done-contract into the plan approval digest.
+  - Signed verification record (`kernel::receipt::VerificationRecord`,
+    `sign_verification_record`, `verify_verification_record`; own signing
+    domain, same key), mirrored to
+    `.starlings/session/verification-record.json`.
+  - Kernel additions: `PlanGate::VerifyCommands` and
+    `grant_verification_commands`, the `verifier` permission profile,
+    `send_message_shaped` / `TurnShape`, `agent_supports_structured_output`,
+    `set_agent_offered_tools`.
+  - Triage, Understand, DefineDone, Plan and Report are sent without tool
+    definitions, and through the router's JSON-schema output when the model
+    reports it (fenced JSON otherwise). Sub-agents are offered only their
+    step's tools.
+  - A rate-limit refusal is waited out and retried
+    (`[orchestrator] max_rate_limit_wait_secs`, default 120,
+    `OrchestratorEvent::Waiting`, cancellable); a longer wait fails the run
+    with a clear message and it can be resumed.
+  - Rig: tasks with an `[orchestrator]` table drive `harness::Orchestrator`;
+    four tasks in the new `orchestrator` category.
+- Skills as signed packages (#478). Verified with a scripted in-process
+  provider only: **no live model run has been exercised**. See
+  `docs/SKILLS.md`.
+  - A skill is a directory with a `SKILL.md` in the published Agent Skills
+    format (YAML front matter with `name` and `description`, optional
+    `license`, `allowed-tools`, `metadata`, `compatibility`), read by a strict
+    bounded parser. Symbolic links, paths that leave the directory and
+    oversized files are refused.
+  - A skill declares what it needs under a `starlings:` key or in a
+    `skill.toml` sidecar: `tools`, `capabilities`, `network_hosts`,
+    `runs_scripts`. A skill with no declaration is instructions-only.
+  - `starlingsctl skill keygen|pack|verify|trust-key|install|list|show|enable|
+    disable|trust|untrust|remove|export`. Archives reuse the signed `.agent`
+    package format with a new `skill` file kind. An unsigned directory, or an
+    archive from an unknown signer, installs only as a local skill marked
+    `unsigned` and `untrusted` and cannot be exported; a tampered archive is
+    refused. These commands work on the local data directory.
+  - Enabled skills are listed by name and description in the prompt within a
+    budget; the new `skill` and `skill_read` tools return bodies and files as
+    data with a provenance header, and untrusted content is delimited.
+  - Loading a skill adds no capability, approval, MAC rule or run mode. After
+    an untrusted skill is loaded (`[skills] restrict_to_declared` widens or
+    disables this) the gate denies, for the rest of the turn, any changing
+    tool the loaded skills did not declare
+    (`GateDenial::OutsideSkillDeclaration`, after run mode and before the
+    capability check). Scripts are never run implicitly: they are written
+    read-only under `<workspace>/.starlings/skills/<name>/` only for skills
+    with `runs_scripts = true`, and running one is an ordinary approved
+    `run_command`.
+  - `skill_propose` stores an agent-written skill as unsigned, untrusted and
+    disabled until `starlingsctl skill enable`. A memory `Procedure` entry can
+    be turned into the same kind of proposal.
+  - Not done: managing skills on a running server (needs a wire syscall),
+    separate enforcement of `network_hosts`, and `skill rollback`.
 
 - Signed run receipts (#480) and OpenTelemetry GenAI spans (#481). Verified
   with scripted in-process providers and local mock collectors only: **no live
@@ -61,8 +225,8 @@ moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
     argument/result digests and the gate decision and reason, policy version
     digest, stop reason, usage and estimated cost, chained per agent by
     `sequence` and `previous_receipt_hash`. Receipts carry no content unless
-    `[receipts] include_content = true` (redacted previews). `principal` and
-    `files_changed` are in the schema but not populated yet.
+    `[receipts] include_content = true` (redacted previews). `principal` is in
+    the schema but not populated yet (`files_changed` is filled by #482).
   - The signing key lives in `<data_dir>/receipt-signing-key.pk8`
     (owner-only; ephemeral for in-memory kernels). Signatures cover the domain
     `Starlings run receipt v1\0`, the key id and canonical JSON; there is no

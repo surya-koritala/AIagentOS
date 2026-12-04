@@ -36,6 +36,16 @@ UPDATE_TOOL_DOCS=1 cargo test -p starlings-kernel --lib tool_reference_doc
 | `ask_parent` | Ask the agent that gave you this task one question when you cannot proceed without it | ipc | none | none | yes | no |
 | `ask_user` | Ask the user one question when you cannot proceed without their decision | ipc | none | none | yes | yes |
 | `browse_url` | Fetch a URL and extract readable text content (HTML stripped) | net | CAP_NET_ACCESS | none | yes | no |
+| `browser_back` | Go back one page in the browser history | browser | CAP_NET_ACCESS | none | yes | no |
+| `browser_click` | Click the element with the given ref | browser | CAP_NET_ACCESS, CAP_EXEC | none | no | no |
+| `browser_navigate` | Open an http(s) URL in the agent's browser | browser | CAP_NET_ACCESS | none | yes | no |
+| `browser_press` | Press one key: Enter, Space, Tab, Escape, Backspace, Delete, ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Home, End, PageUp or PageDown | browser | CAP_NET_ACCESS, CAP_EXEC | none | no | no |
+| `browser_read` | Read the visible text of the page, or of one element given its ref | browser | CAP_NET_ACCESS | none | yes | no |
+| `browser_screenshot` | Save a PNG of the viewport, or of one element given its ref, into the workspace | browser | CAP_NET_ACCESS | none | yes | no |
+| `browser_select` | Choose an option, by value or label, in the select element with the given ref | browser | CAP_NET_ACCESS, CAP_EXEC | none | no | no |
+| `browser_snapshot` | Read the current page as an accessibility outline: one line per element with its role, name, value, state and a ref such as [ref=e12] | browser | CAP_NET_ACCESS | none | yes | no |
+| `browser_type` | Replace the text of the field with the given ref; with submit, then submit its form | browser | CAP_NET_ACCESS, CAP_EXEC | none | no | no |
+| `browser_wait` | Wait until text appears on the page, until an element (ref) is present, or for a fixed time in milliseconds | browser | CAP_NET_ACCESS | none | yes | no |
 | `check_inbox` | Receive the next pending message from your agent inbox (empty if none) | ipc | none | none | no | yes |
 | `complete_delegation` | Mark a task delegated to you (by its task_id) as completed | ipc | none | none | no | yes |
 | `create_directory` | Create a directory (and parent directories if needed) | write | CAP_FILE_WRITE | none | no | no |
@@ -70,6 +80,9 @@ UPDATE_TOOL_DOCS=1 cargo test -p starlings-kernel --lib tool_reference_doc
 | `run_command` | Run a program in the sandbox | exec | CAP_EXEC | user | no | yes |
 | `search_files` | Search for files matching a pattern recursively in a directory | exec | CAP_EXEC | none | no | no |
 | `send_agent_message` | Send a JSON message to another agent by its agent id | ipc | none | none | no | yes |
+| `skill` | Read a skill (a reusable procedure) by name | read | none | none | yes | no |
+| `skill_propose` | Draft a skill from a procedure that worked | write | CAP_FILE_WRITE | none | no | no |
+| `skill_read` | Read one bundled reference file of a skill | read | none | none | yes | no |
 | `spawn_agent` | Delegate one self-contained task to a sub-agent and get its result | ipc | none | none | yes | no |
 | `stat_path` | Read bounded file or directory metadata inside your workspace | read | none | none | yes | no |
 | `todo_read` | Read your todo list | read | none | none | yes | yes |
@@ -176,6 +189,18 @@ result: the parent's answer, or the sub-agent's report. For any other agent
 they return at once with a result saying nobody is supervising, and change
 nothing. `spawn_agent` is subject to the orchestrator's depth and fan-out
 limits; a refused request tells the model to do the task itself.
+
+## Skills
+
+`skill { name }` returns the body of an installed skill and
+`skill_read { name, path, offset }` returns one of its files. Both are
+read-only and return data with a provenance header; untrusted content is
+wrapped in `<<<UNVERIFIED_SKILL_CONTENT` markers. They are offered only when
+the agent can see an enabled skill. `skill_propose { name, description, body }`
+stores a disabled, untrusted proposal and is offered only with
+`[skills] offer_propose = true`. Loading a skill grants nothing and, for an
+untrusted skill, narrows the rest of the turn to read-only tools plus the
+tools the skill declared. See `docs/SKILLS.md`.
 
 ## Asking the user
 

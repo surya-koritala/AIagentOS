@@ -14,8 +14,8 @@ use async_trait::async_trait;
 use harness::port::InProcessKernel;
 use harness::{HarnessConfig, Orchestrator, OrchestratorEvent};
 use kernel::connector::{
-    LlmProviderAdapter, LlmResponse, LlmSession, LlmUsage, ProviderCapabilities, ProviderType,
-    StandardMessage, ToolCall, ToolDefinition,
+    LlmProviderAdapter, LlmRequestOptions, LlmResponse, LlmSession, LlmUsage, ProviderCapabilities,
+    ProviderType, StandardMessage, StructuredOutput, ToolCall, ToolDefinition,
 };
 use kernel::{AgentConfig, AgentKernelImpl, ConnectorError, Priority, ProviderId};
 use serde_json::{json, Value};
@@ -66,6 +66,12 @@ pub struct Recorder {
     pub phases: Mutex<Vec<String>>,
     /// Every prompt, in order.
     pub prompts: Mutex<Vec<String>>,
+    /// The names of the tools offered with every request, in order.
+    pub tools: Mutex<Vec<Vec<String>>>,
+    /// The whole conversation sent with every request, in order.
+    pub transcripts: Mutex<Vec<String>>,
+    /// The schema name of every request, when one was sent with it.
+    pub schemas: Mutex<Vec<Option<String>>>,
     in_flight: AtomicUsize,
     /// The largest number of requests in flight at once.
     pub peak: AtomicUsize,
@@ -81,6 +87,44 @@ impl Recorder {
             .count()
     }
 
+    fn indexes(&self, phase: &str) -> Vec<usize> {
+        self.phases
+            .lock()
+            .unwrap()
+            .iter()
+            .enumerate()
+            .filter(|(_, seen)| seen.as_str() == phase)
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    /// The tools offered with each request of `phase`.
+    pub fn tools_for(&self, phase: &str) -> Vec<Vec<String>> {
+        let tools = self.tools.lock().unwrap();
+        self.indexes(phase)
+            .into_iter()
+            .map(|index| tools[index].clone())
+            .collect()
+    }
+
+    /// The whole conversation sent with each request of `phase`.
+    pub fn transcripts_for(&self, phase: &str) -> Vec<String> {
+        let transcripts = self.transcripts.lock().unwrap();
+        self.indexes(phase)
+            .into_iter()
+            .map(|index| transcripts[index].clone())
+            .collect()
+    }
+
+    /// The schema name sent with each request of `phase`.
+    pub fn schemas_for(&self, phase: &str) -> Vec<Option<String>> {
+        let schemas = self.schemas.lock().unwrap();
+        self.indexes(phase)
+            .into_iter()
+            .map(|index| schemas[index].clone())
+            .collect()
+    }
+
     pub fn prompt_for(&self, phase: &str) -> Option<String> {
         let phases = self.phases.lock().unwrap();
         let prompts = self.prompts.lock().unwrap();
@@ -93,12 +137,16 @@ impl Recorder {
 
 struct ScriptedAdapter {
     id: ProviderId,
+    model: String,
+    structured: bool,
     script: Arc<Script>,
     recorder: Arc<Recorder>,
 }
 
 struct ScriptedSession {
     id: ProviderId,
+    model: String,
+    structured: bool,
     script: Arc<Script>,
     recorder: Arc<Recorder>,
 }
@@ -119,8 +167,29 @@ impl ScriptedSession {
     async fn respond(
         &self,
         messages: Vec<StandardMessage>,
-        _tools: &[ToolDefinition],
+        tools: &[ToolDefinition],
+        schema: Option<&StructuredOutput>,
     ) -> Result<LlmResponse, ConnectorError> {
+        self.recorder
+            .tools
+            .lock()
+            .unwrap()
+            .push(tools.iter().map(|tool| tool.name.clone()).collect());
+        self.recorder.transcripts.lock().unwrap().push(
+            messages
+                .iter()
+                .map(|message| format!("[{}] {}", message.role, message.content))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
+        self.recorder
+            .schemas
+            .lock()
+            .unwrap()
+            .push(schema.map(|schema| schema.name.clone()));
+        // A schema-constrained reply is the bare JSON object, as a provider
+        // with constrained output returns it.
+        let bare = schema.is_some();
         let last_user = messages
             .iter()
             .rposition(|message| message.role == "user")
@@ -163,6 +232,16 @@ impl ScriptedSession {
                     reply = *inner;
                 }
                 Reply::Text(content) => {
+                    let content = if bare {
+                        content
+                            .trim()
+                            .trim_start_matches("```json")
+                            .trim_end_matches("```")
+                            .trim()
+                            .to_string()
+                    } else {
+                        content
+                    };
                     break LlmResponse {
                         content,
                         finish_reason: Some("stop".into()),
@@ -170,7 +249,7 @@ impl ScriptedSession {
                         usage: LlmUsage::reported(tokens / 2, tokens - tokens / 2, 0),
                         tool_calls: Vec::new(),
                         provider_metadata: None,
-                    }
+                    };
                 }
                 Reply::Tool(name, arguments) => {
                     break LlmResponse {
@@ -197,7 +276,21 @@ impl ScriptedSession {
 #[async_trait]
 impl LlmSession for ScriptedSession {
     async fn send(&self, messages: Vec<StandardMessage>) -> Result<LlmResponse, ConnectorError> {
-        self.respond(messages, &[]).await
+        self.respond(messages, &[], None).await
+    }
+
+    async fn send_structured(
+        &self,
+        messages: Vec<StandardMessage>,
+        output: &StructuredOutput,
+        _options: LlmRequestOptions,
+        _cancellation: &tokio_util::sync::CancellationToken,
+    ) -> Result<LlmResponse, ConnectorError> {
+        assert!(
+            self.structured,
+            "a schema was sent to a model without constrained output"
+        );
+        self.respond(messages, &[], Some(output)).await
     }
 
     async fn send_with_tools(
@@ -205,7 +298,7 @@ impl LlmSession for ScriptedSession {
         messages: Vec<StandardMessage>,
         tools: &[ToolDefinition],
     ) -> Result<LlmResponse, ConnectorError> {
-        self.respond(messages, tools).await
+        self.respond(messages, tools, None).await
     }
 
     fn enforces_max_output_tokens(&self) -> bool {
@@ -217,7 +310,7 @@ impl LlmSession for ScriptedSession {
     }
 
     fn model_id(&self) -> &str {
-        "scripted-model"
+        &self.model
     }
 }
 
@@ -242,6 +335,8 @@ impl LlmProviderAdapter for ScriptedAdapter {
     async fn create_session(&self) -> Result<Box<dyn LlmSession>, ConnectorError> {
         Ok(Box::new(ScriptedSession {
             id: self.id.clone(),
+            model: self.model.clone(),
+            structured: self.structured,
             script: Arc::clone(&self.script),
             recorder: Arc::clone(&self.recorder),
         }))
@@ -251,6 +346,7 @@ impl LlmProviderAdapter for ScriptedAdapter {
         ProviderCapabilities {
             tool_calls: true,
             prompt_cancellation: true,
+            json_schema_output: self.structured,
             ..ProviderCapabilities::default()
         }
     }
@@ -275,12 +371,19 @@ pub struct Rig {
 }
 
 fn sandbox(workspace: PathBuf) -> kernel::SandboxConfig {
+    sandbox_with(workspace, kernel::IsolationLevel::Filesystem)
+}
+
+fn sandbox_with(
+    workspace: PathBuf,
+    isolation_level: kernel::IsolationLevel,
+) -> kernel::SandboxConfig {
     kernel::SandboxConfig {
         workspace_dir: workspace,
         allowed_network_hosts: Some(Vec::new()),
         max_disk_usage_bytes: Some(100 * 1024 * 1024),
         max_memory_bytes: Some(256 * 1024 * 1024),
-        isolation_level: kernel::IsolationLevel::Filesystem,
+        isolation_level,
         container_image: None,
     }
 }
@@ -300,10 +403,24 @@ pub fn register(
     kernel: &AgentKernelImpl,
     script: impl Fn(&Call) -> Reply + Send + Sync + 'static,
 ) -> Arc<Recorder> {
+    register_as(kernel, PROVIDER, "scripted-model", false, script)
+}
+
+/// Register a scripted provider under `provider`, serving `model`, with or
+/// without JSON-schema constrained output.
+pub fn register_as(
+    kernel: &AgentKernelImpl,
+    provider: &str,
+    model: &str,
+    structured: bool,
+    script: impl Fn(&Call) -> Reply + Send + Sync + 'static,
+) -> Arc<Recorder> {
     let recorder = Arc::new(Recorder::default());
     kernel
         .register_provider(Arc::new(ScriptedAdapter {
-            id: PROVIDER.into(),
+            id: provider.into(),
+            model: model.to_string(),
+            structured,
             script: Arc::new(script),
             recorder: Arc::clone(&recorder),
         }))
@@ -330,13 +447,41 @@ pub fn kernel_at(data_dir: &std::path::Path) -> Arc<AgentKernelImpl> {
 
 impl Rig {
     pub async fn new(script: impl Fn(&Call) -> Reply + Send + Sync + 'static) -> Self {
+        Self::with_model(false, script).await
+    }
+
+    /// Like [`Rig::new`], with a model that does (or does not) report
+    /// JSON-schema constrained output.
+    pub async fn with_model(
+        structured: bool,
+        script: impl Fn(&Call) -> Reply + Send + Sync + 'static,
+    ) -> Self {
+        Self::build(structured, kernel::IsolationLevel::Filesystem, script).await
+    }
+
+    /// Like [`Rig::new`], with the main agent's sandbox at `isolation`.
+    pub async fn with_isolation(
+        isolation: kernel::IsolationLevel,
+        script: impl Fn(&Call) -> Reply + Send + Sync + 'static,
+    ) -> Self {
+        Self::build(false, isolation, script).await
+    }
+
+    async fn build(
+        structured: bool,
+        isolation: kernel::IsolationLevel,
+        script: impl Fn(&Call) -> Reply + Send + Sync + 'static,
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let workspace = dir.path().join("workspace");
         std::fs::create_dir_all(&workspace).unwrap();
         let kernel = kernel_at(&dir.path().join("data"));
-        let recorder = register(&kernel, script);
+        let recorder = register_as(&kernel, PROVIDER, "scripted-model", structured, script);
         let agent = kernel
-            .create_agent_full(main_config(workspace.clone()))
+            .create_agent_full(AgentConfig {
+                sandbox_config: Some(sandbox_with(workspace.clone(), isolation)),
+                ..main_config(workspace.clone())
+            })
             .await
             .unwrap()
             .id;
@@ -348,6 +493,12 @@ impl Rig {
             workspace,
             _dir: Some(dir),
         }
+    }
+
+    /// Whether the registry classifies `tool` read-only.
+    pub fn port_read_only(&self, tool: &str) -> bool {
+        use harness::KernelPort;
+        self.port.tool_is_read_only(tool) == Some(true)
     }
 
     pub async fn orchestrator(
@@ -415,12 +566,30 @@ pub fn step_done(summary: &str) -> Reply {
     }))
 }
 
+fn changes(steps: &Value) -> bool {
+    steps.as_array().is_some_and(|steps| {
+        steps.iter().any(|step| {
+            step.get("changing").and_then(Value::as_bool) == Some(true)
+                || step
+                    .get("tools")
+                    .and_then(Value::as_array)
+                    .is_some_and(|tools| tools.iter().any(|tool| tool == "write_file"))
+        })
+    })
+}
+
 /// The usual replies of the main agent for everything except steps.
 pub fn main_phase(call: &Call, mode: &str, steps: Value) -> Option<Reply> {
     Some(match call.phase.as_str() {
         "triage" => triage(mode),
         "understand" => understand(json!([])),
         "resolve" => resolve_none(),
+        // A plan that only looks promises no note; its contract has nothing
+        // a verifier could find missing.
+        "define-done" if !changes(&steps) => done(json!([
+            {"id": "c2", "description": "the user is happy with the wording",
+             "kind": "state_assertion", "verify": "ask the user", "manual": true},
+        ])),
         "define-done" => done(json!([
             {"id": "c1", "description": "the note exists", "kind": "file_exists",
              "verify": "stat notes.txt", "path": "notes.txt"},

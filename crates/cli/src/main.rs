@@ -5,6 +5,7 @@
 //!   starlings --version              # Print the exact build version and exit
 //!   starlings --conversation ID      # Resume conversation
 //!   starlings -c "do something"      # One-shot command
+//!   starlings --dry-run -c "..."     # Plan only: no changing tool executes
 //!   echo "text" | starlings "prompt" # Pipe mode
 //!   starlings acp                    # Agent Client Protocol agent on stdio
 //!
@@ -20,8 +21,12 @@ use harness_server::{ConversationHub, HubConfig};
 use kernel::config::Config;
 use kernel::connector::AgentConnector;
 use kernel::conversation::{StopReason, TurnMode};
+use kernel::file_checkpoints::RewindOptions;
 use kernel::{AgentConfig, AgentKernelImpl, Priority};
 use starlings_cli::providers::register_providers;
+use starlings_cli::rewind::{
+    latest_turn_start, parse as parse_rewind, render_checkpoints, render_report, RewindCommand,
+};
 use starlings_cli::session::{run_turn, Terminal, TurnReport};
 use tokio::sync::Notify;
 
@@ -39,6 +44,7 @@ USAGE:
   starlings --conversation ID        Resume a conversation (the ID printed by /id)
   starlings --orchestrate            Plan first: research runs, changes wait for approval
   starlings acp [--orchestrate]      Agent Client Protocol agent on stdin/stdout (docs/ACP.md)
+  starlings --dry-run -c \"...\"       Plan only: read-only tools run, no changing tool executes
   starlings policy <ARGS...>         Validate or dry-run a policy document (offline)
   starlings models [--json]          List the provider's models and capabilities
 
@@ -49,6 +55,8 @@ OPTIONS:
   --orchestrate                  Understand, plan and report before changing anything;
                                  with -c or piped input a plan that needs approval ends
                                  the run with exit status 3 (see docs/HARNESS.md)
+  --dry-run                      Judge changing tool calls instead of executing them;
+                                 the output ends with a table of what would have happened
   -h, --help                     Print this help and exit
   -V, --version                  Print the exact build version and exit
 
@@ -59,10 +67,11 @@ canonical operator client for an already-running kernel.";
 /// Options `starlings` understands. Anything else beginning with `-` is a usage
 /// error: without this the argument fell through and was treated as a prompt,
 /// so a typo booted the kernel and persisted an agent row.
-const KNOWN_FLAGS: [&str; 7] = [
+const KNOWN_FLAGS: [&str; 8] = [
     "-c",
     "--conversation",
     "--orchestrate",
+    "--dry-run",
     "-h",
     "--help",
     "-V",
@@ -128,6 +137,11 @@ async fn handle_slash(
             println!("  /history     List saved conversations");
             println!("  /usage       Show token usage and cost");
             println!("  /resume      Continue an interrupted orchestrated run (--orchestrate)");
+            println!("  /checkpoints List file checkpoints of this conversation");
+            println!("  /rewind [ID] [--files|--conversation|--both] [--force]");
+            println!("               Restore files and/or fork the conversation to before step ID");
+            println!("               (default: the start of the latest turn, both)");
+            println!("  /undo        Undo the last changing step (files)");
             println!("  /help        This message\x1b[0m");
             true
         }
@@ -137,6 +151,74 @@ async fn handle_slash(
         }
         _ => false,
     }
+}
+
+/// Handle `/checkpoints`, `/rewind` and `/undo`. Returns true if handled.
+///
+/// These call the kernel's rewind API as the operator; they are not tools
+/// and never pass through the model.
+async fn handle_rewind(input: &str, agent: kernel::AgentId, kernel: &AgentKernelImpl) -> bool {
+    let command = match parse_rewind(input) {
+        Ok(Some(command)) => command,
+        Ok(None) => return false,
+        Err(usage) => {
+            println!("\x1b[90m{usage}\x1b[0m");
+            return true;
+        }
+    };
+    let conversation = match kernel.agent_conversation_id(agent).await {
+        Ok(conversation) => conversation,
+        Err(error) => {
+            eprintln!("\x1b[31m  Rewind failed: {error}\x1b[0m");
+            return true;
+        }
+    };
+    let checkpoints = kernel.list_checkpoints(agent, Some(&conversation));
+    let result = match command {
+        RewindCommand::List => {
+            print!("\x1b[90m{}\x1b[0m", render_checkpoints(&checkpoints));
+            return true;
+        }
+        RewindCommand::Undo { force } => {
+            kernel
+                .undo_last_step(
+                    agent,
+                    Some(&conversation),
+                    RewindOptions {
+                        force,
+                        preview: false,
+                    },
+                )
+                .await
+        }
+        RewindCommand::Rewind { to, scope, force } => {
+            let Some(to) = to.or_else(|| latest_turn_start(&checkpoints)) else {
+                println!("\x1b[90mNo checkpoints in this conversation.\x1b[0m");
+                return true;
+            };
+            kernel
+                .rewind(
+                    agent,
+                    &conversation,
+                    to,
+                    scope,
+                    RewindOptions {
+                        force,
+                        preview: false,
+                    },
+                )
+                .await
+        }
+    };
+    match result {
+        Ok(report) => {
+            // The kernel owns the agent's executor and has already moved it
+            // onto the forked conversation when one was made.
+            print!("\x1b[90m{}\x1b[0m", render_report(&report));
+        }
+        Err(error) => eprintln!("\x1b[31m  Rewind failed: {error}\x1b[0m"),
+    }
+    true
 }
 
 #[tokio::main]
@@ -190,6 +272,15 @@ async fn main() {
     }
     let config = Config::try_load()
         .unwrap_or_else(|error| fail(format!("failed to load configuration: {error}")));
+    // A first run with nothing configured gets instructions, before the data
+    // directory, database and agent row exist.
+    if let Some(guidance) = starlings_cli::first_run::missing_provider_guidance(
+        &config,
+        &kernel::config::config_file_path(),
+    ) {
+        eprintln!("starlings: {guidance}");
+        std::process::exit(1);
+    }
     // Startup failures (unwritable data dir, corrupt DB, unreachable provider)
     // degrade to a clear message + non-zero exit rather than a panic backtrace.
     let kernel = match AgentKernelImpl::from_config(&config) {
@@ -203,6 +294,10 @@ async fn main() {
     // `current_agent`. Fixed-epoch provider/cgroup quotas are durable and need
     // no background reset task. Held for the process lifetime.
     let _runtime = kernel.start_runtime();
+    // Browser control is compiled in only with the `browser` feature; without
+    // it the kernel answers "browser unavailable" and offers no browser tools.
+    #[cfg(feature = "browser")]
+    kernel.install_browser_driver(Arc::new(resources::cdp::ChromiumDriver::new()));
     register_providers(&kernel, &config);
 
     if acp {
@@ -320,6 +415,14 @@ async fn main() {
             }
         });
     }
+    // `--dry-run`: the model plans and inspects, but no changing tool runs.
+    // The kernel applies it to every turn of this agent, so it holds on the
+    // hub path as it did with a private executor.
+    let dry_run = args.iter().any(|argument| argument == "--dry-run");
+    kernel.set_dry_run(thread, dry_run);
+    if dry_run {
+        eprintln!("\x1b[90mDry run: changing tool calls are judged, not executed.\x1b[0m");
+    }
     let mode = if orchestrated {
         TurnMode::Auto
     } else {
@@ -409,7 +512,9 @@ async fn main() {
                 }
                 if orchestrated && line == "/resume" {
                     String::new()
-                } else if handle_slash(&line, thread, &hub, &kernel).await {
+                } else if handle_rewind(&line, thread, &kernel).await
+                    || handle_slash(&line, thread, &hub, &kernel).await
+                {
                     continue;
                 } else {
                     line

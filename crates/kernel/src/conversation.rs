@@ -310,14 +310,54 @@ pub enum TurnItem {
         /// True when configuration approved it.
         automatic: bool,
     },
+    /// Orchestrator: a model request hit a rate limit; the run waits and
+    /// retries.
+    Waiting {
+        /// Why (the kernel's message).
+        reason: String,
+        /// When the request is retried (RFC 3339).
+        until: String,
+    },
+    /// Orchestrator: an independent verifier agent was started.
+    VerifierStarted {
+        /// The verifier agent.
+        agent_id: String,
+        /// 0 for the first verification, then the repair round it follows.
+        round: u32,
+    },
+    /// Orchestrator: one verification of the done-contract ended.
+    Verified {
+        /// `verified`, `failed` or `partially_verified`.
+        verdict: String,
+        /// One result per check (`harness::CheckResult` as JSON).
+        checks: serde_json::Value,
+    },
+    /// Orchestrator: failing checks were sent back for repair.
+    RepairStarted {
+        /// The repair round, starting at 1.
+        round: u32,
+        /// The failing checks (`harness::CheckResult` as JSON).
+        failing: serde_json::Value,
+    },
     /// Orchestrator: the done-contract checks of the final report.
     Verification {
-        /// `answered`, `completed`, `completed_with_failures` or `rejected`.
+        /// `answered`, `completed`, `completed_with_failures`, `failed` or
+        /// `rejected`.
         result: String,
         /// Checks that passed (`harness::CheckResult` as JSON).
         verified: serde_json::Value,
-        /// Checks that failed or could not be run.
+        /// Checks that failed.
+        #[serde(default)]
+        failed: serde_json::Value,
+        /// Checks that could not be verified, each with the reason.
         not_verified: serde_json::Value,
+        /// Checks left to the user; never passed automatically.
+        #[serde(default)]
+        manual_checks: serde_json::Value,
+        /// The verification summary (`harness::VerificationSummary` as
+        /// JSON), when the done-contract was checked.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        verification: Option<serde_json::Value>,
     },
     /// Something went wrong. A fatal error is followed by `turn_completed`
     /// with stop reason `failed`.

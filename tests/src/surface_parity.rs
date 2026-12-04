@@ -72,22 +72,50 @@ fn a_required_feature_missing_without_a_reason_fails_the_check() {
 }
 
 #[test]
-fn the_features_no_surface_has_yet_are_pending_with_a_reason() {
+fn the_newer_kernel_features_are_claimed_only_where_they_are_wired() {
+    let newer = [
+        Feature::Rewind,
+        Feature::DryRun,
+        Feature::ComputerControlVisibility,
+        Feature::Skills,
+    ];
     for surface in surfaces() {
-        for feature in [
-            Feature::Rewind,
-            Feature::DryRun,
-            Feature::ComputerControlVisibility,
-            Feature::Skills,
-        ] {
-            match surface.support(feature) {
-                Some(Support::Pending(reason)) => assert!(!reason.trim().is_empty()),
-                other => panic!(
-                    "{}: {} should be pending with a reason, found {other:?}",
+        for feature in newer {
+            assert!(!feature.required());
+            let support = surface.support(feature).expect("declared");
+            // Only the `starlings` CLI wires any of them fully (`--dry-run`).
+            if *support == Support::Supported {
+                assert_eq!(
+                    (surface.surface, feature),
+                    ("starlings CLI", Feature::DryRun),
+                    "{}: {} is claimed as supported",
                     surface.surface,
                     feature.name()
-                ),
+                );
+            } else {
+                assert!(support
+                    .reason()
+                    .is_some_and(|reason| !reason.trim().is_empty()));
             }
+        }
+    }
+    let cli = starlings_cli::surface_capabilities();
+    assert_eq!(cli.support(Feature::DryRun), Some(&Support::Supported));
+    assert!(matches!(
+        cli.support(Feature::Rewind),
+        Some(Support::Partial(_))
+    ));
+    // Wire clients have no rewind or dry-run operation.
+    for surface in [
+        starlings_sdk::parity::surface_capabilities(),
+        starlings_tui::surface_capabilities(),
+        tauri_app::surface_capabilities(),
+    ] {
+        for feature in [Feature::Rewind, Feature::DryRun] {
+            assert!(matches!(
+                surface.support(feature),
+                Some(Support::Pending(_))
+            ));
         }
     }
 }

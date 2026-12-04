@@ -735,6 +735,17 @@ pub const NON_SQLITE_DATA_INVENTORY: &[StaticDataInventoryEntry] = &[
         "removing it starts a new signing identity on next use"
     ),
     boundary_entry!(
+        "file/checkpoints",
+        "durable-file",
+        "agent",
+        "none",
+        "prior content of workspace files an agent changed or deleted, plus step metadata",
+        "until evicted by the store or record limits, or erased with the agent or tenant",
+        "not encrypted; owner-only Unix permissions under the data directory",
+        "not copied with database backups",
+        "removed by agent or tenant erasure; bounded by oldest-first eviction"
+    ),
+    boundary_entry!(
         "file/operator-configuration",
         "durable-file",
         "system operator",

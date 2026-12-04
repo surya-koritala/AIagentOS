@@ -17,6 +17,15 @@ pub enum StructuredError {
     Shape(String),
 }
 
+/// A phase reply that can also be asked for as JSON-schema constrained
+/// output, where the model supports it.
+pub trait PhaseReply: DeserializeOwned {
+    /// Schema name sent to the provider.
+    const NAME: &'static str;
+    /// The JSON schema of the reply.
+    fn schema() -> serde_json::Value;
+}
+
 /// The candidate JSON texts in a reply, most likely first: fenced blocks
 /// (last one first), then the outermost braces of the whole text.
 fn candidates(reply: &str) -> Vec<&str> {

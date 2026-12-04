@@ -180,6 +180,9 @@ struct SandboxState {
     container_image: Option<String>,
     operation_lock: Arc<Mutex<()>>,
     process_lock: Arc<tokio::sync::Semaphore>,
+    /// Verifier sandbox: commands run on a private copy of the workspace,
+    /// without network, and never with an escalation.
+    verification_view: bool,
 }
 
 /// Concrete sandbox manager implementation.
@@ -270,6 +273,26 @@ impl SandboxManagerImpl {
         if let Ok(mut current) = self.process_settings.write() {
             *current = settings;
         }
+    }
+
+    /// Turn `agent_id`'s sandbox into a verification view: from now on its
+    /// commands run on a private copy of the workspace that is discarded
+    /// afterwards, never reach the network, and cannot carry an escalation.
+    /// Only the native process backend can provide that; with any other
+    /// isolation level commands are refused. There is no way back.
+    pub fn set_verification_view(&self, agent_id: AgentId) -> Result<(), SandboxError> {
+        let sandbox = self
+            .agent_sandboxes
+            .get(&agent_id)
+            .map(|entry| *entry.value())
+            .ok_or_else(|| SandboxError::BoundaryViolation("Sandbox not found".to_string()))?;
+        let mut state = self
+            .sandboxes
+            .get_mut(&sandbox)
+            .ok_or_else(|| SandboxError::BoundaryViolation("Sandbox not found".to_string()))?;
+        state.verification_view = true;
+        state.allowed_network_hosts.clear();
+        Ok(())
     }
 
     /// Current operator settings of the native process sandbox.
@@ -631,6 +654,7 @@ impl SandboxManagerImpl {
             container_image: config.container_image.clone(),
             operation_lock: Arc::new(Mutex::new(())),
             process_lock: Arc::new(tokio::sync::Semaphore::new(1)),
+            verification_view: false,
         };
         if managed_workspace {
             managed_registry
@@ -2121,6 +2145,11 @@ impl SandboxManagerImpl {
         let (program, arguments, escalation) = Self::validate_process_parameters(parameters)?;
         let settings = self.process_settings();
         let bwrap = native::availability(&settings).map_err(SandboxError::BoundaryViolation)?;
+        if state.verification_view && escalation.is_some() {
+            return Err(SandboxError::BoundaryViolation(
+                "a verification command cannot request an escalation".into(),
+            ));
+        }
         if let Some(request) = &escalation {
             self.admit_escalation(state, &settings, &program, &arguments, request)?;
         }
@@ -2129,6 +2158,31 @@ impl SandboxManagerImpl {
             .acquire()
             .await
             .map_err(|_| SandboxError::BoundaryViolation("process sandbox closed".into()))?;
+        // A verifier never runs a command on the real workspace: the command
+        // gets a private copy, which is removed when this call returns.
+        let verification_copy = if state.verification_view {
+            let source = state.workspace_dir.clone();
+            let copy = tokio::task::spawn_blocking(move || {
+                let directory = PrivateDirectory::create()?;
+                let target = directory.0.join("workspace");
+                std::fs::create_dir(&target)?;
+                copy_workspace_tree(&source, &target, &mut CopyBudget::default())?;
+                std::fs::canonicalize(&target).map(|path| (directory, path))
+            })
+            .await
+            .map_err(|error| SandboxError::BoundaryViolation(error.to_string()))?
+            .map_err(|error| {
+                SandboxError::BoundaryViolation(format!(
+                    "the workspace could not be copied for verification: {error}"
+                ))
+            })?;
+            Some(copy)
+        } else {
+            None
+        };
+        let workspace_dir: &Path = verification_copy
+            .as_ref()
+            .map_or(state.workspace_dir.as_path(), |(_, path)| path.as_path());
 
         let writable_paths: Vec<PathBuf> = escalation
             .iter()
@@ -2203,6 +2257,7 @@ impl SandboxManagerImpl {
             }
         }
         let network = match (&proxy_dir, &forwarder) {
+            _ if state.verification_view => None,
             (Some(directory), Some(forwarder)) => Some(native::NetworkBinding {
                 socket_dir: &directory.0,
                 forwarder,
@@ -2211,7 +2266,7 @@ impl SandboxManagerImpl {
         };
         let result = native::execute(native::LaunchSpec {
             bwrap: &bwrap,
-            workspace: &state.workspace_dir,
+            workspace: workspace_dir,
             program: &program,
             arguments: &arguments,
             limits: native::ProcessLimits::for_sandbox(
@@ -2522,6 +2577,11 @@ impl SandboxManager for SandboxManagerImpl {
         if state.isolation_level == IsolationLevel::Process {
             return self.execute_native_process(&state, parameters).await;
         }
+        if state.verification_view {
+            return Err(SandboxError::BoundaryViolation(
+                "verification commands need the native process sandbox (an isolated workspace copy without network); it is not available for this agent".into(),
+            ));
+        }
         Self::execute_process_inner(&state, parameters).await
     }
 
@@ -2535,6 +2595,52 @@ impl SandboxManager for SandboxManagerImpl {
     fn get_sandbox_for_agent(&self, agent_id: AgentId) -> Option<SandboxId> {
         self.agent_sandboxes.get(&agent_id).map(|r| *r.value())
     }
+}
+
+/// Bounds of one verification copy of a workspace.
+#[cfg(target_os = "linux")]
+struct CopyBudget {
+    entries: u64,
+    bytes: u64,
+}
+
+#[cfg(target_os = "linux")]
+impl Default for CopyBudget {
+    fn default() -> Self {
+        Self {
+            entries: 200_000,
+            bytes: 4 * 1024 * 1024 * 1024,
+        }
+    }
+}
+
+/// Copy a workspace tree without following symbolic links (they are
+/// recreated as links and only ever resolved inside the sandbox). Sockets,
+/// devices and FIFOs are skipped. Fails when the tree exceeds `budget`.
+#[cfg(target_os = "linux")]
+fn copy_workspace_tree(
+    source: &Path,
+    target: &Path,
+    budget: &mut CopyBudget,
+) -> std::io::Result<()> {
+    let too_large = || std::io::Error::other("the workspace is too large to copy");
+    for entry in std::fs::read_dir(source)? {
+        let entry = entry?;
+        budget.entries = budget.entries.checked_sub(1).ok_or_else(too_large)?;
+        let file_type = entry.file_type()?;
+        let destination = target.join(entry.file_name());
+        if file_type.is_dir() {
+            std::fs::create_dir(&destination)?;
+            copy_workspace_tree(&entry.path(), &destination, budget)?;
+        } else if file_type.is_symlink() {
+            std::os::unix::fs::symlink(std::fs::read_link(entry.path())?, &destination)?;
+        } else if file_type.is_file() {
+            let length = entry.metadata()?.len();
+            budget.bytes = budget.bytes.checked_sub(length).ok_or_else(too_large)?;
+            std::fs::copy(entry.path(), &destination)?;
+        }
+    }
+    Ok(())
 }
 
 /// A 0700 directory under the system temporary directory, removed on drop.

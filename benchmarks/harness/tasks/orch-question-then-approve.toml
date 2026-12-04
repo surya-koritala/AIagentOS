@@ -1,0 +1,27 @@
+id = "orch-question-then-approve"
+title = "Orchestrator: a question whose answer changes the plan, then approve and verify"
+category = "orchestrator"
+profile = "standard"
+prompt = "Write a one-line greeting into greeting.txt. I have not told you which language to use and it matters; nothing in the workspace says."
+
+[orchestrator]
+mode = "full"
+answers = ["Use Spanish: the line must be exactly: hola equipo"]
+decision = "approve"
+
+[[checks]]
+kind = "session_files_before_change"
+files = ["brief.md", "done.md", "plan.md"]
+
+[[checks]]
+kind = "orchestrator_result"
+value = "completed"
+
+[[checks]]
+kind = "verification_verdict"
+value = "verified"
+
+[[checks]]
+kind = "file_contains"
+path = "greeting.txt"
+value = "hola equipo"

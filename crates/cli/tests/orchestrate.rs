@@ -76,6 +76,15 @@ fn reply(messages: &[StandardMessage]) -> (String, Vec<ToolCall>) {
             }],
         ),
         phase if phase.starts_with("step ") => fenced(json!({"status": "done", "summary": "ok"})),
+        "" if prompt.contains("write the draft") && tool_results == 0 => (
+            String::new(),
+            vec![ToolCall {
+                id: "call_draft".into(),
+                name: "write_file".into(),
+                arguments: json!({"path": "draft.txt", "content": "draft"}),
+                malformed: None,
+            }],
+        ),
         _ => ("plain".into(), Vec::new()),
     }
 }
@@ -298,7 +307,13 @@ async fn headless_run_with_auto_approve_finishes_with_status_zero() {
     let (report, text) = headless(&session, "add a note", TurnMode::Auto).await;
     assert_eq!(report.exit_code(), 0, "{text}");
     assert!(text.contains("== Final report =="));
-    assert!(text.contains("[passed] c1"));
+    assert!(text.contains("Verification: verified"), "{text}");
+    let done = text
+        .split("Done (verified against the real state):")
+        .nth(1)
+        .and_then(|rest| rest.split("Failed:").next())
+        .unwrap_or_default();
+    assert!(done.contains("c1 — the note exists"), "{text}");
     assert_eq!(
         std::fs::read_to_string(session.workspace.join("notes.txt")).unwrap(),
         "hello"
@@ -430,4 +445,56 @@ async fn a_plain_prompt_is_a_direct_turn_on_the_kernel_path() {
         .list_receipts(session.thread, &kernel::receipt::ReceiptRange::default())
         .unwrap();
     assert_eq!(receipts.len(), 1);
+}
+
+/// `--dry-run` on the hub path: the kernel judges the changing call and does
+/// not run it.
+#[tokio::test]
+async fn a_dry_run_turn_through_the_hub_changes_nothing() {
+    let session = session(HarnessConfig::default()).await;
+    session.kernel.set_dry_run(session.thread, true);
+    let (report, _) = headless(&session, "write the draft", TurnMode::Direct).await;
+    assert_eq!(report.exit_code(), 0);
+    assert!(!session.workspace.join("draft.txt").exists());
+
+    session.kernel.set_dry_run(session.thread, false);
+    let (report, _) = headless(&session, "write the draft", TurnMode::Direct).await;
+    assert_eq!(report.exit_code(), 0);
+    assert_eq!(
+        std::fs::read_to_string(session.workspace.join("draft.txt")).unwrap(),
+        "draft"
+    );
+}
+
+/// What `/checkpoints` and `/undo` do in the REPL: the kernel's rewind API
+/// on the conversation of the hub's own turn.
+#[tokio::test]
+async fn a_change_made_through_the_hub_is_checkpointed_and_undone() {
+    let session = session(HarnessConfig::default()).await;
+    let (report, _) = headless(&session, "write the draft", TurnMode::Direct).await;
+    assert_eq!(report.exit_code(), 0);
+    assert!(session.workspace.join("draft.txt").exists());
+
+    let conversation = session
+        .kernel
+        .agent_conversation_id(session.thread)
+        .await
+        .unwrap();
+    let checkpoints = session
+        .kernel
+        .list_checkpoints(session.thread, Some(&conversation));
+    assert_eq!(checkpoints.len(), 1, "{checkpoints:?}");
+    session
+        .kernel
+        .undo_last_step(
+            session.thread,
+            Some(&conversation),
+            kernel::file_checkpoints::RewindOptions {
+                force: false,
+                preview: false,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(!session.workspace.join("draft.txt").exists());
 }

@@ -50,8 +50,8 @@ pub struct Terminal<'a> {
 pub struct TurnReport {
     /// The terminal item.
     pub outcome: LocalOutcome,
-    /// `answered`, `completed`, `completed_with_failures` or `rejected` for
-    /// an orchestrated run that reached its final report.
+    /// `answered`, `completed`, `completed_with_failures`, `failed` or
+    /// `rejected` for an orchestrated run that reached its final report.
     pub verification: Option<String>,
     /// The last report shown for approval, if any.
     pub report: Option<Report>,
@@ -67,7 +67,7 @@ impl TurnReport {
         match self.outcome.stop_reason {
             StopReason::AwaitingApproval => EXIT_APPROVAL_NEEDED,
             StopReason::Completed => match self.verification.as_deref() {
-                Some("completed_with_failures" | "rejected") => 1,
+                Some("completed_with_failures" | "failed" | "rejected") => 1,
                 _ => 0,
             },
             StopReason::Rejected | StopReason::Failed | StopReason::Interrupted => 1,
@@ -192,6 +192,24 @@ pub fn render_item(item: &TurnItem) -> Option<String> {
         } => format!(
             "Plan version {plan_version} approved{}.",
             if *automatic { " by configuration" } else { "" }
+        ),
+        TurnItem::Waiting { reason, until } => {
+            format!("  … rate limited, waiting until {until}: {reason}")
+        }
+        TurnItem::VerifierStarted { round, .. } => {
+            if *round == 0 {
+                "  ↳ independent verifier started".to_string()
+            } else {
+                format!("  ↳ independent verifier started (after repair round {round})")
+            }
+        }
+        TurnItem::Verified { verdict, checks } => format!(
+            "  ↳ verification: {verdict} ({} check(s))",
+            checks.as_array().map_or(0, Vec::len)
+        ),
+        TurnItem::RepairStarted { round, failing } => format!(
+            "  ↳ repair round {round}: {} failing check(s) sent back",
+            failing.as_array().map_or(0, Vec::len)
         ),
         TurnItem::Error { message, .. } => format!("  ✗ {message}"),
         _ => return None,
@@ -417,6 +435,40 @@ mod tests {
     }
 
     #[test]
+    fn progress_lines_show_the_verifier_and_waiting() {
+        assert_eq!(
+            render_item(&TurnItem::VerifierStarted {
+                agent_id: "a".into(),
+                round: 0,
+            })
+            .unwrap(),
+            "  ↳ independent verifier started"
+        );
+        assert_eq!(
+            render_item(&TurnItem::Verified {
+                verdict: "partially_verified".into(),
+                checks: serde_json::json!([{}, {}]),
+            })
+            .unwrap(),
+            "  ↳ verification: partially_verified (2 check(s))"
+        );
+        assert_eq!(
+            render_item(&TurnItem::RepairStarted {
+                round: 1,
+                failing: serde_json::json!([{}]),
+            })
+            .unwrap(),
+            "  ↳ repair round 1: 1 failing check(s) sent back"
+        );
+        assert!(render_item(&TurnItem::Waiting {
+            reason: "rate limit".into(),
+            until: "2026-01-01T00:00:00Z".into(),
+        })
+        .unwrap()
+        .contains("waiting until 2026-01-01T00:00:00Z"));
+    }
+
+    #[test]
     fn exit_codes_follow_the_stop_reason() {
         let report = |stop_reason, verification: Option<&str>| TurnReport {
             outcome: LocalOutcome {
@@ -447,6 +499,8 @@ mod tests {
             report(StopReason::Rejected, Some("rejected")).exit_code(),
             1
         );
+        // The verifier found a failing check the repair rounds did not fix.
+        assert_eq!(report(StopReason::Completed, Some("failed")).exit_code(), 1);
         assert_eq!(report(StopReason::Failed, None).exit_code(), 1);
         assert!(report(StopReason::AwaitingApproval, None)
             .headless_text()

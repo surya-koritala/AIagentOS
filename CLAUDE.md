@@ -78,6 +78,7 @@ When adding a new subsystem, wire it through `AgentKernelImpl::with_context_mana
 0. **Declaration check** — the tool must have a validated security declaration; unknown or undeclared tools fail closed.
 1. **Namespace visibility** — if the tool is tagged with a namespace, the calling agent must be a member; `NotInNamespace` otherwise. Untagged tools are global.
    - **Run mode (lockdown)** — an agent in research mode (see Harness below) may only call tools whose declaration is read-only until its plan is approved; `ChangeRequiresPlanApproval` otherwise. Agents with no run mode are unaffected. This stage runs before the capability check, so no capability lifts it.
+   - **Skill restriction** — after an agent turn loads a skill that is restricted (untrusted skills by default, see `docs/SKILLS.md`), tools that are not read-only and not declared by the skills loaded in that turn are denied until the turn ends; `OutsideSkillDeclaration` otherwise. It only narrows: loading a skill never adds a capability, approval, MAC rule or run mode.
 2. **Capability check** — the validated declaration supplies the required capabilities (for example, `http_get` requires `CAP_NET_ACCESS`); `MissingCapability` otherwise.
 3. **MAC check** — `MacEngine::check(pid, action, resource)`; `MacDeny` if the policy returns Deny.
 4. **Approval check** — tools with a non-`None` approval policy require an exact, single-use grant.
@@ -93,7 +94,7 @@ When adding a new tool, **classify it in `syscall_gate::classify_tool`** so it i
 
 ### Harness (user-space orchestrator)
 
-`crates/harness` drives one request through Triage → Understand → DefineDone → Plan → Research → Report → AwaitApproval → Execute → Verify → Final (see `docs/HARNESS.md`). It is user space: it talks to the kernel only through `harness::KernelPort`, and it must stay out of the kernel crate. The rule it exists for, **research runs, changes wait for approval**, is enforced by the gate's run-mode stage (`crates/kernel/src/syscall_gate/run_mode.rs`), not by prompts: approvals are bound to `(conversation, plan_version, digest)` and never survive a plan change or a restart. Sub-agents are created with `AgentKernelImpl::spawn_supervised_agent` (`crates/kernel/src/supervisor.rs`), which attenuates capabilities and gives each its own cgroup. Session documents (`brief.md`, `done.md`, `plan.md`, `findings.md`, `decisions.md`, `log.md`) live in the agent's KV data under `session:<conversation>:` and are mirrored to `<workspace>/.starlings/session/`. Prompts are files in `crates/harness/prompts/`. Tests use a scripted in-process model (`crates/harness/tests/suite/common.rs`); nothing has been run against a live model.
+`crates/harness` drives one request through Triage → Understand → DefineDone → Plan → Research → Report → AwaitApproval → Execute → Verify → Final (see `docs/HARNESS.md`). It is user space: it talks to the kernel only through `harness::KernelPort`, and it must stay out of the kernel crate. The rule it exists for, **research runs, changes wait for approval**, is enforced by the gate's run-mode stage (`crates/kernel/src/syscall_gate/run_mode.rs`), not by prompts: approvals are bound to `(conversation, plan_version, digest)` and never survive a plan change or a restart. Sub-agents are created with `AgentKernelImpl::spawn_supervised_agent` (`crates/kernel/src/supervisor.rs`), which attenuates capabilities and gives each its own cgroup. Session documents (`brief.md`, `done.md`, `plan.md`, `findings.md`, `decisions.md`, `log.md`) live in the agent's KV data under `session:<conversation>:` and are mirrored to `<workspace>/.starlings/session/`. After Execute, the done-contract is checked by `harness::IndependentVerifier`: file checks by harness code, `state_assertion` by a separate read-only verifier agent (`spawn_verifier_agent`) whose verdicts must cite evidence found in its own signed receipt; a failed check starts a bounded repair loop and the result is a signed verification record (`crates/kernel/src/receipt/verification.rs`). Prompts are files in `crates/harness/prompts/`. Tests use a scripted in-process model (`crates/harness/tests/suite/common.rs`); nothing has been run against a live model.
 
 ```bash
 cargo test --package starlings-harness
@@ -125,6 +126,7 @@ cargo test --package starlings-cli --test acp
 | `syscall_interface` | Numbered syscalls with errno + capability checks |
 | `procfs`, `observability`, `event_loop` | /proc filesystem + audit logging |
 | `agentpkg`, `package`, `marketplace` | apt-like package manager |
+| `skills` | Loadable modules with module signing: signed, declared procedures loaded as data |
 | `execution`, `planning`, `editing`, `delegation` | The think→act→observe loop and multi-agent delegation |
 | `connector`, `mcp`, `github`, `database` | External-system integrations |
 

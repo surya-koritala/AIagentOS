@@ -230,4 +230,8 @@ pub fn surface_capabilities() -> starlings_sdk::parity::SurfaceCapabilities {
         Support::Partial("a turn's receipt id is shown; listing and verifying is `starlingsctl receipts`"),
     )
     .with_unbuilt(UnbuiltReasons::WAITING_ON_PROTOCOL)
+    .with(
+        Feature::Skills,
+        Support::Partial(starlings_sdk::parity::SKILLS_AS_TOOL_CALLS),
+    )
 }

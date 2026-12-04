@@ -112,6 +112,25 @@ pub fn render_event(event: &OrchestratorEvent) -> Option<String> {
             "Plan version {plan_version} approved{}.",
             if *automatic { " by configuration" } else { "" }
         ),
+        OrchestratorEvent::Waiting { reason, until } => {
+            format!("  … rate limited, waiting until {until}: {reason}")
+        }
+        OrchestratorEvent::VerifierStarted { round, .. } => {
+            if *round == 0 {
+                "  ↳ independent verifier started".to_string()
+            } else {
+                format!("  ↳ independent verifier started (after repair round {round})")
+            }
+        }
+        OrchestratorEvent::Verified { verdict, checks } => format!(
+            "  ↳ verification: {} ({} check(s))",
+            verdict.as_str(),
+            checks.len()
+        ),
+        OrchestratorEvent::RepairStarted { round, failing } => format!(
+            "  ↳ repair round {round}: {} failing check(s) sent back",
+            failing.len()
+        ),
         _ => return None,
     })
 }
@@ -122,7 +141,7 @@ pub fn exit_code(outcome: &Outcome) -> i32 {
         Outcome::NeedsApproval { .. } | Outcome::NeedsAnswers { .. } => EXIT_APPROVAL_NEEDED,
         Outcome::Finished { report } => match report.result {
             RunResult::Answered | RunResult::Completed => 0,
-            RunResult::CompletedWithFailures | RunResult::Rejected => 1,
+            RunResult::CompletedWithFailures | RunResult::Failed | RunResult::Rejected => 1,
         },
     }
 }
@@ -131,7 +150,7 @@ pub fn exit_code(outcome: &Outcome) -> i32 {
 mod tests {
     use super::*;
     use crate::questions::{render_question, resolve_answer};
-    use harness::docs::{CheckStatus, StepKind, StepStatus};
+    use harness::docs::{CheckKind, CheckStatus, StepKind, StepStatus};
     use harness::render::{render_approval_request, render_final, render_report};
     use harness::state::{
         ApprovalRequest, CheckResult, FinalReport, Mode, QuestionOrigin, Report, StepSummary,
@@ -265,13 +284,38 @@ mod tests {
                 description: "the note exists".into(),
                 status: CheckStatus::Passed,
                 evidence: "notes.txt exists".into(),
+                kind: CheckKind::FileExists,
+                manual: false,
+                refs: Vec::new(),
+            }],
+            failed: vec![CheckResult {
+                id: "c3".into(),
+                description: "the note says hello".into(),
+                status: CheckStatus::Failed,
+                evidence: "notes.txt does not contain the text".into(),
+                kind: CheckKind::FileContains,
+                manual: false,
+                refs: Vec::new(),
             }],
             not_verified: vec![CheckResult {
                 id: "c2".into(),
+                description: "the tests pass".into(),
+                status: CheckStatus::NotVerified,
+                evidence: "commands are not allowed for the verifier".into(),
+                kind: CheckKind::TestsPass,
+                manual: false,
+                refs: Vec::new(),
+            }],
+            manual_checks: vec![CheckResult {
+                id: "c4".into(),
                 description: "the wording reads well".into(),
                 status: CheckStatus::NotVerified,
-                evidence: "manual check".into(),
+                evidence: "manual check: left to the user".into(),
+                kind: CheckKind::StateAssertion,
+                manual: true,
+                refs: Vec::new(),
             }],
+            verification: None,
             files_touched: vec!["notes.txt".into()],
             problems: Vec::new(),
         }
@@ -280,12 +324,20 @@ mod tests {
     #[test]
     fn the_final_report_separates_verified_from_not_verified() {
         let text = render_final(&final_report(RunResult::Completed));
-        let verified = text.find("Verified:").unwrap();
+        let done = text
+            .find("Done (verified against the real state):")
+            .unwrap();
+        let failed = text.find("Failed:").unwrap();
         let not_verified = text.find("Not verified:").unwrap();
-        assert!(verified < not_verified);
-        assert!(text[verified..not_verified].contains("[passed] c1"));
-        assert!(text[not_verified..].contains("c2 — the wording reads well"));
-        assert!(text.contains("Files changed:\n  - notes.txt"));
+        let manual = text.find("Manual checks").unwrap();
+        let changed = text.find("What changed:").unwrap();
+        assert!(done < failed && failed < not_verified);
+        assert!(not_verified < manual && manual < changed);
+        assert!(text[done..failed].contains("c1 — the note exists"));
+        assert!(text[failed..not_verified].contains("c3 — the note says hello"));
+        assert!(text[not_verified..manual].contains("c2 — the tests pass"));
+        assert!(text[manual..changed].contains("c4 — the wording reads well"));
+        assert!(text[changed..].contains("  - notes.txt"));
 
         // A direct answer is just the answer.
         let mut direct = final_report(RunResult::Answered);
@@ -302,6 +354,7 @@ mod tests {
         assert_eq!(exit_code(&finished(RunResult::Answered)), 0);
         assert_eq!(exit_code(&finished(RunResult::CompletedWithFailures)), 1);
         assert_eq!(exit_code(&finished(RunResult::Rejected)), 1);
+        assert_eq!(exit_code(&finished(RunResult::Failed)), 1);
         let waiting = Outcome::NeedsApproval {
             report: report(),
             request: ApprovalRequest {

@@ -22,6 +22,10 @@ otel = ["kernel/otel"]
 # Enable in-process GGUF inference (`llm_provider = "on-device"`). Forwards to
 # the adapters `candle` feature; off by default so the shipped binary stays slim.
 candle = ["adapters/candle"]
+# Browser control over the DevTools protocol (`browser_*` tools). Off by
+# default: it compiles chromiumoxide. Needs `[browser] enabled = true` and a
+# Chromium executable; one is never downloaded. See docs/COMPUTER_CONTROL.md.
+browser = ["dep:resources", "resources/browser"]
 
 [dependencies]
 kernel = { package = "starlings-kernel", path = "../kernel", version = "=0.4.0-rc.1" }
@@ -29,6 +33,7 @@ starlings-sdk = { path = "../sdk", version = "=0.4.0-rc.1" }
 harness = { package = "starlings-harness", path = "../harness", version = "=0.4.0-rc.1" }
 harness-server = { package = "starlings-harness-server", path = "../harness-server", version = "=0.4.0-rc.1" }
 adapters = { package = "starlings-adapters", path = "../adapters", version = "=0.4.0-rc.1" }
+resources = { package = "starlings-resources", path = "../resources", version = "=0.4.0-rc.1", optional = true }
 tokio = { version = "1", features = ["full"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -40,6 +45,7 @@ tracing-subscriber = { workspace = true }
 rustls = { workspace = true }
 
 [dev-dependencies]
+tokio-util = { workspace = true }
 tempfile = { workspace = true }
 uuid = { workspace = true }
 wiremock = { workspace = true }

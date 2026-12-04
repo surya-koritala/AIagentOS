@@ -10,6 +10,8 @@ use starlings_sdk::{ConnectionProfile, KernelClient, SdkError};
 
 /// `starlings acp`: an Agent Client Protocol agent over stdio.
 pub mod acp;
+/// First-run guidance when no model provider is configured.
+pub mod first_run;
 /// Model and capability listing for the configured provider.
 pub mod models;
 /// Terminal front end for the orchestrator (`--orchestrate`).
@@ -22,9 +24,13 @@ pub mod policy;
 pub mod providers;
 /// Rendering and answering `ask_user` questions in the interactive session.
 pub mod questions;
+/// The interactive session's `/checkpoints`, `/rewind` and `/undo` commands.
+pub mod rewind;
 /// Terminal front end of a conversation thread: the one runtime the
 /// `starlings` binary drives.
 pub mod session;
+/// `starlingsctl skill ...`: pack, sign, verify, install and manage skills.
+pub mod skill_commands;
 
 /// An authenticated (or deliberately unauthenticated) `starlingsctl` session.
 ///
@@ -107,6 +113,19 @@ pub fn surface_capabilities() -> starlings_sdk::parity::SurfaceCapabilities {
         Support::Unsupported("receipts are listed and verified with `starlingsctl receipts`; the REPL does not print them"),
     )
     .with_unbuilt(UnbuiltReasons::WAITING_ON_PROTOCOL)
+    .with(
+        Feature::Rewind,
+        Support::Partial("`/checkpoints`, `/rewind` and `/undo` in the interactive REPL; there is no headless flag"),
+    )
+    .with(Feature::DryRun, Support::Supported)
+    .with(
+        Feature::ComputerControlVisibility,
+        Support::Partial("in a build with the `browser` feature and `[browser] enabled`, browser tool calls are shown as tool-call lines; the action class, snapshots and screenshots are not shown"),
+    )
+    .with(
+        Feature::Skills,
+        Support::Partial(starlings_sdk::parity::SKILLS_AS_TOOL_CALLS),
+    )
 }
 
 /// What the ACP agent (`starlings acp`) can do, for the parity matrix
@@ -146,4 +165,16 @@ pub fn acp_surface_capabilities() -> starlings_sdk::parity::SurfaceCapabilities 
         Support::Unsupported("ACP has no receipt operations; use `starlingsctl receipts`"),
     )
     .with_unbuilt(UnbuiltReasons::WAITING_ON_PROTOCOL)
+    .with(
+        Feature::DryRun,
+        Support::Pending("`starlings acp` does not accept `--dry-run`"),
+    )
+    .with(
+        Feature::ComputerControlVisibility,
+        Support::Partial("in a build with the `browser` feature and `[browser] enabled`, browser tool calls are sent as tool calls of kind `other`; the action class, snapshots and screenshots are not sent"),
+    )
+    .with(
+        Feature::Skills,
+        Support::Partial(starlings_sdk::parity::SKILLS_AS_TOOL_CALLS),
+    )
 }

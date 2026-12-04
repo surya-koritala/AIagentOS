@@ -206,11 +206,12 @@ the public key.
 | `parent_receipt_id` | The clone parent's in-flight or latest receipt |
 | `provider_id`, `model_id`, `tool_call_tier` | Provider, model and tool-call tier used |
 | `started_at`, `ended_at` | RFC 3339 times |
-| `tool_calls[]` | In order: `name`, `call_id`, `arguments_digest`, `result_digest`, `decision`, `reason`, `duration_ms`, `required_capabilities`, `approval_used` |
+| `tool_calls[]` | In order: `name`, `call_id`, `arguments_digest`, `result_digest`, `decision`, `reason`, `duration_ms`, `required_capabilities`, `approval_used`, `executed` (`false` for a dry-run call that was evaluated but not run; absent in older receipts means `true`) |
 | `policy_version` | Digest of the MAC policy and capability set in force |
 | `stop` | `reason` (`final_answer`, `step_budget`, `tool_call_budget`, `wall_time_budget`, `cost_budget`, `paused`, `error`, `cancelled`), `summary_produced`, `detail` |
 | `usage` | Input/output/cached/total tokens, LLM requests, retries, tool calls, malformed tool calls, `estimated_cost_micro_usd` |
-| `files_changed[]` | **Always empty today**: not derivable without changes to the tool layer |
+| `files_changed[]` | One entry per workspace path the turn changed, sorted by path: `path`, `before_digest` (before the turn's first change, `null` if absent), `after_digest` (after its last change, `null` if deleted). Taken from the file checkpoint journal ([CHECKPOINTS.md](CHECKPOINTS.md)); paths that could not be hashed are omitted |
+| `mode` | `normal` or `dry_run`; absent in older receipts means `normal` |
 | `sequence`, `previous_receipt_hash` | Per-agent chain: position (from 1) and `sha256:<hex>` of the previous signed receipt |
 | `content` | Absent unless `[receipts] include_content = true`; then redacted, truncated previews |
 

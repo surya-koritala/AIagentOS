@@ -179,6 +179,112 @@ pub struct ToolCallReceipt {
     /// `sha256:<hex>` of the full, untruncated result text returned to the
     /// model.
     pub result_digest: String,
+    /// Whether the tool binding ran. False for a denied or unevaluated call,
+    /// and for a changing call in a dry-run turn (whose `decision` is then
+    /// what the gate would have ruled).
+    #[serde(default = "default_true")]
+    pub executed: bool,
+    /// Workspace files the call changed, with content digests before and
+    /// after. Empty when it changed none or file checkpoints are not
+    /// installed.
+    #[serde(default)]
+    pub files_changed: Vec<crate::file_checkpoints::FileChange>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// One changing tool call a dry-run turn did not execute.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DryRunCall {
+    /// Tool name.
+    pub tool: String,
+    /// Provider-assigned call id.
+    pub call_id: String,
+    /// The resource the call names.
+    pub resource: String,
+    /// What the gate would have done.
+    pub would: crate::tools::DryRunOutcome,
+}
+
+/// Render the table a dry-run turn appends to its output.
+pub fn dry_run_table(calls: &[DryRunCall]) -> String {
+    if calls.is_empty() {
+        return "Dry run: the model requested no changing tool call.".to_string();
+    }
+    let cell = |text: &str| -> String {
+        let text: String = text
+            .chars()
+            .map(|character| match character {
+                '|' => '/',
+                character if character.is_control() => ' ',
+                character => character,
+            })
+            .take(80)
+            .collect();
+        text
+    };
+    let mut table = String::from(
+        "Dry run: no changing tool call was executed.\n\n| # | Tool | Resource | Verdict | Detail |\n|---|------|----------|---------|--------|\n",
+    );
+    for (index, call) in calls.iter().enumerate() {
+        let (verdict, detail) = match &call.would {
+            crate::tools::DryRunOutcome::Allow => ("would be allowed", String::new()),
+            crate::tools::DryRunOutcome::Deny { reason, stage } => (
+                "would be denied",
+                format!("{} ({stage:?} check)", cell(reason)),
+            ),
+            crate::tools::DryRunOutcome::NeedsApproval { policy } => {
+                ("would need approval", format!("{policy:?} approval"))
+            }
+        };
+        table.push_str(&format!(
+            "| {} | {} | {} | {} | {} |\n",
+            index + 1,
+            cell(&call.tool),
+            cell(&call.resource),
+            verdict,
+            detail
+        ));
+    }
+    table
+}
+
+/// What executing one tool call produced.
+struct ToolOutcome {
+    result: String,
+    decision: ToolGateDecision,
+    executed: bool,
+    files_changed: Vec<crate::file_checkpoints::FileChange>,
+    dry_run: Option<DryRunCall>,
+}
+
+impl ToolOutcome {
+    fn denied(result: String, reason: String) -> Self {
+        Self {
+            result,
+            decision: ToolGateDecision::Denied { reason },
+            executed: false,
+            files_changed: Vec::new(),
+            dry_run: None,
+        }
+    }
+}
+
+/// What one turn offers the model, when it differs from the default (every
+/// tool the gate could admit, free-form text).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TurnShape {
+    /// Names of the tools to offer. `None` offers the default set; an empty
+    /// list offers none. This only trims what is *sent*: every call is still
+    /// authorized by the syscall gate, and a tool that is not offered is not
+    /// thereby forbidden.
+    pub tools: Option<Vec<String>>,
+    /// Hold the reply to this JSON schema. Applies only when no tool is
+    /// offered, and only to sessions that implement
+    /// [`LlmSession::send_structured`](crate::connector::LlmSession::send_structured).
+    pub structured: Option<crate::connector::StructuredOutput>,
 }
 
 /// A budget that can end a turn before the model finishes on its own.
@@ -415,7 +521,7 @@ pub enum TurnResult {
 /// What became of one tool call.
 enum ToolExecution {
     /// The call ran or was refused; the text goes to the model.
-    Done(String, ToolGateDecision),
+    Done(Box<ToolOutcome>),
     /// The gate wants an approval and a surface is attached to give one.
     NeedsApproval(crate::tools::ApprovalPolicy),
 }
@@ -594,6 +700,21 @@ pub struct AgentExecutor {
     event_tx: Option<mpsc::Sender<StreamEvent>>,
     /// Kernel-internal tap for the running turn (receipts and trace spans).
     turn_observer: Option<Arc<dyn TurnObserver>>,
+    /// Dry-run turn mode: changing tool calls are judged, not executed.
+    dry_run: bool,
+    /// Changing calls the current dry-run turn did not execute.
+    dry_run_calls: Vec<DryRunCall>,
+    /// Identifies the current turn in file checkpoints.
+    turn_id: String,
+    /// Messages in the conversation before the current turn's user message.
+    turn_messages_before: Option<usize>,
+    /// Digest of the current turn's user message.
+    turn_user_digest: Option<String>,
+    /// Standing limit on the tool definitions offered to the model. `None`
+    /// offers everything the gate could admit.
+    offered_tools: Option<Vec<String>>,
+    /// Shape of the turn being run, when the caller asked for one.
+    turn_shape: Option<TurnShape>,
     #[allow(dead_code)]
     system_prompt: String,
 }
@@ -613,6 +734,11 @@ impl AgentExecutor {
             )
         });
         let estimated_cost_usd = usage.charged_cost_micros as f64 / 1_000_000.0;
+        let content = if self.dry_run {
+            format!("{content}\n\n{}", dry_run_table(&self.dry_run_calls))
+        } else {
+            content
+        };
         AgentOutput {
             content,
             tool_calls_made,
@@ -665,8 +791,49 @@ impl AgentExecutor {
             cancel_token: CancellationToken::new(),
             event_tx: None,
             turn_observer: None,
+            dry_run: false,
+            dry_run_calls: Vec::new(),
+            turn_id: String::new(),
+            turn_messages_before: None,
+            turn_user_digest: None,
+            offered_tools: None,
+            turn_shape: None,
             system_prompt,
         }
+    }
+
+    /// Limit the tool definitions offered to the model in every later turn to
+    /// these names (`None` lifts the limit). Fewer definitions means fewer
+    /// prompt tokens charged per request. Authorization is unchanged: the
+    /// gate still decides every call.
+    pub fn set_offered_tools(&mut self, tools: Option<Vec<String>>) {
+        self.offered_tools = tools;
+    }
+
+    /// Shape the next turn (see [`TurnShape`]); `None` restores the default.
+    /// The caller clears it when the turn is over.
+    pub fn set_turn_shape(&mut self, shape: Option<TurnShape>) {
+        self.turn_shape = shape;
+    }
+
+    /// Whether the session's model accepts JSON-schema constrained output.
+    pub fn supports_structured_output(&self) -> bool {
+        self.session
+            .model_info()
+            .is_some_and(|info| info.capabilities.json_schema_output)
+    }
+
+    /// The schema the current round's reply must conform to, if any.
+    fn structured_output(
+        &self,
+        tools: &[crate::connector::ToolDefinition],
+    ) -> Option<&crate::connector::StructuredOutput> {
+        if !tools.is_empty() {
+            return None;
+        }
+        self.turn_shape
+            .as_ref()
+            .and_then(|shape| shape.structured.as_ref())
     }
 
     /// Test-only constructor that wires an explicitly *unconfined* gate, for
@@ -1092,6 +1259,36 @@ impl AgentExecutor {
         self
     }
 
+    /// Switch dry-run turn mode. In a dry-run turn the model runs normally
+    /// and read-only tools execute for real, so it can inspect its
+    /// surroundings; every changing tool call is judged by the syscall gate
+    /// but not executed, and the model receives
+    /// `{"dry_run": true, "would": …, "note": "not executed"}` as its result.
+    /// The turn's output ends with a table of those calls (see
+    /// [`dry_run_table`]).
+    pub fn set_dry_run(&mut self, dry_run: bool) {
+        self.dry_run = dry_run;
+    }
+
+    /// Whether dry-run turn mode is on.
+    pub fn dry_run(&self) -> bool {
+        self.dry_run
+    }
+
+    /// The changing tool calls the latest dry-run turn did not execute, in
+    /// order.
+    pub fn dry_run_calls(&self) -> &[DryRunCall] {
+        &self.dry_run_calls
+    }
+
+    /// Replace the executor's conversation with `messages` under
+    /// `conversation_id`. Used after a conversation rewind to continue from
+    /// the fork.
+    pub fn restore_history(&mut self, conversation_id: String, messages: Vec<StandardMessage>) {
+        self.conversation_id = conversation_id;
+        self.messages = messages;
+    }
+
     /// Seed a freshly created executor from history already verified and
     /// resolved for its owning agent by the kernel context store.
     pub(crate) fn with_restored_history(
@@ -1349,9 +1546,15 @@ impl AgentExecutor {
     /// `run`/`run_resumable`; not called on the resume path (the checkpoint
     /// already carries the prepared `messages`).
     async fn prepare_turn(&mut self, user_message: &str) {
+        self.turn_id = uuid::Uuid::new_v4().to_string();
+        self.turn_messages_before = Some(self.messages.len());
+        self.turn_user_digest = Some(crate::resources::opaque_identity(user_message.as_bytes()));
+        self.dry_run_calls.clear();
         // A new user message starts a clean turn: nothing untrusted has
         // entered the context yet.
         self.set_turn_taint(None);
+        // A skill restriction lasts for one turn; a new user message lifts it.
+        self.syscall_gate.clear_skill_scope(self.agent_id);
         // Add the relevant long-term memory as a labelled, bounded block:
         // trusted entries first, everything else inside a delimited data block
         // that says it is unverified and not instructions.
@@ -1370,6 +1573,14 @@ impl AgentExecutor {
                     self.messages.push(StandardMessage::system(block));
                 }
             }
+        }
+
+        // List the agent's enabled skills by name and description only; the
+        // body is read on demand with the `skill` tool.
+        if let Some(block) = crate::skills::SkillStore::from_store(self.context_manager.clone())
+            .prompt_block(self.agent_id)
+        {
+            self.messages.push(StandardMessage::system(block));
         }
 
         // Inject applicable correction rules
@@ -1403,8 +1614,55 @@ impl AgentExecutor {
     /// turn-boundary granularity across local and hosted backends.
     pub async fn run_resumable(&mut self, user_message: &str) -> Result<TurnResult, KernelError> {
         self.prepare_turn(user_message).await;
-        self.drive_loop(user_message.to_string(), 0, 0, UsageTelemetry::default())
-            .await
+        let result = self
+            .drive_loop(user_message.to_string(), 0, 0, UsageTelemetry::default())
+            .await;
+        self.end_skill_scope(&result);
+        result
+    }
+
+    /// Lift the turn's skill restriction when the turn is over. A paused turn
+    /// keeps it: the same turn continues on resume.
+    fn end_skill_scope(&self, result: &Result<TurnResult, KernelError>) {
+        if !matches!(result, Ok(TurnResult::Paused(_))) {
+            self.syscall_gate.clear_skill_scope(self.agent_id);
+        }
+    }
+
+    /// After a successful `skill` call, narrow the rest of the turn when the
+    /// skill (or the configuration) asks for it. This can only take tools
+    /// away; see `SyscallGate::restrict_to_skill_tools`.
+    fn apply_skill_scope(&self, skill: &str) {
+        let store = crate::skills::SkillStore::from_store(self.context_manager.clone());
+        if let Some(tools) = store.turn_restriction(self.agent_id, skill) {
+            self.syscall_gate
+                .restrict_to_skill_tools(self.agent_id, skill, tools);
+        }
+    }
+
+    /// Re-install the skill restriction of a resumed turn from its messages:
+    /// every `skill` call the model made since the last user message.
+    fn restore_skill_scope(&self) {
+        self.syscall_gate.clear_skill_scope(self.agent_id);
+        let start = self
+            .messages
+            .iter()
+            .rposition(|message| message.role == "user")
+            .map_or(0, |index| index + 1);
+        let loaded: Vec<String> = self.messages[start..]
+            .iter()
+            .flat_map(|message| message.tool_calls.iter().flatten())
+            .filter(|call| self.tool_registry.is_skill_load_tool(&call.name))
+            .filter_map(|call| {
+                call.arguments
+                    .get("name")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_string)
+            })
+            .collect();
+        for skill in loaded {
+            self.apply_skill_scope(&skill);
+        }
     }
 
     /// Resume a turn from a checkpoint and drive it to completion (it can itself
@@ -1425,6 +1683,15 @@ impl AgentExecutor {
         self.conversation_id = checkpoint.conversation_id;
         self.messages = checkpoint.messages;
         self.restore_turn_taint();
+        if self.turn_id.is_empty() {
+            // Resumed into a fresh executor: the turn boundary is unknown.
+            self.turn_id = uuid::Uuid::new_v4().to_string();
+            self.turn_messages_before = None;
+            self.turn_user_digest = Some(crate::resources::opaque_identity(
+                checkpoint.user_message.as_bytes(),
+            ));
+        }
+        self.restore_skill_scope();
         // If a streaming backend paused mid-token, the partial assistant text is
         // re-seeded as context so the continuation can build on it. Hosted APIs
         // never populate this (see GenerationCheckpoint docs), so this is a
@@ -1433,13 +1700,16 @@ impl AgentExecutor {
             self.messages
                 .push(StandardMessage::assistant(&checkpoint.partial_content));
         }
-        self.drive_loop(
-            checkpoint.user_message,
-            checkpoint.tool_calls_made,
-            checkpoint.tokens_used,
-            checkpoint.usage,
-        )
-        .await
+        let result = self
+            .drive_loop(
+                checkpoint.user_message,
+                checkpoint.tool_calls_made,
+                checkpoint.tokens_used,
+                checkpoint.usage,
+            )
+            .await;
+        self.end_skill_scope(&result);
+        result
     }
 
     /// The core think→act→observe loop, shared by the fresh and resume paths.
@@ -1464,10 +1734,34 @@ impl AgentExecutor {
     ) -> Result<TurnResult, KernelError> {
         // Offer only tools the gate could admit for this agent. Every call is
         // still authorized by the gate when it is made.
-        let tools = self
+        let mut tools = self
             .tool_registry
             .offered_definitions_for_agent(&self.syscall_gate, self.agent_id)
             .await;
+        // The skill tools are outside the core set; they are offered once the
+        // agent has an enabled skill to read.
+        let skills = crate::skills::SkillStore::from_store(self.context_manager.clone());
+        if skills.has_visible_skill(self.agent_id) {
+            let mut names: Vec<&str> = crate::tools::SKILL_TOOL_NAMES.to_vec();
+            if skills.config().offer_propose {
+                names.push(crate::tools::SKILL_PROPOSE_TOOL);
+            }
+            for name in names {
+                if tools.iter().all(|tool| tool.name != name)
+                    && self.syscall_gate.tool_visible_to_agent(self.agent_id, name)
+                {
+                    tools.extend(self.tool_registry.definition_of(name));
+                }
+            }
+        }
+        let limit = self
+            .turn_shape
+            .as_ref()
+            .and_then(|shape| shape.tools.as_ref())
+            .or(self.offered_tools.as_ref());
+        if let Some(limit) = limit {
+            tools.retain(|tool| limit.contains(&tool.name));
+        }
         let mut turn = TurnState {
             user_message,
             tool_calls_made: seed_tool_calls,
@@ -1720,6 +2014,8 @@ impl AgentExecutor {
                             malformed.raw.as_bytes(),
                         ),
                         result_digest: crate::resources::opaque_identity(result.as_bytes()),
+                        executed: false,
+                        files_changed: Vec::new(),
                     },
                 })
                 .await;
@@ -1748,7 +2044,13 @@ impl AgentExecutor {
             }
 
             turn.tool_calls_made += 1;
-            let arguments = tool_call.arguments.to_string();
+            // Observers (events, receipts, telemetry) see the arguments with
+            // secret values replaced by digests.
+            let arguments = self.tool_registry.display_arguments(
+                self.agent_id,
+                &tool_call.name,
+                &tool_call.arguments,
+            );
             let arguments_digest = crate::resources::opaque_identity(arguments.as_bytes());
             // A call resumed after an approval pause is announced again (the
             // resumed segment has its own receipt and trace); stream
@@ -1760,8 +2062,17 @@ impl AgentExecutor {
             })
             .await;
             let started = std::time::Instant::now();
-            let (result, decision) = match self.execute_tool_or_ask(tool_call).await {
-                ToolExecution::Done(result, decision) => (result, decision),
+            let ToolOutcome {
+                result,
+                decision,
+                executed,
+                files_changed,
+                dry_run,
+            } = match self
+                .execute_tool_or_ask(tool_call, turn.tool_calls_made)
+                .await
+            {
+                ToolExecution::Done(outcome) => *outcome,
                 ToolExecution::NeedsApproval(policy) => {
                     // Pause at this tool boundary with the call still open.
                     // It is made again, once, when the turn resumes with a
@@ -1786,6 +2097,7 @@ impl AgentExecutor {
                     return Ok(BatchOutcome::Paused(Box::new(self.pause(turn).await)));
                 }
             };
+            self.dry_run_calls.extend(dry_run);
             let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
             self.emit(StreamEvent::ToolCallResult {
                 name: tool_call.name.clone(),
@@ -1796,6 +2108,8 @@ impl AgentExecutor {
                     duration_ms,
                     arguments_digest,
                     result_digest: crate::resources::opaque_identity(result.as_bytes()),
+                    executed,
+                    files_changed,
                 },
             })
             .await;
@@ -2018,9 +2332,13 @@ impl AgentExecutor {
         }
         // Filter messages: remove tool results that don't have a preceding tool_calls message
         let clean_messages = self.clean_messages();
+        let structured = self.structured_output(tools).cloned();
         let estimated_input_tokens = self
             .estimate_prompt_tokens(&clean_messages)
-            .saturating_add(self.accounted_tool_tokens(tools));
+            .saturating_add(self.accounted_tool_tokens(tools))
+            .saturating_add(structured.as_ref().map_or(0, |output| {
+                Self::conservative_serialized_tokens(&output.schema)
+            }));
         let estimated_admission_tokens =
             estimated_input_tokens.saturating_add(self.max_output_tokens_per_request);
         let provider_attempt_budget = self.session.max_provider_attempts().max(1);
@@ -2208,18 +2526,34 @@ impl AgentExecutor {
             let started = std::time::Instant::now();
             let (provider_events_tx, mut provider_events_rx) =
                 mpsc::channel(crate::wire_io::STREAM_EVENT_BUFFER_CAPACITY);
-            let send = self.session.send_streaming_events_controlled(
-                clean_messages.clone(),
-                tools,
-                crate::connector::LlmRequestOptions {
-                    max_output_tokens: (self.max_output_tokens_per_request > 0)
-                        .then_some(self.max_output_tokens_per_request),
-                    timeout: self.provider_request_timeout,
-                },
-                &self.cancel_token,
-                crate::connector::ProviderEventSink::new(provider_events_tx),
-            );
-            tokio::pin!(send);
+            let options = crate::connector::LlmRequestOptions {
+                max_output_tokens: (self.max_output_tokens_per_request > 0)
+                    .then_some(self.max_output_tokens_per_request),
+                timeout: self.provider_request_timeout,
+            };
+            // Same admission, budget and accounting either way; only the
+            // request sent to the provider differs.
+            let mut send: futures_core::future::BoxFuture<
+                '_,
+                Result<crate::connector::LlmResponse, crate::ConnectorError>,
+            > = match &structured {
+                Some(output) => {
+                    drop(provider_events_tx);
+                    self.session.send_structured(
+                        clean_messages.clone(),
+                        output,
+                        options,
+                        &self.cancel_token,
+                    )
+                }
+                None => self.session.send_streaming_events_controlled(
+                    clean_messages.clone(),
+                    tools,
+                    options,
+                    &self.cancel_token,
+                    crate::connector::ProviderEventSink::new(provider_events_tx),
+                ),
+            };
             let mut provider_events_open = true;
             let result = loop {
                 tokio::select! {
@@ -2347,8 +2681,8 @@ impl AgentExecutor {
         &self,
         tool_call: &crate::connector::ToolCall,
     ) -> (String, ToolGateDecision) {
-        match self.execute_tool_or_ask(tool_call).await {
-            ToolExecution::Done(result, decision) => (result, decision),
+        match self.execute_tool_or_ask(tool_call, 1).await {
+            ToolExecution::Done(outcome) => (outcome.result, outcome.decision),
             ToolExecution::NeedsApproval(policy) => {
                 let denial = crate::syscall_gate::GateDenial::ApprovalRequired {
                     tool: tool_call.name.clone(),
@@ -2372,7 +2706,11 @@ impl AgentExecutor {
     /// refuses for want of an approval is handed back as
     /// [`ToolExecution::NeedsApproval`] when a surface that can answer is
     /// attached and the call has not been decided yet.
-    async fn execute_tool_or_ask(&self, tool_call: &crate::connector::ToolCall) -> ToolExecution {
+    async fn execute_tool_or_ask(
+        &self,
+        tool_call: &crate::connector::ToolCall,
+        step_index: usize,
+    ) -> ToolExecution {
         if let Some(ToolApprovalDecision::Denied { reason }) =
             self.approval_decisions.get(&tool_call.id)
         {
@@ -2381,30 +2719,69 @@ impl AgentExecutor {
             } else {
                 format!("the user denied this call: {}", reason.trim())
             };
-            return ToolExecution::Done(
+            return ToolExecution::Done(Box::new(ToolOutcome::denied(
                 format!(
                     "Tool '{}' was not executed: {reason}. Do not retry it unchanged.",
                     tool_call.name
                 ),
-                ToolGateDecision::Denied { reason },
-            );
+                reason,
+            )));
         }
-        let (result, decision) = self.execute_tool_checked(tool_call).await;
-        match result {
-            Ok(result) => ToolExecution::Done(result, decision),
+        match self.execute_tool_step(tool_call, step_index).await {
+            Ok(outcome) => ToolExecution::Done(Box::new(outcome)),
             Err(policy) => ToolExecution::NeedsApproval(policy),
         }
     }
 
     /// Run one tool call through the gate. `Err(policy)` means the gate
     /// asked for an approval this turn is able to wait for.
-    async fn execute_tool_checked(
+    async fn execute_tool_step(
         &self,
         tool_call: &crate::connector::ToolCall,
-    ) -> (
-        Result<String, crate::tools::ApprovalPolicy>,
-        ToolGateDecision,
-    ) {
+        step_index: usize,
+    ) -> Result<ToolOutcome, crate::tools::ApprovalPolicy> {
+        // Dry-run turn: a changing call (or one to an unknown tool) is judged
+        // by the gate's decision function and never reaches a provider.
+        if self.dry_run && self.tool_registry.is_read_only(&tool_call.name) != Some(true) {
+            let verdict = self
+                .tool_registry
+                .dry_run_call(
+                    &self.syscall_gate,
+                    self.agent_id,
+                    &tool_call.name,
+                    &tool_call.arguments,
+                )
+                .await;
+            let decision = match &verdict.would {
+                crate::tools::DryRunOutcome::Allow => ToolGateDecision::Allowed,
+                crate::tools::DryRunOutcome::Deny { reason, .. } => ToolGateDecision::Denied {
+                    reason: reason.clone(),
+                },
+                crate::tools::DryRunOutcome::NeedsApproval { policy } => ToolGateDecision::Denied {
+                    reason: format!("requires {policy:?} approval"),
+                },
+            };
+            let result = serde_json::json!({
+                "dry_run": true,
+                "would": verdict.would,
+                "resource": verdict.resource,
+                "note": "not executed",
+            })
+            .to_string();
+            return Ok(ToolOutcome {
+                result,
+                decision,
+                executed: false,
+                files_changed: Vec::new(),
+                dry_run: Some(DryRunCall {
+                    tool: tool_call.name.clone(),
+                    call_id: tool_call.id.clone(),
+                    resource: verdict.resource,
+                    would: verdict.would,
+                }),
+            });
+        }
+
         // Resolve action, capabilities, and resource using the binding's
         // validated declaration. Unknown tools and malformed resource arguments
         // fail before policy evaluation or provider execution.
@@ -2432,12 +2809,7 @@ impl AgentExecutor {
                         .collect::<Vec<_>>()
                         .join(", ")
                 );
-                return (
-                    Ok(message),
-                    ToolGateDecision::Denied {
-                        reason: "tool not found".into(),
-                    },
-                );
+                return Ok(ToolOutcome::denied(message, "tool not found".into()));
             }
             Err(error) => {
                 if let crate::tools::ToolAuthorizationError::Denied(
@@ -2450,23 +2822,13 @@ impl AgentExecutor {
                     if self.approval_interactive
                         && !self.approval_decisions.contains_key(&tool_call.id)
                     {
-                        return (
-                            Err(*policy),
-                            ToolGateDecision::Denied {
-                                reason: error.to_string(),
-                            },
-                        );
+                        return Err(*policy);
                     }
                 }
-                return (
-                    Ok(format!(
-                        "Tool '{}' denied by kernel: {error}",
-                        tool_call.name
-                    )),
-                    ToolGateDecision::Denied {
-                        reason: error.to_string(),
-                    },
-                );
+                return Ok(ToolOutcome::denied(
+                    format!("Tool '{}' denied by kernel: {error}", tool_call.name),
+                    error.to_string(),
+                ));
             }
         };
 
@@ -2486,14 +2848,44 @@ impl AgentExecutor {
                 } else {
                     serde_json::json!({"answered": true, "answer": answer}).to_string()
                 };
-                return (Ok(result), ToolGateDecision::Allowed);
+                return Ok(ToolOutcome {
+                    result,
+                    decision: ToolGateDecision::Allowed,
+                    executed: true,
+                    files_changed: Vec::new(),
+                    dry_run: None,
+                });
             }
         }
 
-        let request = prepared_tool.request;
-        let network_tool = request.resource_type == crate::resources::ResourceType::Network;
-        let result = match self.resource_broker.execute(request).await {
+        // File checkpoints recorded by the broker during this call are filed
+        // under the turn and tool call named here.
+        let mut scope = crate::file_checkpoints::StepScope::for_tool_call(
+            self.conversation_id.clone(),
+            self.turn_id.clone(),
+            u32::try_from(step_index).unwrap_or(u32::MAX),
+            tool_call.id.clone(),
+            tool_call.name.clone(),
+        );
+        scope.conversation_messages = self.turn_messages_before;
+        scope.user_message_digest = self.turn_user_digest.clone();
+        let skill_load = prepared_tool.request.resource_type
+            == crate::resources::ResourceType::Memory
+            && prepared_tool.request.operation == "skill_load";
+        let network_tool =
+            prepared_tool.request.resource_type == crate::resources::ResourceType::Network;
+        let response = crate::file_checkpoints::with_step_scope(
+            scope.clone(),
+            self.resource_broker.execute(prepared_tool.request),
+        )
+        .await;
+        let result = match response {
             Ok(resp) if resp.success => {
+                if skill_load {
+                    if let Some(skill) = resp.data.get("skill").and_then(|value| value.as_str()) {
+                        self.apply_skill_scope(skill);
+                    }
+                }
                 if network_tool || carries_untrusted_marker(&resp.data) {
                     self.set_turn_taint(Some(untrusted_source(tool_call)));
                 }
@@ -2514,7 +2906,13 @@ impl AgentExecutor {
             }
         };
 
-        (Ok(result), ToolGateDecision::Allowed)
+        Ok(ToolOutcome {
+            result,
+            decision: ToolGateDecision::Allowed,
+            executed: true,
+            files_changed: scope.take_changes(),
+            dry_run: None,
+        })
     }
 
     /// Record the turn's taint, and publish it with the conversation to the
@@ -2588,8 +2986,10 @@ impl AgentExecutor {
 /// or on any item of a top-level array (search results).
 fn carries_untrusted_marker(data: &serde_json::Value) -> bool {
     let marked = |value: &serde_json::Value| {
-        value.get("trust").and_then(serde_json::Value::as_str)
-            == Some(crate::web::UNTRUSTED_WEB_CONTENT)
+        matches!(
+            value.get("trust").and_then(serde_json::Value::as_str),
+            Some(crate::web::UNTRUSTED_WEB_CONTENT) | Some(crate::skills::UNVERIFIED_SKILL_TRUST)
+        )
     };
     marked(data)
         || data.as_object().is_some_and(|object| {

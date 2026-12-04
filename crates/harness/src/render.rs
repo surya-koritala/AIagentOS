@@ -1,8 +1,10 @@
 //! Plain-text rendering of reports, approval requests and questions, for
 //! terminals and logs.
 
-use crate::docs::{CheckStatus, StepKind, StepStatus};
-use crate::state::{ApprovalRequest, FinalReport, Mode, Report, RunResult, UserQuestionItem};
+use crate::docs::{StepKind, StepStatus};
+use crate::state::{
+    ApprovalRequest, CheckResult, FinalReport, Mode, Report, RunResult, UserQuestionItem, Verdict,
+};
 
 fn section(text: &mut String, title: &str, items: &[String], empty: &str) {
     text.push_str(&format!("{title}:\n"));
@@ -115,6 +117,7 @@ pub fn render_final(report: &FinalReport) -> String {
         RunResult::Answered => "answered",
         RunResult::Completed => "completed",
         RunResult::CompletedWithFailures => "completed with failures",
+        RunResult::Failed => "FAILED verification",
         RunResult::Rejected => "rejected",
     };
     text.push_str(&format!("Result: {result}\n{}\n\n", report.summary.trim()));
@@ -135,34 +138,68 @@ pub fn render_final(report: &FinalReport) -> String {
         }
         text.push('\n');
     }
-    text.push_str("Verified:\n");
-    if report.verified.is_empty() {
-        text.push_str("  (nothing was verified)\n");
-    }
-    for check in &report.verified {
-        let verdict = if check.status == CheckStatus::Passed {
-            "passed"
-        } else {
-            "FAILED"
+    if let Some(verification) = &report.verification {
+        let verdict = match verification.verdict {
+            Verdict::Verified => "verified",
+            Verdict::Failed => "FAILED",
+            Verdict::PartiallyVerified => "partially verified",
         };
-        text.push_str(&format!(
-            "  - [{verdict}] {} — {} ({})\n",
-            check.id, check.description, check.evidence
-        ));
+        text.push_str(&format!("Verification: {verdict}"));
+        if verification.repair_rounds > 0 {
+            text.push_str(&format!(
+                " after {} repair round(s)",
+                verification.repair_rounds
+            ));
+        }
+        match (
+            &verification.verifier_provider,
+            &verification.verifier_model,
+        ) {
+            (Some(provider), Some(model)) => {
+                text.push_str(&format!(" (independent verifier on {provider}/{model})"))
+            }
+            _ if verification.verifier.is_some() => text.push_str(" (independent verifier)"),
+            _ => {}
+        }
+        text.push('\n');
+        if let Some(record) = &verification.record_id {
+            text.push_str(&format!("Signed verification record: {record}\n"));
+        }
+        text.push('\n');
     }
-    text.push_str("Not verified:\n");
-    if report.not_verified.is_empty() {
-        text.push_str("  (nothing)\n");
+    let checks = |text: &mut String, title: &str, items: &[CheckResult], empty: &str| {
+        text.push_str(&format!("{title}:\n"));
+        if items.is_empty() {
+            text.push_str(&format!("  ({empty})\n"));
+        }
+        for check in items {
+            text.push_str(&format!(
+                "  - {} — {} ({})\n",
+                check.id, check.description, check.evidence
+            ));
+        }
+    };
+    checks(
+        &mut text,
+        "Done (verified against the real state)",
+        &report.verified,
+        "nothing was verified",
+    );
+    checks(&mut text, "Failed", &report.failed, "nothing");
+    checks(&mut text, "Not verified", &report.not_verified, "nothing");
+    text.push_str("Manual checks (for you to do; never passed automatically):\n");
+    if report.manual_checks.is_empty() {
+        text.push_str("  (none)\n");
     }
-    for check in &report.not_verified {
-        text.push_str(&format!(
-            "  - {} — {} ({})\n",
-            check.id, check.description, check.evidence
-        ));
+    for check in &report.manual_checks {
+        text.push_str(&format!("  - {} — {}\n", check.id, check.description));
     }
-    if !report.files_touched.is_empty() {
-        section(&mut text, "\nFiles changed", &report.files_touched, "none");
-    }
+    section(
+        &mut text,
+        "\nWhat changed",
+        &report.files_touched,
+        "no files",
+    );
     if !report.problems.is_empty() {
         section(&mut text, "\nProblems", &report.problems, "none");
     }

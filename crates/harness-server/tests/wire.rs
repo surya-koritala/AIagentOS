@@ -1250,6 +1250,29 @@ async fn a_plan_is_revised_approved_and_executed_by_the_server_hosted_orchestrat
         .iter()
         .any(|item| matches!(item, TurnItem::SubagentFinished { step_id, .. } if step_id == "s2")));
     assert!(!outcome.content.is_empty());
+    // The verification of the done-contract is carried over the wire.
+    let verdicts: Vec<&str> = items
+        .iter()
+        .filter_map(|item| match item {
+            TurnItem::Verified { verdict, .. } => Some(verdict.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(!verdicts.is_empty(), "{items:#?}");
+    let final_result = items.iter().find_map(|item| match item {
+        TurnItem::Verification {
+            result,
+            verified,
+            failed,
+            ..
+        } => Some((result.clone(), verified.clone(), failed.clone())),
+        _ => None,
+    });
+    let (result, verified, failed) = final_result.expect("a verification item");
+    assert_eq!(verdicts, ["verified"]);
+    assert_eq!(result, "completed");
+    assert_eq!(verified.as_array().map(Vec::len), Some(1), "{verified}");
+    assert_eq!(failed.as_array().map(Vec::len), Some(0), "{failed}");
 }
 
 #[tokio::test]

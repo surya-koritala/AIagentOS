@@ -151,6 +151,30 @@ Declarative service boot ordering and the current supervision boundary are in
 
 ## Quick Start
 
+### Three commands: a terminal agent on Linux
+
+Install, point it at any OpenAI-compatible model endpoint (a local llama.cpp,
+Ollama or vLLM server, OpenRouter, Glyd, or another URL), run:
+
+```bash
+# 1. Install into ~/.local/bin. Read the script first; it verifies the
+#    release's SHA-256 (and Sigstore signature when cosign is installed).
+curl --proto '=https' --tlsv1.2 -fsSLO https://raw.githubusercontent.com/surya-koritala/AIagentOS/main/scripts/install.sh
+bash install.sh                  # no release archive yet? bash scripts/install.sh --from-source in a clone
+
+# 2. Configure a model (docs/QUICKSTART.md has a recipe per endpoint), then check it
+starlings models
+
+# 3. Run
+starlings -c "summarize what this project does"
+```
+
+[docs/QUICKSTART.md](docs/QUICKSTART.md) has the configuration for each
+endpoint, where to keep API keys, the sandbox prerequisite (bubblewrap) and
+uninstalling. No model endpoint was reachable while this was developed: the
+install path was run end to end, the provider recipes were not exercised
+against a live endpoint.
+
 ### One command: bring up the server
 
 The primary entry surface is `starlings-server` — a long-lived kernel exposing the
@@ -413,11 +437,7 @@ cargo test --workspace --exclude tauri-app --locked
 # Run the deterministic enforcement demo (no API key or model)
 cargo run --package os-benchmark --bin governance-demo --locked
 
-# Run the CLI agent (requires Azure OpenAI or OpenAI API key)
-export AZURE_OPENAI_API_KEY="your-key"
-export AZURE_OPENAI_ENDPOINT="https://your-resource.openai.azure.com"
-export AZURE_OPENAI_DEPLOYMENT="gpt-4o"
-export AZURE_OPENAI_API_VERSION="2024-08-01-preview"
+# Run the CLI agent (configure a model provider first: docs/QUICKSTART.md)
 cargo run --package starlings-cli
 ```
 

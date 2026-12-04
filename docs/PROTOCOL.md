@@ -413,7 +413,12 @@ and one item, tagged by `type`:
   (always last: stop reason, content, usage, receipt id);
 - orchestrated turns also: `mode_chosen`, `phase_changed`, `brief_updated`,
   `plan_updated`, `file_updated`, `subagent_started`, `subagent_finished`,
-  `tool_denied`, `report`, `plan_approved`, `verification`.
+  `tool_denied`, `report`, `plan_approved`, `waiting` (a rate limit is being
+  waited out), `verifier_started`, `verified` (one verification: verdict and
+  checks), `repair_started`, `verification` (the final report's checks:
+  result, `verified`, `failed`, `not_verified`, `manual_checks` and the
+  verification summary; the result may be `failed`, in which case the stop
+  reason is still `completed` and the CLI exits with status 1).
 
 `reasoning` is defined but never emitted: the kernel stream does not carry
 provider reasoning today. An orchestrated turn spans several kernel turns, so

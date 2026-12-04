@@ -1089,10 +1089,29 @@ impl TurnDriver {
                 plan_version,
                 automatic,
             },
+            OrchestratorEvent::Waiting { reason, until } => TurnItem::Waiting { reason, until },
+            OrchestratorEvent::VerifierStarted { agent, round } => TurnItem::VerifierStarted {
+                agent_id: agent.to_string(),
+                round,
+            },
+            OrchestratorEvent::Verified { verdict, checks } => TurnItem::Verified {
+                verdict: verdict.as_str().to_string(),
+                checks: serde_json::to_value(&checks).unwrap_or_default(),
+            },
+            OrchestratorEvent::RepairStarted { round, failing } => TurnItem::RepairStarted {
+                round,
+                failing: serde_json::to_value(&failing).unwrap_or_default(),
+            },
             OrchestratorEvent::Final { report } => TurnItem::Verification {
                 result: tag(&report.result),
                 verified: serde_json::to_value(&report.verified).unwrap_or_default(),
+                failed: serde_json::to_value(&report.failed).unwrap_or_default(),
                 not_verified: serde_json::to_value(&report.not_verified).unwrap_or_default(),
+                manual_checks: serde_json::to_value(&report.manual_checks).unwrap_or_default(),
+                verification: report
+                    .verification
+                    .as_ref()
+                    .and_then(|summary| serde_json::to_value(summary).ok()),
             },
             // Questions and approval requests are raised as server requests
             // from the command outcome; a sub-agent's question to its

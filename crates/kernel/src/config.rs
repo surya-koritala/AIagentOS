@@ -1128,6 +1128,10 @@ pub struct Config {
     /// agent's sandbox network allowlist.
     #[serde(default)]
     pub web_search_url: Option<String>,
+    /// Browser use (`browser_*` tools): off unless enabled here, with the
+    /// executable path and the domain policy. See `docs/COMPUTER_CONTROL.md`.
+    #[serde(default)]
+    pub browser: crate::browser::BrowserSettings,
     /// Permission profile assigned to agents created by the CLI. Drives both
     /// the syscall-gate capability set (`caps_for_profile`) and the resource
     /// broker's MAC-style access rules. Defaults to "standard" (read/write/
@@ -1142,6 +1146,10 @@ pub struct Config {
     /// stored automatically (off by default). See `docs/MEMORY.md`.
     #[serde(default)]
     pub memory: crate::context::MemoryConfig,
+    /// Skills: the prompt's skill list and whether loading a skill restricts
+    /// the turn to the tools it declared. See `docs/SKILLS.md`.
+    #[serde(default)]
+    pub skills: crate::skills::SkillConfig,
     /// Mandatory Access Control: when true (the production default), the
     /// syscall gate's MAC stage enforces `mac_rules` (default-deny on no match).
     /// Setting this false is an explicit local-operator escape hatch and emits
@@ -1219,6 +1227,37 @@ pub struct OrchestratorSettings {
     pub max_depth: Option<u32>,
     /// Sub-agents one agent may run at a time.
     pub max_fan_out: Option<u32>,
+    /// Repair rounds after a failed verification (default 2; 0 disables
+    /// repairs).
+    pub max_repair_rounds: Option<u32>,
+    /// Longest the orchestrator waits for a rate-limit window before it
+    /// gives up, in seconds (default 120; 0 never waits).
+    pub max_rate_limit_wait_secs: Option<u64>,
+    /// `[orchestrator.verifier]`: the independent verifier.
+    pub verifier: VerifierSettings,
+}
+
+/// `[orchestrator.verifier]`: the agent that checks the done-contract.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct VerifierSettings {
+    /// Provider the verifier runs on; the worker's when unset.
+    pub provider: Option<String>,
+    /// Model the verifier must be served by. A provider serves one
+    /// configured model, so this is checked against the provider, not
+    /// selected: a mismatch leaves the model-judged checks not verified.
+    pub model: Option<String>,
+    /// Let the verifier run the commands the done-contract declares
+    /// (`command_succeeds`, `tests_pass`). Off by default. Even when on, a
+    /// command runs only if the contract was part of the approved plan, on a
+    /// private copy of the workspace, without network.
+    pub allow_commands: bool,
+    /// Model rounds the verifier may take.
+    pub max_steps: Option<u32>,
+    /// Provider tokens the verifier may use.
+    pub max_tokens: Option<u32>,
+    /// Wall-clock seconds the verifier may take.
+    pub wall_time_secs: Option<u64>,
 }
 
 /// Resource budgets applied at agent creation and to the shared rate limiter.
@@ -1470,9 +1509,11 @@ impl Default for Config {
             azure_api_version: None,
             max_browse_chars: default_max_browse_chars(),
             web_search_url: None,
+            browser: crate::browser::BrowserSettings::default(),
             permission_profile: default_permission_profile(),
             budgets: BudgetConfig::default(),
             memory: crate::context::MemoryConfig::default(),
+            skills: crate::skills::SkillConfig::default(),
             mac_enforcing: default_mac_enforcing(),
             mac_rules: default_mac_rules(),
             policy_file: None,

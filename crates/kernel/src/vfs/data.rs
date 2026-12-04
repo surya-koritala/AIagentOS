@@ -107,6 +107,9 @@ fn todo_result(items: &[TodoItem]) -> Value {
 
 pub(crate) struct MemoryResourceProvider {
     pub context: Arc<SqliteContextManager>,
+    /// Used to find an agent's workspace when a skill with scripts is
+    /// materialised. `None` serves skills through the tools only.
+    pub sandbox: Option<Arc<crate::sandbox::SandboxManagerImpl>>,
 }
 fn failed(message: &str) -> ResourceError {
     ResourceError::OperationFailed(message.into())
@@ -205,6 +208,9 @@ impl ResourceProvider for MemoryResourceProvider {
             "kv_stat",
             "todo_read",
             "todo_write",
+            "skill_load",
+            "skill_file",
+            "skill_propose",
         ]
         .into_iter()
         .map(str::to_string)
@@ -248,6 +254,9 @@ impl ResourceProvider for MemoryResourceProvider {
             "kv_put" => &["agent", "key", "value"],
             "stat" | "kv_list" | "kv_dir_stat" | "todo_read" => &["agent"],
             "todo_write" => &["agent", "items"],
+            "skill_load" => &["agent", "name"],
+            "skill_file" => &["agent", "name", "path", "offset"],
+            "skill_propose" => &["agent", "name", "description", "body"],
             _ => return Err(failed("unsupported memory operation")),
         };
         if parameters
@@ -484,6 +493,41 @@ impl ResourceProvider for MemoryResourceProvider {
                     .kv_put(agent, TODO_KV_KEY, &stored)
                     .map_err(storage_error)?;
                 Ok(todo_result(&items))
+            }
+            "skill_load" => {
+                let name = text(parameters, "name", 64)?;
+                let workspace = self.sandbox.as_ref().and_then(|sandbox| {
+                    use crate::sandbox::SandboxManager as _;
+                    sandbox
+                        .get_sandbox_for_agent(agent)
+                        .and_then(|id| sandbox.sandbox_config(id))
+                        .map(|config| config.workspace_dir)
+                });
+                crate::skills::SkillStore::from_store(self.context.clone())
+                    .tool_load(agent, name, workspace.as_deref())
+                    .map_err(|error| failed(&error.to_string()))
+            }
+            "skill_file" => {
+                let name = text(parameters, "name", 64)?;
+                let path = text(parameters, "path", 512)?;
+                let offset = match parameters.get("offset") {
+                    None => 0,
+                    Some(value) => value
+                        .as_u64()
+                        .and_then(|offset| usize::try_from(offset).ok())
+                        .ok_or_else(|| failed("offset must be a non-negative integer"))?,
+                };
+                crate::skills::SkillStore::from_store(self.context.clone())
+                    .tool_read(agent, name, path, offset)
+                    .map_err(|error| failed(&error.to_string()))
+            }
+            "skill_propose" => {
+                let name = text(parameters, "name", 64)?;
+                let description = text(parameters, "description", 1024)?;
+                let body = text(parameters, "body", crate::skills::MAX_PROPOSED_BODY_BYTES)?;
+                crate::skills::SkillStore::from_store(self.context.clone())
+                    .tool_propose(agent, name, description, body)
+                    .map_err(|error| failed(&error.to_string()))
             }
             _ => Err(failed("unsupported memory operation")),
         }

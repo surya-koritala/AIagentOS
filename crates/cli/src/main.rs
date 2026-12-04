@@ -108,7 +108,10 @@ async fn handle_slash(
     kernel: &AgentKernelImpl,
 ) -> bool {
     match cmd.split_whitespace().next().unwrap_or("") {
-        "/quit" | "/exit" => std::process::exit(0),
+        "/quit" | "/exit" => {
+            kernel.flush_telemetry().await;
+            std::process::exit(0)
+        }
         "/id" => {
             println!("\x1b[90m{thread}\x1b[0m");
             true
@@ -510,6 +513,8 @@ async fn main() {
         if report.outcome.stop_reason == StopReason::AwaitingApproval {
             eprintln!("\x1b[90mConversation: {thread}\x1b[0m");
         }
+        // The process ends here: spans still queued would never be sent.
+        kernel.flush_telemetry().await;
         std::process::exit(report.exit_code());
     }
 
@@ -574,6 +579,7 @@ async fn main() {
             Err(e) => eprintln!("\x1b[31m  Error: {e}\x1b[0m\n"),
         }
     }
+    kernel.flush_telemetry().await;
     eprintln!("\n\x1b[90mSaved: {thread}\x1b[0m");
 }
 

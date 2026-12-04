@@ -6467,6 +6467,15 @@ impl AgentKernelImpl {
         None
     }
 
+    /// Push the spans still queued for the collector and stop the exporter,
+    /// without stopping any agent. For a short-lived process (a one-shot
+    /// command) that is about to exit and whose conversation must stay
+    /// resumable; a long-lived one flushes in [`shutdown`](Self::shutdown).
+    /// Turns that run afterwards produce no spans.
+    pub async fn flush_telemetry(&self) {
+        self.turn_audit.shutdown().await;
+    }
+
     /// Graceful shutdown — persist all agent states, terminate sessions.
     pub async fn shutdown(&self) -> Result<Vec<AgentId>, KernelError> {
         let _ = self.event_tx.send(KernelEvent::ShutdownInitiated);

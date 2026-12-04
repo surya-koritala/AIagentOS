@@ -44,6 +44,13 @@ async fn one_shot_reads_the_start_directory_and_prints_only_the_answer() {
         .mount(&server)
         .await;
 
+    // A collector: the run's spans must arrive before the process exits.
+    Mock::given(method("POST"))
+        .and(path("/v1/traces"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+
     let home = std::env::temp_dir().join(format!("starlings-one-shot-{}", uuid::Uuid::new_v4()));
     let project = home.join("project");
     std::fs::create_dir_all(home.join("starlings")).unwrap();
@@ -62,6 +69,7 @@ async fn one_shot_reads_the_start_directory_and_prints_only_the_answer() {
 
     let output = {
         let (home, project) = (home.clone(), project.clone());
+        let collector = server.uri();
         tokio::task::spawn_blocking(move || {
             let mut command = Command::new(env!("CARGO_BIN_EXE_starlings"));
             command
@@ -83,6 +91,7 @@ async fn one_shot_reads_the_start_directory_and_prints_only_the_answer() {
                 command.env_remove(key);
             }
             command.env("NO_PROXY", "127.0.0.1,localhost");
+            command.env("OTEL_EXPORTER_OTLP_ENDPOINT", &collector);
             command.output().expect("run starlings")
         })
         .await
@@ -97,8 +106,19 @@ async fn one_shot_reads_the_start_directory_and_prints_only_the_answer() {
         .map(|request| String::from_utf8_lossy(&request.body).to_string())
         .collect();
     let _ = std::fs::remove_dir_all(&home);
+    let exported: usize = requests
+        .iter()
+        .filter(|request| request.url.path() == "/v1/traces")
+        .map(|request| request.body.len())
+        .sum();
 
     assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
+    // A one-shot run exits as soon as it has answered; its spans were
+    // flushed to the collector first.
+    assert!(
+        exported > 0,
+        "no spans reached the collector; stderr: {stderr}"
+    );
     // Log lines and tool progress go to standard error; a script that
     // captures standard output gets the answer.
     assert_eq!(stdout, "FINAL-ANSWER\n", "stderr: {stderr}");

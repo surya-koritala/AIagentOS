@@ -16,6 +16,8 @@ pub mod policy;
 /// Keeping this in the library prevents the server, interactive CLI, and
 /// desktop shell from drifting on credential-source or endpoint behavior.
 pub mod providers;
+/// Rendering and answering `ask_user` questions in the interactive session.
+pub mod questions;
 
 /// An authenticated (or deliberately unauthenticated) `starlingsctl` session.
 ///

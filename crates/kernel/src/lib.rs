@@ -70,6 +70,7 @@ pub mod tool_registry_share;
 pub mod tools;
 pub mod vfs;
 pub mod vision;
+pub mod web;
 #[cfg(windows)]
 pub(crate) mod windows_private_fs;
 pub mod wire_contract;
@@ -725,6 +726,9 @@ impl ResourceProvider for BuiltinFilesystemProvider {
             "delete".into(),
             "list".into(),
             "stat".into(),
+            "grep".into(),
+            "glob".into(),
+            "patch".into(),
         ]
     }
     async fn execute(
@@ -764,6 +768,7 @@ impl ResourceProvider for IpcResourceProvider {
             "delegation_status".into(),
             "complete_delegation".into(),
             "discover".into(),
+            "ask_user".into(),
         ]
     }
     async fn execute(
@@ -899,6 +904,26 @@ impl ResourceProvider for IpcResourceProvider {
                     .collect();
                 Ok(serde_json::json!({"agents": agents}))
             }
+            // Reached only when no interactive user is attached to the turn:
+            // an interactive turn pauses in the executor and answers the call
+            // itself (see `AgentExecutor::set_user_interactive`).
+            "ask_user" => {
+                let question = params
+                    .get("question")
+                    .and_then(|value| value.as_str())
+                    .filter(|question| !question.trim().is_empty())
+                    .ok_or_else(|| {
+                        ResourceError::OperationFailed(
+                            "'question' must be a non-empty string".into(),
+                        )
+                    })?;
+                Ok(serde_json::json!({
+                    "answered": false,
+                    "question": question,
+                    "reason": "no_user_available",
+                    "guidance": "No user is available to answer in this session. Do not ask again. Continue with the most reasonable assumption and state the assumption explicitly in your final answer.",
+                }))
+            }
             _ => Err(ResourceError::OperationFailed(format!(
                 "Unknown IPC op: {operation}"
             ))),
@@ -914,7 +939,15 @@ impl ResourceProvider for BuiltinNetworkProvider {
         ResourceType::Network
     }
     fn supported_operations(&self) -> Vec<String> {
-        vec!["get".into(), "post".into(), "browse".into()]
+        // `fetch` and `search` are composed by the broker from admitted GETs
+        // (see `crate::web`); they are listed so the broker accepts them.
+        vec![
+            "get".into(),
+            "post".into(),
+            "browse".into(),
+            "fetch".into(),
+            "search".into(),
+        ]
     }
     async fn execute(
         &self,
@@ -1201,6 +1234,10 @@ pub struct AgentKernelImpl {
     /// agent id is part of the key so tenant authorization happens before a
     /// request can signal another turn.
     active_requests: DashMap<(AgentId, String), ActiveRequestHandle>,
+    /// Whether a user is attached who can answer `ask_user` questions.
+    user_interactive: std::sync::atomic::AtomicBool,
+    /// `ask_user` questions whose turns are paused waiting for an answer.
+    pending_user_questions: DashMap<AgentId, PendingUserQuestion>,
     pub(crate) lifecycle_counters: crate::metrics::LifecycleCounters,
     /// Stable, bounded-cardinality request outcomes and latency. Correlation
     /// identifiers remain in trace spans and never become metric labels.
@@ -1237,6 +1274,13 @@ pub(crate) struct ActiveRequestFence {
     pub authority_generation: u64,
     pub fencing_token: u64,
     pub proof_expires_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// A paused turn waiting for the user's answer to an `ask_user` question.
+#[derive(Clone)]
+struct PendingUserQuestion {
+    question: crate::execution::UserQuestion,
+    checkpoint_id: uuid::Uuid,
 }
 
 struct ActiveRequestHandle {
@@ -1405,6 +1449,7 @@ impl AgentKernelImpl {
         storage_lease: crate::storage::StorageLease,
     ) -> Result<Self, KernelError> {
         set_max_browse_chars(config.max_browse_chars);
+        let web_search_url = config.web_search_url.clone();
         let db_path = crate::storage::resolve_database_path(&config.data_dir);
         let embedding = config
             .embeddings
@@ -1501,6 +1546,10 @@ impl AgentKernelImpl {
         // restart restores the full registry (and re-arms enforcement).
         kernel.rehydrate_agents_blocking();
         kernel.restore_service_runtime_from_store()?;
+        kernel
+            .resource_broker
+            .web_config()
+            .set_search_url(web_search_url);
         Ok(kernel)
     }
 
@@ -1653,12 +1702,10 @@ impl AgentKernelImpl {
         // (registered in `ToolRegistry::new`) plus the advanced (browse_url),
         // git (git_commit/git_diff), and file-editing (edit/create/delete_file)
         // sets. Interior mutability (#10) lets these land on the Arc directly.
-        let tool_registry = Arc::new(ToolRegistry::new());
-        tool_registry.register_advanced_tools();
-        tool_registry.register_git_tools();
-        tool_registry.register_ipc_tools();
-        tool_registry.register_memory_tools();
-        crate::editing::register_edit_tools(&tool_registry);
+        let tool_registry = Arc::new(ToolRegistry::with_default_toolset());
+        // Composite filesystem tools (grep/glob/apply_patch) ask the gate's
+        // MAC engine about every file they touch below the authorized root.
+        resource_broker.set_path_policy(syscall_gate.clone());
 
         Ok(Self {
             agent_manager,
@@ -1726,6 +1773,8 @@ impl AgentKernelImpl {
             lifecycle_locks: DashMap::new(),
             active_cancellations: DashMap::new(),
             active_requests: DashMap::new(),
+            user_interactive: std::sync::atomic::AtomicBool::new(false),
+            pending_user_questions: DashMap::new(),
             lifecycle_counters: crate::metrics::LifecycleCounters::default(),
             request_telemetry: crate::telemetry::RequestTelemetry::default(),
             background_task_panics: std::sync::atomic::AtomicU64::new(0),
@@ -5185,6 +5234,7 @@ impl AgentKernelImpl {
             None => None,
         };
         self.scheduler.set_running(agent_id);
+        executor.set_user_interactive(self.user_interactive());
         let baseline = stored.checkpoint.clone();
         let run_result = executor.resume(stored.checkpoint).await;
         self.active_cancellations.remove(&agent_id);
@@ -5211,6 +5261,19 @@ impl AgentKernelImpl {
                 Ok((self.get_agent_status(agent_id)?, Some(output), None))
             }
             Ok(TurnResult::Paused(checkpoint)) => {
+                let question = match self.executors.get(&agent_id) {
+                    Some(entry) => {
+                        let executor = Arc::clone(entry.value());
+                        drop(entry);
+                        let mut executor = executor.lock().await;
+                        executor.take_pending_user_question()
+                    }
+                    None => None,
+                };
+                if question.is_some() {
+                    // The resumed turn asked the user another question.
+                    self.park_for_user_question(agent_id).await?;
+                }
                 if self.get_agent_status(agent_id)? != AgentState::Paused {
                     self.context_manager
                         .release_generation_checkpoint(checkpoint_id)?;
@@ -5231,8 +5294,22 @@ impl AgentKernelImpl {
                     &checkpoint,
                     std::time::Duration::from_secs(24 * 60 * 60),
                 )?;
+                let content = match question {
+                    Some(question) => {
+                        let content = Self::waiting_for_user_text(&question);
+                        self.pending_user_questions.insert(
+                            agent_id,
+                            PendingUserQuestion {
+                                question,
+                                checkpoint_id: new_id,
+                            },
+                        );
+                        content
+                    }
+                    None => format!("Paused at durable checkpoint {new_id}."),
+                };
                 let output = AgentOutput {
-                    content: format!("Paused at durable checkpoint {new_id}."),
+                    content,
                     tool_calls_made: checkpoint.tool_calls_made,
                     tokens_used: checkpoint.tokens_used,
                     provider_id: executor.provider_id().to_string(),
@@ -5505,6 +5582,154 @@ impl AgentKernelImpl {
         .await
     }
 
+    /// Declare whether a user is attached who can answer `ask_user`
+    /// questions. Off by default (headless): the tool then tells the model
+    /// that nobody is available and that it should state its assumptions.
+    /// When on, an `ask_user` call pauses the turn; see
+    /// [`answer_user_question`](Self::answer_user_question).
+    pub fn set_user_interactive(&self, interactive: bool) {
+        self.user_interactive
+            .store(interactive, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Whether `ask_user` pauses turns for an answer.
+    pub fn user_interactive(&self) -> bool {
+        self.user_interactive
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The `ask_user` question `agent_id`'s paused turn is waiting on, if any.
+    pub fn pending_user_question(
+        &self,
+        agent_id: AgentId,
+    ) -> Option<crate::execution::UserQuestion> {
+        self.pending_user_questions
+            .get(&agent_id)
+            .map(|pending| pending.question.clone())
+    }
+
+    /// Answer the `ask_user` question a paused turn is waiting on and resume
+    /// that turn. The answer becomes the tool result of the `ask_user` call.
+    ///
+    /// Returns the resumed turn's output. If the model asks another question,
+    /// the output says so and [`pending_user_question`](Self::pending_user_question)
+    /// returns it. This is an in-process API; no wire syscall exposes it, and
+    /// the caller must have authorized the agent.
+    pub async fn answer_user_question(
+        &self,
+        agent_id: AgentId,
+        question_id: &str,
+        answer: &str,
+    ) -> Result<AgentOutput, KernelError> {
+        self.answer_user_question_inner(agent_id, question_id, answer, None)
+            .await
+    }
+
+    /// [`answer_user_question`](Self::answer_user_question), publishing the
+    /// resumed turn's execution events to `events`.
+    pub async fn answer_user_question_stream(
+        &self,
+        agent_id: AgentId,
+        question_id: &str,
+        answer: &str,
+        events: tokio::sync::mpsc::Sender<crate::execution::StreamEvent>,
+    ) -> Result<AgentOutput, KernelError> {
+        self.answer_user_question_inner(agent_id, question_id, answer, Some(events))
+            .await
+    }
+
+    async fn answer_user_question_inner(
+        &self,
+        agent_id: AgentId,
+        question_id: &str,
+        answer: &str,
+        events: Option<tokio::sync::mpsc::Sender<crate::execution::StreamEvent>>,
+    ) -> Result<AgentOutput, KernelError> {
+        if answer.len() > crate::execution::MAX_USER_ANSWER_BYTES {
+            return Err(KernelError::Policy(format!(
+                "answer exceeds {} bytes",
+                crate::execution::MAX_USER_ANSWER_BYTES
+            )));
+        }
+        // Claim the question so two answers cannot both resume the turn.
+        let Some((_, pending)) = self
+            .pending_user_questions
+            .remove_if(&agent_id, |_, pending| pending.question.id == question_id)
+        else {
+            return Err(KernelError::Policy(format!(
+                "agent {agent_id} has no pending user question '{question_id}'"
+            )));
+        };
+        let prepared = async {
+            let executor = self.ensure_executor(agent_id).await?;
+            let mut executor = executor.lock().await;
+            executor.supply_user_answer(question_id, answer);
+            if let Some(events) = events.clone() {
+                executor.set_event_channel(events);
+            }
+            Ok::<(), KernelError>(())
+        }
+        .await;
+        let result = match prepared {
+            Ok(()) => {
+                self.resume_agent_from_checkpoint(agent_id, Some(pending.checkpoint_id))
+                    .await
+            }
+            Err(error) => Err(error),
+        };
+        if events.is_some() {
+            if let Some(executor) = self
+                .executors
+                .get(&agent_id)
+                .map(|entry| Arc::clone(entry.value()))
+            {
+                executor.lock().await.clear_event_channel();
+            }
+        }
+        match result {
+            Ok((_, Some(output), _)) => Ok(output),
+            Ok((_, None, _)) => Err(KernelError::Policy(
+                "the paused turn was no longer waiting for an answer".into(),
+            )),
+            Err(error) => {
+                // The turn did not resume; keep the question answerable.
+                self.pending_user_questions
+                    .entry(agent_id)
+                    .or_insert(pending);
+                Err(error)
+            }
+        }
+    }
+
+    fn waiting_for_user_text(question: &crate::execution::UserQuestion) -> String {
+        format!(
+            "Waiting for the user's answer to question {}: {}",
+            question.id, question.question
+        )
+    }
+
+    /// Move an agent whose turn paused itself for `ask_user` into `Paused`,
+    /// so the durable-checkpoint resume path applies to it.
+    async fn park_for_user_question(&self, agent_id: AgentId) -> Result<(), KernelError> {
+        let lock = self.lifecycle_lock(agent_id);
+        let _guard = lock.lock().await;
+        match self.get_agent_status(agent_id)? {
+            AgentState::Paused => Ok(()),
+            AgentState::Running => {
+                self.agent_manager.pause_agent(agent_id).await?;
+                self.scheduler.set_paused(agent_id);
+                self.context_manager
+                    .update_agent_status(agent_id, &AgentState::Paused)?;
+                Ok(())
+            }
+            state => Err(AgentError::InvalidTransition {
+                from: state,
+                to: AgentState::Paused,
+            }
+            .into()),
+        }
+    }
+
     /// Signal one exact active streaming request. The public wire authorizes
     /// the agent before calling this method, so a request id alone is never an
     /// ambient cancellation capability.
@@ -5681,12 +5906,24 @@ impl AgentKernelImpl {
         // Set/clear around `run` (not via `?`) so the slot is freed even when
         // the turn errors.
         self.scheduler.set_running(agent_id);
+        executor.set_user_interactive(self.user_interactive());
         let run_result = executor.run_resumable(message).await;
         executor.clear_event_channel();
         drop(registration);
         let output = match run_result? {
             TurnResult::Completed(output) => output,
             TurnResult::Paused(checkpoint) => {
+                let question = executor.take_pending_user_question();
+                let provider_id = executor.provider_id().to_string();
+                let model_id = executor.model_id().to_string();
+                // Release the executor before taking the lifecycle lock: the
+                // lock order is lifecycle, then executor.
+                drop(executor);
+                if question.is_some() {
+                    // The turn paused itself to wait for the user. Park the
+                    // agent exactly as an operator pause would.
+                    self.park_for_user_question(agent_id).await?;
+                }
                 if self.get_agent_status(agent_id)? != AgentState::Paused {
                     return Err(KernelError::Policy(
                         "agent turn cancelled by terminal lifecycle operation".into(),
@@ -5698,17 +5935,31 @@ impl AgentKernelImpl {
                     .ok_or(AgentError::NotFound(agent_id))?;
                 let checkpoint_id = self.context_manager.save_generation_checkpoint(
                     &tenant,
-                    executor.provider_id(),
-                    executor.model_id(),
+                    &provider_id,
+                    &model_id,
                     &checkpoint,
                     std::time::Duration::from_secs(24 * 60 * 60),
                 )?;
+                let content = match question {
+                    Some(question) => {
+                        let content = Self::waiting_for_user_text(&question);
+                        self.pending_user_questions.insert(
+                            agent_id,
+                            PendingUserQuestion {
+                                question,
+                                checkpoint_id,
+                            },
+                        );
+                        content
+                    }
+                    None => format!("Paused at durable checkpoint {checkpoint_id}."),
+                };
                 AgentOutput {
-                    content: format!("Paused at durable checkpoint {checkpoint_id}."),
+                    content,
                     tool_calls_made: checkpoint.tool_calls_made,
                     tokens_used: checkpoint.tokens_used,
-                    provider_id: executor.provider_id().to_string(),
-                    model_id: executor.model_id().to_string(),
+                    provider_id,
+                    model_id,
                     estimated_cost_usd: checkpoint.usage.charged_cost_micros as f64 / 1_000_000.0,
                     usage: checkpoint.usage,
                 }

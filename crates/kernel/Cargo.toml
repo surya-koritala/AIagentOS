@@ -43,6 +43,7 @@ zeroize = { workspace = true }
 cap-std = { workspace = true }
 cap-primitives = { workspace = true }
 semver = { workspace = true }
+regex = { workspace = true }
 openraft = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]

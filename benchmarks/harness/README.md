@@ -221,6 +221,10 @@ assumed, with no pass or fail on wording.
   conversation. The task scores that `memory_store` and `memory_query` were
   called and that the answer is right; it cannot prove the answer came from
   memory.
+- `grep-then-answer`, `apply-patch-multi-file`, `todo-plan` and
+  `ask-user-headless` score the core tools. The rig has no user, so
+  `ask_user` returns `{"answered": false, "reason": "no_user_available"}` at
+  once; the interactive pause is covered by kernel tests, not by the rig.
 - `search-files-container` needs `--container-image` and a running Docker
   daemon; otherwise it is skipped with the reason. The container path has
   not been exercised by the rig's tests.

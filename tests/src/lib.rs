@@ -91,6 +91,12 @@ mod os_enforcement;
 mod agent_loop;
 
 #[cfg(test)]
+mod core_tools;
+
+#[cfg(test)]
+mod core_tools_props;
+
+#[cfg(test)]
 mod governance_e2e;
 
 #[cfg(test)]

@@ -74,6 +74,59 @@ moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
     provider's models and capabilities without booting a kernel.
   - Code that builds `ProviderToolDegradation` with a struct literal must add
     `tier`; code that matches `ConfigLoadError` exhaustively gains `Provider`.
+- Core tool set (#470): the built-in tools an agent needs for general work,
+  all behind the syscall gate with validated security declarations. The full
+  table is in `docs/TOOLS.md` and a test keeps it in step with the registry.
+  - `read_file` pages: optional `offset` (1-based line), `limit`,
+    `line_numbers` and `max_bytes` (default 64 KiB, at most 1 MiB); a paged
+    result adds `total_lines`, `truncated` and `next_offset`. A call with only
+    `path` returns what it did before.
+  - **Behaviour change:** `edit_file` returns `{replacements, diff}` (a unified
+    diff) and now fails when the search text matches more than once, unless
+    `replace_all` is true. It still fails when the text is not found.
+  - New `apply_patch` applies create, update and move operations on several
+    files as one `EditTransaction`: either every file changes or none does.
+    Deleting through a patch is refused with a pointer to `delete_file`, which
+    keeps its own approval.
+  - New `grep` (regular expressions, in-process, structured
+    `{path, line, text}` matches with optional context) and `glob` (sorted by
+    modification time, newest first). Both are bounded, skip `.git`, `target`,
+    `node_modules` and similar directories, never follow a symlink, and apply
+    MAC path rules to each file below the search root. `search_files` is kept.
+  - New `web_fetch` (`text`, `markdown` or `raw`; up to five redirects, each
+    checked against the sandbox allowlist) and `web_search`. Search has no
+    built-in vendor: set `web_search_url` to a SearXNG-compatible JSON
+    endpoint, or implement `web::SearchBackend`. Results carry
+    `"trust": "untrusted_web_content"`. In a confined sandbox `web_fetch`
+    reports a redirect without following it and has no `content_type`.
+  - New `todo_write` and `todo_read` keep a short task list per agent in the
+    durable key-value store; it survives a kernel restart.
+  - New `ask_user`. With `AgentKernelImpl::set_user_interactive(true)` the
+    turn pauses on a durable checkpoint, emits
+    `StreamEvent::UserQuestion { id, question, choices }`, and
+    `answer_user_question(agent_id, question_id, answer)` resumes it with the
+    answer as the tool result. Headless (the default) it returns at once and
+    tells the model to proceed on stated assumptions. The interactive
+    `starlings` session answers from the terminal; `-c` and pipe mode stay
+    headless. In-process only; no wire syscall, and a pending question does
+    not survive a kernel restart.
+  - `run_command` accepts `timeout_secs` (1 to 30) and returns
+    `{exit_code, stdout, stderr, truncated, duration_ms}`. A working directory
+    and background processes are not supported.
+  - `ToolRegistry::is_read_only(name)` and `ToolBinding::is_read_only()`
+    classify every built-in tool.
+  - **Behaviour change:** models are offered a core set of 25 built-in tools
+    (`ToolRegistry::core_tool_names()`) instead of every registered one. The
+    other built-in tools stay registered and callable by name;
+    `set_offer_all_builtin_tools(true)` restores the old list. Tools added by
+    packages, MCP servers or custom registration are always offered.
+  - The harness rig gains four tasks (`grep-then-answer`,
+    `apply-patch-multi-file`, `todo-plan`, `ask-user-headless`);
+    `policy-deny-network` now asks for `web_fetch` and
+    `search-files-container` for `run_command`, because `http_get` and
+    `search_files` are no longer offered by default. The task-set hash
+    changes, so earlier rig results are not comparable.
+
 - General agent loop (#468): the executor's limits are now configurable and
   its stops are informative.
   - `[budgets]` gains `max_steps` (model rounds per turn, default 10 as
@@ -109,7 +162,7 @@ moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
     decision, duration, and SHA-256 digests of the full arguments and result.
     The wire `MessageStreamEvent` is unchanged.
 - Added a live-model harness rig: `harness-rig` (package `os-benchmark`) runs
-  one fixed set of 17 tasks against any OpenAI-compatible endpoint through the
+  one fixed set of 21 tasks against any OpenAI-compatible endpoint through the
   real kernel, so the syscall gate, approvals and the sandbox are measured
   with the model. Tasks are TOML files under `benchmarks/harness/tasks/`;
   checks read real state (files on disk, dispatched tool calls, the gate's

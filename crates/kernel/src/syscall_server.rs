@@ -5866,6 +5866,9 @@ fn public_stream_event(event: crate::execution::StreamEvent) -> Option<MessageSt
         // Steering is an in-process surface; the wire protocol has no event
         // for it.
         | crate::execution::StreamEvent::SteeringApplied { .. }
+        // User questions are answered in-process; the wire protocol has no
+        // event or syscall for them, and wire turns run headless.
+        | crate::execution::StreamEvent::UserQuestion { .. }
         | crate::execution::StreamEvent::Error(_) => None,
     }
 }

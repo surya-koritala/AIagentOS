@@ -73,11 +73,12 @@ pub(crate) fn provider_target_spec(
         (
             ResourceType::Filesystem,
             "read" | "read_bytes" | "write" | "write_bytes" | "create" | "create_dir" | "edit"
-            | "delete" | "list" | "stat",
+            | "delete" | "list" | "stat" | "grep" | "glob" | "patch",
         ) => Some(ProviderTargetSpec::Argument("path")),
-        (ResourceType::Network, "get" | "post" | "put" | "delete" | "browse") => {
+        (ResourceType::Network, "get" | "post" | "put" | "delete" | "browse" | "fetch") => {
             Some(ProviderTargetSpec::Argument("url"))
         }
+        (ResourceType::Network, "search") => Some(ProviderTargetSpec::Constant("web:search")),
         (ResourceType::Browser, "navigate" | "click" | "type" | "read") => {
             Some(ProviderTargetSpec::Argument("url"))
         }
@@ -94,6 +95,10 @@ pub(crate) fn provider_target_spec(
         }
         (ResourceType::Ipc, "receive" | "stat") => Some(ProviderTargetSpec::Constant("ipc:self")),
         (ResourceType::Ipc, "discover") => Some(ProviderTargetSpec::Constant("ipc:namespace")),
+        (ResourceType::Ipc, "ask_user") => Some(ProviderTargetSpec::Constant("ipc:user")),
+        (ResourceType::Memory, "todo_read" | "todo_write") => {
+            Some(ProviderTargetSpec::Constant("todo:self"))
+        }
         (ResourceType::Memory, "store" | "query" | "stat") => {
             Some(ProviderTargetSpec::Constant("memory:self"))
         }
@@ -466,6 +471,69 @@ pub struct ResourceBrokerImpl {
     waiting: AtomicUsize,
     max_waiters: usize,
     require_gate_admission: bool,
+    /// Per-path policy for composite filesystem tools (`grep`, `glob`,
+    /// `apply_patch`). The kernel installs the syscall gate's MAC engine.
+    path_policy: std::sync::OnceLock<Arc<dyn crate::vfs::fileops::PathPolicy>>,
+    /// Operator configuration for `web_search` / `web_fetch`.
+    web: Arc<crate::web::WebToolsConfig>,
+}
+
+/// Longest a `run_command` may run; also the default. The container backend
+/// enforces the same ceiling itself.
+pub const MAX_PROCESS_TIMEOUT_SECS: u64 = 30;
+/// Largest stdout or stderr text returned from one command.
+pub const MAX_PROCESS_OUTPUT_BYTES: usize = 256 * 1024;
+
+/// Split the broker-level `timeout_secs` option from the parameters the
+/// process backend accepts. The timeout is clamped to
+/// `1..=MAX_PROCESS_TIMEOUT_SECS`.
+fn process_request(
+    parameters: &serde_json::Value,
+) -> Result<(serde_json::Value, std::time::Duration), ResourceError> {
+    let mut parameters = parameters.clone();
+    let timeout = match parameters
+        .as_object_mut()
+        .and_then(|object| object.remove("timeout_secs"))
+    {
+        None | Some(serde_json::Value::Null) => MAX_PROCESS_TIMEOUT_SECS,
+        Some(value) => value
+            .as_u64()
+            .ok_or_else(|| {
+                ResourceError::OperationFailed("'timeout_secs' must be a positive integer".into())
+            })?
+            .clamp(1, MAX_PROCESS_TIMEOUT_SECS),
+    };
+    Ok((parameters, std::time::Duration::from_secs(timeout)))
+}
+
+/// Normalize a process backend result to the stable `run_command` shape:
+/// `{exit_code, stdout, stderr, truncated, duration_ms}`.
+fn process_result(data: serde_json::Value, elapsed: std::time::Duration) -> serde_json::Value {
+    let mut truncated = false;
+    let mut stream = |name: &str| {
+        let text = data
+            .get(name)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        if text.len() <= MAX_PROCESS_OUTPUT_BYTES {
+            return text.to_string();
+        }
+        truncated = true;
+        let mut cut = MAX_PROCESS_OUTPUT_BYTES;
+        while !text.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        text[..cut].to_string()
+    };
+    let stdout = stream("stdout");
+    let stderr = stream("stderr");
+    serde_json::json!({
+        "exit_code": data.get("exit_code").cloned().unwrap_or(serde_json::Value::Null),
+        "stdout": stdout,
+        "stderr": stderr,
+        "truncated": truncated,
+        "duration_ms": u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
+    })
 }
 
 const PROVIDER_EXECUTION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
@@ -560,6 +628,16 @@ fn provider_join_result(result: ProviderJoinResult) -> Result<serde_json::Value,
     }
 }
 
+/// What a composite filesystem operation needs beyond the sandbox handle.
+struct CompositeFilesystem {
+    agent: AgentId,
+    /// The path argument exactly as the gate authorized it, before the
+    /// sandbox resolved it to a host path. Sub-paths are reported and
+    /// policy-checked in this form.
+    authorized_path: String,
+    policy: Option<Arc<dyn crate::vfs::fileops::PathPolicy>>,
+}
+
 /// Owns a capability-filesystem blocking task. The admission permit moves into
 /// the worker, so cancelling the broker future cannot make capacity available
 /// while host I/O is still running. Cancellation is cooperative because Rust
@@ -579,11 +657,31 @@ impl FilesystemTaskGuard {
         parameters: serde_json::Value,
         permit: OwnedSemaphorePermit,
         context: Option<WorkspaceRequest>,
+        composite: Option<CompositeFilesystem>,
     ) -> Self {
         let cancellation = CancellationToken::new();
         let worker_cancellation = cancellation.clone();
         let handle = tokio::task::spawn_blocking(move || {
             let _permit = permit;
+            if let Some(composite) = composite {
+                // Multi-file operations are composed from the sandbox's
+                // single-file primitives; see `vfs::fileops`.
+                let fs = crate::vfs::fileops::SandboxFs::new(
+                    manager.as_ref(),
+                    sandbox_id,
+                    composite.agent,
+                    composite.policy.as_deref(),
+                    &worker_cancellation,
+                );
+                return crate::vfs::fileops::execute(
+                    &fs,
+                    &operation,
+                    &composite.authorized_path,
+                    &parameters,
+                )
+                .map(|data| WorkspaceExecution { data, opened: None })
+                .map_err(ResourceError::OperationFailed);
+            }
             manager
                 .execute_filesystem_scoped(
                     sandbox_id,
@@ -689,7 +787,20 @@ impl ResourceBrokerImpl {
             waiting: AtomicUsize::new(0),
             max_waiters: 1024,
             require_gate_admission,
+            path_policy: std::sync::OnceLock::new(),
+            web: Arc::new(crate::web::WebToolsConfig::default()),
         }
+    }
+
+    /// Install the per-path policy consulted by composite filesystem tools.
+    /// Only the first installation takes effect.
+    pub(crate) fn set_path_policy(&self, policy: Arc<dyn crate::vfs::fileops::PathPolicy>) {
+        let _ = self.path_policy.set(policy);
+    }
+
+    /// Operator configuration for the web tools served by this broker.
+    pub fn web_config(&self) -> &Arc<crate::web::WebToolsConfig> {
+        &self.web
     }
 
     #[cfg(test)]
@@ -759,7 +870,23 @@ impl ResourceBrokerImpl {
                 .map_err(|_| ResourceError::OperationFailed("Sandbox denied".into()))?;
             Ok(Some((actual, isolation)))
         } else {
-            let action = Self::sandbox_action(request)?;
+            let action = if request.resource_type == ResourceType::Network
+                && request.operation == "search"
+            {
+                // `web_search` names no URL; the destination the sandbox must
+                // admit is the operator-configured search endpoint.
+                use crate::web::SearchBackend as _;
+                let (query, max_results) = crate::web::search_request(&request.parameters)
+                    .map_err(ResourceError::OperationFailed)?;
+                let url = self
+                    .web
+                    .search_backend()
+                    .and_then(|backend| backend.request_url(&query, max_results))
+                    .map_err(ResourceError::OperationFailed)?;
+                SandboxAction::NetworkAccess(url)
+            } else {
+                Self::sandbox_action(request)?
+            };
             if request.resource_type == ResourceType::Peripheral {
                 manager
                     .intercept_action_with_operator_grant(actual, &action, approval_satisfied)
@@ -1013,6 +1140,13 @@ impl ResourceBrokerImpl {
                     .take()
                     .expect("filesystem worker owns its admission permit"),
                 workspace_context.clone(),
+                (workspace_context.is_none()
+                    && crate::vfs::fileops::is_composite(&request.operation, &request.parameters))
+                .then(|| CompositeFilesystem {
+                    agent: request.agent_id,
+                    authorized_path: target.clone(),
+                    policy: self.path_policy.get().cloned(),
+                }),
             );
             match tokio::time::timeout(PROVIDER_EXECUTION_TIMEOUT, task.join()).await {
                 Ok(result) => {
@@ -1027,6 +1161,28 @@ impl ResourceBrokerImpl {
                     Err(ResourceError::Timeout)
                 }
             }
+        } else if request.resource_type == ResourceType::Network
+            && matches!(request.operation.as_str(), "fetch" | "search")
+        {
+            // Web tools are composed from policy-checked single GETs; every
+            // hop is admitted by the sandbox before it is requested.
+            let transport = crate::web::SandboxTransport {
+                manager: self.sandbox_manager.clone(),
+                sandbox: sandbox.clone(),
+            };
+            let web = Arc::clone(&self.web);
+            let work = async {
+                if request.operation == "search" {
+                    let backend = web.search_backend()?;
+                    crate::web::search(&backend, &transport, &request.parameters).await
+                } else {
+                    crate::web::fetch(&transport, &request.parameters).await
+                }
+            };
+            tokio::time::timeout(PROVIDER_EXECUTION_TIMEOUT, work)
+                .await
+                .unwrap_or_else(|_| Err("web request timed out".into()))
+                .map_err(ResourceError::OperationFailed)
         } else if let Some(sandbox_id) = capability_network {
             let manager = Arc::clone(
                 self.sandbox_manager
@@ -1048,15 +1204,18 @@ impl ResourceBrokerImpl {
                     .as_ref()
                     .expect("sandbox identity came from a sandbox manager"),
             );
-            tokio::time::timeout(
-                std::time::Duration::from_secs(30),
-                manager.execute_process(sandbox_id, &request.parameters),
-            )
-            .await
-            .unwrap_or(Err(crate::SandboxError::BoundaryViolation(
-                "container execution timed out".into(),
-            )))
-            .map_err(|error| ResourceError::OperationFailed(error.to_string()))
+            let (parameters, timeout) = process_request(&request.parameters)?;
+            let started = std::time::Instant::now();
+            tokio::time::timeout(timeout, manager.execute_process(sandbox_id, &parameters))
+                .await
+                .unwrap_or_else(|_| {
+                    Err(crate::SandboxError::BoundaryViolation(format!(
+                        "command timed out after {} seconds",
+                        timeout.as_secs()
+                    )))
+                })
+                .map(|data| process_result(data, started.elapsed()))
+                .map_err(|error| ResourceError::OperationFailed(error.to_string()))
         } else {
             let provider_cancellation = if request.resource_type == ResourceType::Peripheral {
                 gate_admission
@@ -1240,6 +1399,65 @@ impl ResourceProvider for RevocablePeripheralProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn process_timeout_is_stripped_and_clamped() {
+        let (parameters, timeout) =
+            process_request(&serde_json::json!({"command": "ls", "args": ["-l"]})).unwrap();
+        assert_eq!(
+            parameters,
+            serde_json::json!({"command": "ls", "args": ["-l"]})
+        );
+        assert_eq!(
+            timeout,
+            std::time::Duration::from_secs(MAX_PROCESS_TIMEOUT_SECS)
+        );
+
+        for (requested, expected) in [(0, 1), (5, 5), (3600, MAX_PROCESS_TIMEOUT_SECS)] {
+            let (parameters, timeout) =
+                process_request(&serde_json::json!({"command": "ls", "timeout_secs": requested}))
+                    .unwrap();
+            assert_eq!(parameters, serde_json::json!({"command": "ls"}));
+            assert_eq!(timeout, std::time::Duration::from_secs(expected));
+        }
+        assert!(
+            process_request(&serde_json::json!({"command": "ls", "timeout_secs": "soon"})).is_err()
+        );
+        assert!(
+            process_request(&serde_json::json!({"command": "ls", "timeout_secs": -1})).is_err()
+        );
+    }
+
+    #[test]
+    fn process_result_has_a_stable_shape_and_bounded_output() {
+        let result = process_result(
+            serde_json::json!({"exit_code": 2, "stdout": "out", "stderr": "err", "extra": 1}),
+            std::time::Duration::from_millis(1500),
+        );
+        assert_eq!(
+            result,
+            serde_json::json!({
+                "exit_code": 2,
+                "stdout": "out",
+                "stderr": "err",
+                "truncated": false,
+                "duration_ms": 1500
+            })
+        );
+
+        // Multi-byte output is cut on a character boundary.
+        let long = "é".repeat(MAX_PROCESS_OUTPUT_BYTES);
+        let result = process_result(
+            serde_json::json!({"stdout": long}),
+            std::time::Duration::ZERO,
+        );
+        assert_eq!(result["truncated"], true);
+        assert_eq!(result["exit_code"], serde_json::Value::Null);
+        assert_eq!(result["stderr"], "");
+        let stdout = result["stdout"].as_str().unwrap();
+        assert!(stdout.len() <= MAX_PROCESS_OUTPUT_BYTES);
+        assert!(stdout.chars().all(|character| character == 'é'));
+    }
     use crate::permissions::PermissionManager;
     use crate::sandbox::SandboxManagerImpl;
     use crate::{IsolationLevel, SandboxConfig};

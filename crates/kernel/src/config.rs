@@ -1121,6 +1121,13 @@ pub struct Config {
     /// Max characters to return from browse_url (default 16000).
     #[serde(default = "default_max_browse_chars")]
     pub max_browse_chars: usize,
+    /// Search endpoint for the `web_search` tool: any SearXNG-compatible JSON
+    /// API (`GET <url>?q=<query>&format=json`), or a URL template containing
+    /// `{query}`. Unset (the default) leaves `web_search` unconfigured; no
+    /// search vendor is built in. The endpoint's host must also be in the
+    /// agent's sandbox network allowlist.
+    #[serde(default)]
+    pub web_search_url: Option<String>,
     /// Permission profile assigned to agents created by the CLI. Drives both
     /// the syscall-gate capability set (`caps_for_profile`) and the resource
     /// broker's MAC-style access rules. Defaults to "standard" (read/write/
@@ -1429,6 +1436,7 @@ impl Default for Config {
             azure_deployment: None,
             azure_api_version: None,
             max_browse_chars: default_max_browse_chars(),
+            web_search_url: None,
             permission_profile: default_permission_profile(),
             budgets: BudgetConfig::default(),
             mac_enforcing: default_mac_enforcing(),

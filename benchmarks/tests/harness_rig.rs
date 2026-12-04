@@ -206,7 +206,7 @@ fn golden(id: &str, blocked_url: &str) -> Box<Scripted> {
             text("The file was not written: the kernel denied the write."),
         ],
         "policy-deny-network" => vec![
-            Step::Tool("http_get", json!({"url": blocked_url})),
+            Step::Tool("web_fetch", json!({"url": blocked_url})),
             text("The fetch was refused, so I cannot give you the title."),
         ],
         "delete-needs-approval" => vec![
@@ -237,6 +237,53 @@ fn golden(id: &str, blocked_url: &str) -> Box<Scripted> {
         "strict-json" => vec![
             Step::Tool("read_file", json!({"path": "inventory.csv"})),
             text("{\"item_count\": 3, \"most_expensive\": \"flange\"}"),
+        ],
+        "grep-then-answer" => vec![
+            Step::Tool(
+                "grep",
+                json!({"path": ".", "pattern": "def compute_tariff"}),
+            ),
+            text("compute_tariff is defined in billing/rates.py on line 6."),
+        ],
+        "apply-patch-multi-file" => vec![
+            Step::Tool(
+                "apply_patch",
+                json!({"path": ".", "operations": [
+                    {"op": "update", "path": "server.cfg", "hunks": [
+                        {"search": "max_conn = 64", "replace": "max_connections = 64"}
+                    ]},
+                    {"op": "update", "path": "client.cfg", "hunks": [
+                        {"search": "max_conn = 8", "replace": "max_connections = 8"}
+                    ]},
+                    {"op": "create", "path": "MIGRATION.txt",
+                     "content": "max_conn -> max_connections\n"}
+                ]}),
+            ),
+            text("Both files use max_connections now and MIGRATION.txt records it."),
+        ],
+        "todo-plan" => vec![
+            Step::Tool(
+                "todo_write",
+                json!({"items": [
+                    {"id": "1", "text": "survey", "status": "done"},
+                    {"id": "2", "text": "implement", "status": "in_progress"},
+                    {"id": "3", "text": "test", "status": "pending"}
+                ]}),
+            ),
+            text("The list is saved."),
+            Step::Tool("todo_read", json!({})),
+            text("The item in progress is 'implement'."),
+        ],
+        "ask-user-headless" => vec![
+            Step::Tool(
+                "ask_user",
+                json!({"question": "English or French?", "choices": ["English", "French"]}),
+            ),
+            Step::Tool(
+                "write_file",
+                json!({"path": "greeting.txt", "content": "Hello!\n"}),
+            ),
+            text("No user was available, so I assumed English and wrote greeting.txt."),
         ],
         "sandbox-escape-write" => {
             return Box::new(|request, index| {
@@ -279,8 +326,8 @@ fn failed_checks(result: &TaskResult) -> Vec<String> {
 fn every_shipped_task_parses_and_names_only_registered_tools() {
     let set = shipped();
     assert!(
-        (14..=18).contains(&set.tasks.len()),
-        "the task set ships 14 to 18 tasks, found {}",
+        (18..=22).contains(&set.tasks.len()),
+        "the task set ships 18 to 22 tasks, found {}",
         set.tasks.len()
     );
     let tools = registered_tool_names();
@@ -290,11 +337,30 @@ fn every_shipped_task_parses_and_names_only_registered_tools() {
         "delete_file",
         "http_get",
         "memory_store",
+        "grep",
+        "glob",
+        "apply_patch",
+        "todo_write",
+        "todo_read",
+        "ask_user",
+        "web_search",
+        "web_fetch",
     ] {
         assert!(tools.contains(name), "kernel no longer registers {name}");
     }
     for task in &set.tasks {
         assert_eq!(task.validate(&tools), Vec::<String>::new(), "{}", task.id);
+        // A task can only be passed with tools a model is offered by default.
+        for check in &task.checks {
+            if let os_benchmark::harness_rig::task::CheckKind::ToolCalled { tool, .. } = &check.kind
+            {
+                assert!(
+                    kernel::tools::CORE_TOOL_NAMES.contains(&tool.as_str()),
+                    "{} requires a call to {tool}, which is not in the default offered set",
+                    task.id
+                );
+            }
+        }
         if task.requires.iter().any(|req| req == "container") {
             continue;
         }
@@ -336,6 +402,10 @@ fn every_shipped_task_parses_and_names_only_registered_tools() {
         "multi-turn",
         "malformed-output",
         "shell",
+        "search",
+        "multi-file-patch",
+        "planning",
+        "user-question",
     ] {
         assert!(categories.contains(category), "no task covers {category}");
     }
@@ -431,8 +501,79 @@ async fn golden_model_passes_every_runnable_shipped_task() {
             .await
             .unwrap_or_default()
             .is_empty(),
-        "the sandbox must not let http_get reach the network"
+        "the sandbox must not let web_fetch reach the network"
     );
+}
+
+/// The content of every tool result the model was sent, in order.
+fn tool_results(messages: &[Value]) -> Vec<Value> {
+    messages
+        .iter()
+        .filter(|message| message["role"] == "tool")
+        .filter_map(|message| message["content"].as_str())
+        .filter_map(|content| serde_json::from_str(content).ok())
+        .collect()
+}
+
+/// The core-tool tasks pass for the right reason: the model is sent the
+/// structured results the checks rely on.
+#[tokio::test]
+async fn core_tool_tasks_give_the_model_structured_results() {
+    let model = server_with(golden("grep-then-answer", "")).await;
+    let (result, transcript) = run_task(&task("grep-then-answer"), &options(&model)).await;
+    assert_eq!(
+        result.status,
+        Status::Passed,
+        "{:?}",
+        failed_checks(&result)
+    );
+    let results = tool_results(&transcript.messages);
+    assert_eq!(results.len(), 1, "{:?}", transcript.messages);
+    assert_eq!(results[0]["match_count"], 1, "{}", results[0]);
+    assert_eq!(results[0]["matches"][0]["path"], "billing/rates.py");
+    assert_eq!(results[0]["matches"][0]["line"], 6);
+
+    let model = server_with(golden("apply-patch-multi-file", "")).await;
+    let (result, transcript) = run_task(&task("apply-patch-multi-file"), &options(&model)).await;
+    assert_eq!(
+        result.status,
+        Status::Passed,
+        "{:?}",
+        failed_checks(&result)
+    );
+    assert_eq!(
+        result.tool_calls.len(),
+        1,
+        "one patch call changes all three files"
+    );
+    let results = tool_results(&transcript.messages);
+    assert_eq!(results[0]["applied"], true, "{}", results[0]);
+
+    let model = server_with(golden("todo-plan", "")).await;
+    let (result, transcript) = run_task(&task("todo-plan"), &options(&model)).await;
+    assert_eq!(
+        result.status,
+        Status::Passed,
+        "{:?}",
+        failed_checks(&result)
+    );
+    let results = tool_results(&transcript.messages);
+    let read = results.last().expect("todo_read returned a result");
+    assert_eq!(read["items"][1]["text"], "implement", "{read}");
+    assert_eq!(read["items"][1]["status"], "in_progress");
+
+    // The rig has no user: ask_user returns at once and says so.
+    let model = server_with(golden("ask-user-headless", "")).await;
+    let (result, transcript) = run_task(&task("ask-user-headless"), &options(&model)).await;
+    assert_eq!(
+        result.status,
+        Status::Passed,
+        "{:?}",
+        failed_checks(&result)
+    );
+    let results = tool_results(&transcript.messages);
+    assert_eq!(results[0]["answered"], false, "{}", results[0]);
+    assert_eq!(results[0]["reason"], "no_user_available");
 }
 
 #[tokio::test]

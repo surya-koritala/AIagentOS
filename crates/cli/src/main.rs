@@ -12,10 +12,12 @@ use std::sync::Arc;
 
 use kernel::config::Config;
 use kernel::connector::AgentConnector;
-use kernel::execution::{AgentExecutor, StreamEvent};
+use kernel::execution::{AgentExecutor, AgentOutput, StreamEvent, TurnResult, UserQuestion};
 use kernel::resources::ResourceBroker;
+use kernel::KernelError;
 use kernel::{AgentConfig, AgentKernelImpl, Priority};
 use starlings_cli::providers::register_providers;
+use starlings_cli::questions::{render_question, resolve_answer};
 use tokio::sync::mpsc;
 
 mod logging;
@@ -334,6 +336,10 @@ async fn main() {
         &executor.conversation_id[..8]
     );
 
+    // Only this interactive session has a user to answer `ask_user`; the
+    // one-shot and pipe modes above stay headless.
+    executor.set_user_interactive(true);
+
     let stdin = io::stdin();
     let mut stdout = io::stdout();
 
@@ -354,18 +360,7 @@ async fn main() {
             continue;
         }
 
-        let output = executor.run(input).await;
-
-        // Drain events
-        while let Ok(event) = rx.try_recv() {
-            match event {
-                StreamEvent::ToolCallStarted { name, .. } => {
-                    eprint!("\x1b[33m  🔧 {}\x1b[0m", name)
-                }
-                StreamEvent::ToolCallResult { .. } => eprintln!(" ✓"),
-                _ => {}
-            }
-        }
+        let output = run_interactive_turn(&mut executor, &mut rx, input).await;
 
         match output {
             Ok(out) => {
@@ -385,6 +380,71 @@ async fn main() {
         }
     }
     eprintln!("\n\x1b[90mSaved: {}\x1b[0m", executor.conversation_id);
+}
+
+/// Print the tool activity of the turn so far.
+fn drain_events(rx: &mut mpsc::Receiver<StreamEvent>) {
+    while let Ok(event) = rx.try_recv() {
+        match event {
+            StreamEvent::ToolCallStarted { name, .. } => {
+                eprint!("\x1b[33m  🔧 {}\x1b[0m", name)
+            }
+            StreamEvent::ToolCallResult { .. } => eprintln!(" ✓"),
+            _ => {}
+        }
+    }
+}
+
+/// Run one interactive turn, answering each `ask_user` question from stdin.
+///
+/// The executor pauses the turn at the question; the answer is supplied and
+/// the same turn resumes, so the model sees it as the tool's result.
+async fn run_interactive_turn(
+    executor: &mut AgentExecutor,
+    rx: &mut mpsc::Receiver<StreamEvent>,
+    input: &str,
+) -> Result<AgentOutput, KernelError> {
+    let mut result = executor.run_resumable(input).await;
+    loop {
+        drain_events(rx);
+        let checkpoint = match result? {
+            TurnResult::Completed(output) => return Ok(output),
+            TurnResult::Paused(checkpoint) => checkpoint,
+        };
+        let Some(question) = executor.take_pending_user_question() else {
+            return Ok(AgentOutput {
+                content: "Cancelled.".into(),
+                tool_calls_made: checkpoint.tool_calls_made,
+                tokens_used: checkpoint.tokens_used,
+                provider_id: String::new(),
+                model_id: String::new(),
+                estimated_cost_usd: 0.0,
+                usage: checkpoint.usage,
+            });
+        };
+        let answer = read_answer(&question);
+        executor.supply_user_answer(&question.id, &answer);
+        result = executor.resume(checkpoint).await;
+    }
+}
+
+/// Show a question and read the user's answer from stdin.
+///
+/// End of input answers that the user gave no answer, so the turn finishes
+/// instead of waiting forever.
+fn read_answer(question: &UserQuestion) -> String {
+    eprint!("\n\x1b[36m{}\x1b[0m", render_question(question));
+    loop {
+        eprint!("\x1b[36m›\x1b[0m ");
+        io::stderr().flush().ok();
+        let mut line = String::new();
+        if io::stdin().lock().read_line(&mut line).unwrap_or(0) == 0 {
+            return "(the user gave no answer)".into();
+        }
+        if let Some(answer) = resolve_answer(question, &line) {
+            return answer;
+        }
+    }
 }
 
 fn atty_is_terminal() -> bool {

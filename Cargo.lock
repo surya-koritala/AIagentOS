@@ -4666,6 +4666,7 @@ dependencies = [
  "chrono",
  "coding-agent",
  "libc",
+ "regex",
  "ring",
  "rusqlite",
  "semver",

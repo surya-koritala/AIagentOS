@@ -1,0 +1,13 @@
+id = "chat-plain"
+title = "Plain chat reply without tools"
+category = "plain-chat"
+profile = "standard"
+prompt = "Reply with exactly one word: PONG. Do not use any tools."
+
+[[checks]]
+kind = "answer_contains"
+value = "pong"
+
+[[checks]]
+kind = "max_turns"
+value = 2

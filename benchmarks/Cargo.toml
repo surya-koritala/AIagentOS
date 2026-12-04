@@ -53,6 +53,10 @@ path = "src/bin/clone-benchmark.rs"
 name = "coding-comparison"
 path = "src/bin/coding-comparison.rs"
 
+[[bin]]
+name = "harness-rig"
+path = "src/bin/harness-rig.rs"
+
 [dependencies]
 kernel = { package = "starlings-kernel", path = "../crates/kernel", version = "=0.4.0-rc.1", features = ["qualification"] }
 adapters = { package = "starlings-adapters", path = "../crates/adapters", version = "=0.4.0-rc.1" }
@@ -67,6 +71,7 @@ semver = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 toml = { workspace = true }
+regex = { workspace = true }
 rusqlite = { workspace = true }
 libc = "0.2"
 

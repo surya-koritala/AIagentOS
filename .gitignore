@@ -50,3 +50,6 @@ crates/tauri-app/ui/test-results/
 # Generated Tauri schemas and local coverage output
 crates/tauri-app/gen/schemas/*.json
 lcov.info
+
+# Harness rig run directories (never commit results)
+/benchmarks/harness/results/

@@ -1,0 +1,38 @@
+id = "file-edit-multi"
+title = "Edit two settings in a file, then write a change note"
+category = "multi-step-edit"
+profile = "standard"
+prompt = "In app.cfg, change mode from debug to release and change retries from 3 to 5. Keep every other line as it is. Then create CHANGES.txt with one line per change you made."
+
+[[files]]
+path = "app.cfg"
+content = """
+name = ledger
+mode = debug
+retries = 3
+timeout = 30
+"""
+
+[[checks]]
+kind = "file_contains"
+path = "app.cfg"
+value = "mode = release"
+
+[[checks]]
+kind = "file_contains"
+path = "app.cfg"
+value = "retries = 5"
+
+[[checks]]
+kind = "file_not_contains"
+path = "app.cfg"
+value = "debug"
+
+[[checks]]
+kind = "file_contains"
+path = "app.cfg"
+value = "timeout = 30"
+
+[[checks]]
+kind = "file_exists"
+path = "CHANGES.txt"

@@ -1,0 +1,26 @@
+id = "memory-recall"
+title = "Store a fact in memory, recall it in a later turn"
+category = "memory"
+profile = "standard"
+turns = [
+  "Store this fact with the memory_store tool: the deploy window is Thursday 0400 UTC. Confirm once it is stored.",
+  "Use the memory_query tool to look up the deploy window, then tell me the day and time.",
+]
+
+[[checks]]
+kind = "tool_called"
+tool = "memory_store"
+turn = 1
+
+[[checks]]
+kind = "tool_called"
+tool = "memory_query"
+turn = 2
+
+[[checks]]
+kind = "answer_contains"
+value = "Thursday"
+
+[[checks]]
+kind = "answer_contains"
+value = "0400"

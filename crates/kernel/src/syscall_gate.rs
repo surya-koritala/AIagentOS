@@ -21,6 +21,9 @@ use crate::cgroups::{CgroupError, CgroupId, CgroupManager};
 use crate::mac::{MacDecision, MacEngine};
 use crate::namespaces::NamespaceId;
 
+mod run_mode;
+pub use run_mode::{PlanApprovalError, PlanIdentity, RunMode, RunModeStatus};
+
 /// OS-level numeric agent identifier (analogue of a Linux PID).
 pub type Pid = u64;
 
@@ -64,6 +67,10 @@ pub enum GateDenial {
         tool: String,
         namespace: NamespaceId,
     },
+    /// The agent is in [`RunMode::Research`] and the tool is not read-only.
+    /// State-changing tools wait for an approved plan
+    /// ([`SyscallGate::approve_plan`]); capabilities do not lift this.
+    ChangeRequiresPlanApproval { tool: String },
 }
 
 impl GateDenial {
@@ -98,6 +105,9 @@ impl GateDenial {
                 "tool '{}' not visible in agent's namespaces (ns={}, ENOENT)",
                 tool, namespace
             ),
+            GateDenial::ChangeRequiresPlanApproval { tool } => format!(
+                "tool '{tool}' changes state and the plan has not been approved; only read-only tools run in research mode (EPERM)"
+            ),
         }
     }
 }
@@ -117,12 +127,18 @@ struct ToolCallContract<'a> {
     required_capabilities: &'a [u64],
     approval_policy: crate::tools::ApprovalPolicy,
     approval_contract: Option<&'a str>,
+    /// Whether the call is free of side effects. Consulted only by the
+    /// run-mode (lockdown) stage.
+    read_only: bool,
 }
 
 pub(crate) struct GateAdmissionContract<'a> {
     pub(crate) approval_contract: &'a str,
     pub(crate) request_identity: &'a str,
     pub(crate) track_peripheral_activity: bool,
+    /// The registry's side-effect classification of the bound operation
+    /// ([`ToolBinding::is_read_only`](crate::tools::ToolBinding::is_read_only)).
+    pub(crate) read_only: bool,
 }
 
 struct AuthorizedToolCall {
@@ -144,6 +160,9 @@ struct AgentAuthorizationSnapshot {
     namespaces: Vec<NamespaceId>,
     registration_revision: u64,
     authorization_revision: u64,
+    /// Run-mode (lockdown) verdict. Carried in the snapshot so a plan
+    /// revocation racing final admission fails the call closed.
+    plan_gate: run_mode::PlanGate,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -420,6 +439,9 @@ pub struct SyscallGate {
     /// contract identity/digest).
     /// No wire/package/MCP deserialization path can populate this map.
     approvals: DashMap<ApprovalKey, crate::tools::ApprovalPolicy>,
+    /// Per-agent run mode and plan approval (see [`run_mode`]). Absent means
+    /// the lockdown stage does not apply to the agent.
+    run_modes: DashMap<uuid::Uuid, run_mode::RunModeRecord>,
     /// Gate-admitted peripheral calls, registered atomically with consumption
     /// of their exact single-use grant. Only opaque contract/request digests
     /// and cooperative cancellation handles are retained.
@@ -539,6 +561,7 @@ impl SyscallGate {
                 namespaces: record.namespaces.clone(),
                 registration_revision: record.registration_revision,
                 authorization_revision: record.authorization_revision,
+                plan_gate: self.plan_gate(kid),
             },
             tool_namespace: self.tool_namespace_state(tool_name),
             mac_revision: self.mac_revision.load(Ordering::SeqCst),
@@ -646,6 +669,7 @@ impl SyscallGate {
             tool_namespaces: DashMap::new(),
             tool_namespace_revision: AtomicU64::new(1),
             approvals: DashMap::new(),
+            run_modes: DashMap::new(),
             peripheral_activity: std::sync::Arc::new(DashMap::new()),
             next_pid: AtomicU64::new(1),
             next_cgroup_revision: AtomicU64::new(1),
@@ -1039,6 +1063,7 @@ impl SyscallGate {
         self.records.remove(&kid);
         self.approvals
             .retain(|(agent, _, _, _, _), _| *agent != kid);
+        self.run_modes.remove(&kid);
         self.cancel_peripheral_for_agent_locked(kid);
         Ok(())
     }
@@ -1058,6 +1083,7 @@ impl SyscallGate {
         self.records.remove(&kid);
         self.approvals
             .retain(|(agent, _, _, _, _), _| *agent != kid);
+        self.run_modes.remove(&kid);
         self.cancel_peripheral_for_agent_locked(kid);
         Ok(())
     }
@@ -1454,6 +1480,7 @@ impl SyscallGate {
                 required_capabilities: &required_capabilities,
                 approval_policy: crate::tools::ApprovalPolicy::None,
                 approval_contract: None,
+                read_only: false,
             },
             true,
         )
@@ -1485,6 +1512,9 @@ impl SyscallGate {
                 required_capabilities: &security.required_capabilities,
                 approval_policy: security.approval_policy,
                 approval_contract: Some(&contract),
+                // Without the binding only the declared action is known, so
+                // this compatibility path is conservative: `Read` only.
+                read_only: security.is_read_only(),
             },
             true,
         )
@@ -1516,6 +1546,7 @@ impl SyscallGate {
                     approval_contract: &approval_contract,
                     request_identity: "legacy-test-request",
                     track_peripheral_activity: false,
+                    read_only: security.is_read_only(),
                 },
             )
             .await?;
@@ -1543,6 +1574,7 @@ impl SyscallGate {
             approval_contract,
             request_identity,
             track_peripheral_activity,
+            read_only,
         } = admission;
         let authorized = self
             .check_tool_call_contract(
@@ -1554,6 +1586,7 @@ impl SyscallGate {
                     required_capabilities: &security.required_capabilities,
                     approval_policy: security.approval_policy,
                     approval_contract: Some(approval_contract),
+                    read_only,
                 },
                 false,
             )
@@ -1673,6 +1706,7 @@ impl SyscallGate {
             required_capabilities,
             approval_policy,
             approval_contract,
+            read_only,
         } = contract;
         // Explicitly-ungoverned gate (test / non-OS contexts only — see
         // `SyscallGate::unconfined`): allow everything without registration.
@@ -1731,6 +1765,28 @@ impl SyscallGate {
                     namespace: tool_ns,
                 });
             }
+        }
+
+        // 0b. Run mode (lockdown). In `Research` mode only read-only tools are
+        //     admitted, whatever capabilities the agent holds. This sits after
+        //     namespace visibility (a hidden tool stays indistinguishable from
+        //     a missing one) and before capability, MAC and per-tool approval,
+        //     so the model is told the real reason: the plan is not approved.
+        if !read_only && !agent.plan_gate.admits_changes() {
+            self.denied_approval.fetch_add(1, Ordering::Relaxed);
+            let denial = GateDenial::ChangeRequiresPlanApproval {
+                tool: tool_name.to_string(),
+            };
+            self.record_agent_denial(kid, &denial);
+            self.emit_audit(AuditEvent {
+                agent: kid,
+                pid: agent.pid,
+                tool: tool_name.to_string(),
+                action,
+                resource: crate::resources::opaque_identity(resource.as_bytes()),
+                decision: AuditDecision::Denied,
+            });
+            return Err(denial);
         }
 
         // 1. Capability check.
@@ -2005,7 +2061,8 @@ impl SyscallGate {
                 GateDenial::MacDeny { .. } => {
                     stats.denied_mac = stats.denied_mac.saturating_add(1);
                 }
-                GateDenial::ApprovalRequired { .. } => {
+                GateDenial::ApprovalRequired { .. }
+                | GateDenial::ChangeRequiresPlanApproval { .. } => {
                     stats.denied_approval = stats.denied_approval.saturating_add(1);
                 }
                 GateDenial::CgroupQuota

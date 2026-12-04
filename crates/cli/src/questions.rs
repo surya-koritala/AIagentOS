@@ -48,6 +48,7 @@ mod tests {
             id: "q1".into(),
             question: "Which database?".into(),
             choices: choices.iter().map(|choice| choice.to_string()).collect(),
+            ..UserQuestion::default()
         }
     }
 

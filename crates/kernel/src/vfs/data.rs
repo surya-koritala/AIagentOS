@@ -207,6 +207,14 @@ impl ResourceProvider for MemoryResourceProvider {
                 json!({"value":self.context.kv_get_bounded(agent, key.expect("validated key"), MAX_KV_VALUE_BYTES).map_err(storage_error)?}),
             ),
             "kv_put" => {
+                // Session documents and orchestration state are written by the
+                // orchestrator through the kernel, never by an agent tool.
+                if key
+                    .expect("validated key")
+                    .starts_with(crate::supervisor::SESSION_KV_PREFIX)
+                {
+                    return Err(failed("invalid or reserved KV key"));
+                }
                 let value = text(parameters, "value", MAX_KV_VALUE_BYTES)?;
                 self.context
                     .kv_put(agent, key.expect("validated key"), value)

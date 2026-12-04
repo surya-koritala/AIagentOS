@@ -62,6 +62,7 @@ mod schema;
 pub mod seccomp;
 pub mod storage;
 pub mod storage_encryption;
+pub mod supervisor;
 pub mod syscall_gate;
 pub mod syscall_server;
 pub mod sysctl;
@@ -769,6 +770,8 @@ impl ResourceProvider for IpcResourceProvider {
             "complete_delegation".into(),
             "discover".into(),
             "ask_user".into(),
+            "ask_parent".into(),
+            "spawn_agent".into(),
         ]
     }
     async fn execute(
@@ -924,6 +927,19 @@ impl ResourceProvider for IpcResourceProvider {
                     "guidance": "No user is available to answer in this session. Do not ask again. Continue with the most reasonable assumption and state the assumption explicitly in your final answer.",
                 }))
             }
+            // Reached only when no supervisor is attached to the agent: a
+            // supervised turn pauses in the executor and the supervisor
+            // supplies the result (see `supervisor.rs`).
+            "ask_parent" => Ok(serde_json::json!({
+                "answered": false,
+                "reason": "no_parent_available",
+                "guidance": "No parent agent is attached to this session. Do not ask again. Continue with the most reasonable assumption and state the assumption explicitly in your final answer.",
+            })),
+            "spawn_agent" => Ok(serde_json::json!({
+                "spawned": false,
+                "reason": "no_orchestrator_attached",
+                "guidance": "Sub-agents are not available in this session. Do the task yourself.",
+            })),
             _ => Err(ResourceError::OperationFailed(format!(
                 "Unknown IPC op: {operation}"
             ))),
@@ -1238,6 +1254,8 @@ pub struct AgentKernelImpl {
     user_interactive: std::sync::atomic::AtomicBool,
     /// `ask_user` questions whose turns are paused waiting for an answer.
     pending_user_questions: DashMap<AgentId, PendingUserQuestion>,
+    /// Agents with a supervising orchestrator attached (see `supervisor.rs`).
+    supervised_agents: dashmap::DashSet<AgentId>,
     pub(crate) lifecycle_counters: crate::metrics::LifecycleCounters,
     /// Stable, bounded-cardinality request outcomes and latency. Correlation
     /// identifiers remain in trace spans and never become metric labels.
@@ -1775,6 +1793,7 @@ impl AgentKernelImpl {
             active_requests: DashMap::new(),
             user_interactive: std::sync::atomic::AtomicBool::new(false),
             pending_user_questions: DashMap::new(),
+            supervised_agents: dashmap::DashSet::new(),
             lifecycle_counters: crate::metrics::LifecycleCounters::default(),
             request_telemetry: crate::telemetry::RequestTelemetry::default(),
             background_task_panics: std::sync::atomic::AtomicU64::new(0),
@@ -2815,6 +2834,7 @@ impl AgentKernelImpl {
             if state == AgentState::Paused {
                 self.scheduler.set_paused(p.id);
             }
+            self.restore_run_mode(p.id);
             let _ = self.event_tx.send(KernelEvent::AgentCreated(p.id));
             restored.push(p.id);
         }
@@ -5235,6 +5255,7 @@ impl AgentKernelImpl {
         };
         self.scheduler.set_running(agent_id);
         executor.set_user_interactive(self.user_interactive());
+        executor.set_supervised(self.is_supervised(agent_id));
         let baseline = stored.checkpoint.clone();
         let run_result = executor.resume(stored.checkpoint).await;
         self.active_cancellations.remove(&agent_id);
@@ -5907,6 +5928,7 @@ impl AgentKernelImpl {
         // the turn errors.
         self.scheduler.set_running(agent_id);
         executor.set_user_interactive(self.user_interactive());
+        executor.set_supervised(self.is_supervised(agent_id));
         let run_result = executor.run_resumable(message).await;
         executor.clear_event_channel();
         drop(registration);

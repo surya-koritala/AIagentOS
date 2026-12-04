@@ -1007,6 +1007,71 @@ async fn secret_entry_needs_approval_and_is_redacted() {
         .all(|entry| !entry.description.contains(secret)));
 }
 
+/// A model's secret entry, approved by the user at the approval pause, runs
+/// with the text the model sent. The pause shows observers a digest in place
+/// of the text; the grant must still be for the real call, or the approved
+/// call is refused again as unapproved.
+#[tokio::test]
+async fn an_approved_secret_entry_from_a_model_turn_is_performed() {
+    use crate::skills::{text, tool_call, ScriptedAdapter};
+    use kernel::conversation::AgentInteraction;
+    use kernel::execution::{ToolApprovalDecision, TOOL_APPROVAL_PAUSE};
+
+    let (kernel, agent, site) = kernel_with_browser("standard").await;
+    let snapshot = open_home(&kernel, agent).await;
+    let password = ref_of(&snapshot, "textbox", "Password");
+    let secret = "hunter2-correct-horse";
+    let script = std::collections::VecDeque::from([
+        tool_call(
+            "call-1",
+            "browser_type",
+            serde_json::json!({"ref": password, "text": secret}),
+        ),
+        text("typed"),
+    ]);
+    kernel
+        .register_provider(Arc::new(ScriptedAdapter {
+            id: "stub".into(),
+            script: Arc::new(Mutex::new(script)),
+            seen: Arc::default(),
+        }))
+        .expect("provider");
+    kernel.set_agent_interaction(
+        agent,
+        AgentInteraction {
+            tool_approvals: true,
+            ..AgentInteraction::default()
+        },
+    );
+
+    kernel.send_message(agent, "sign in").await.expect("turn");
+    let question = kernel
+        .pending_user_question(agent)
+        .expect("the turn paused for approval");
+    assert_eq!(question.tool, TOOL_APPROVAL_PAUSE);
+    assert_eq!(question.target_tool, "browser_type");
+    assert!(!question.arguments.contains(secret), "{question:?}");
+    assert!(site.logged().iter().all(|line| !line.contains(secret)));
+
+    let output = kernel
+        .answer_tool_approval(
+            agent,
+            &question.id,
+            ToolApprovalDecision::Approved,
+            ApprovalPolicy::User,
+            None,
+        )
+        .await
+        .expect("resumed turn");
+    assert_eq!(output.content, "typed");
+    assert!(
+        site.logged()
+            .contains(&format!("type Password {secret} submit=false")),
+        "{:?}",
+        site.logged()
+    );
+}
+
 #[tokio::test]
 async fn snapshot_is_bounded_and_refs_are_stable() {
     let (kernel, agent, site) = kernel_with_browser("standard").await;

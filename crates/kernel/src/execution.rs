@@ -1443,6 +1443,18 @@ impl AgentExecutor {
             .insert(call_id.to_string(), decision);
     }
 
+    /// The arguments the model sent for a call the paused turn left open.
+    ///
+    /// An approval must be granted for these, not for the masked text shown
+    /// to observers: the gate matches a grant against the digest of the
+    /// arguments the call is made with.
+    pub fn pending_call_arguments(&self, call_id: &str) -> Option<serde_json::Value> {
+        self.pending_tool_calls()
+            .into_iter()
+            .find(|call| call.id == call_id)
+            .map(|call| call.arguments)
+    }
+
     /// Close the tool calls a paused turn left open, so the conversation is
     /// well formed for the next turn, and persist it. Used when a pause is
     /// abandoned instead of answered.

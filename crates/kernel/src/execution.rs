@@ -53,6 +53,16 @@ pub enum StreamEvent {
     /// the conversation as a user message and will be seen by the next model
     /// call.
     SteeringApplied { message: String },
+    /// The model asked the user a question through the `ask_user` tool and
+    /// the turn is pausing until it is answered (see
+    /// [`AgentKernelImpl::answer_user_question`](crate::AgentKernelImpl::answer_user_question)).
+    /// `id` identifies the question when answering. Emitted only for
+    /// interactive turns; a headless turn answers the tool itself.
+    UserQuestion {
+        id: String,
+        question: String,
+        choices: Vec<String>,
+    },
     /// Execution complete.
     Done(AgentOutput),
     /// Execution was cancelled.
@@ -72,6 +82,20 @@ pub enum StreamEvent {
     /// An error occurred.
     Error(String),
 }
+
+/// A question the model put to the user with the `ask_user` tool.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct UserQuestion {
+    /// Identifier to pass back with the answer (the tool call id).
+    pub id: String,
+    /// The question text.
+    pub question: String,
+    /// Suggested answers, possibly empty. The user may answer freely.
+    pub choices: Vec<String>,
+}
+
+/// Longest answer accepted for a user question, in bytes.
+pub const MAX_USER_ANSWER_BYTES: usize = 16 * 1024;
 
 /// How the syscall gate ruled on one tool call.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -397,6 +421,13 @@ pub struct AgentExecutor {
     summarize_on_budget_stop: bool,
     /// User messages queued for the running turn.
     steering: SteeringHandle,
+    /// Whether a user is attached who can answer `ask_user` questions. When
+    /// false (the default) the tool answers that nobody is available.
+    user_interactive: bool,
+    /// Answers supplied for paused `ask_user` calls, keyed by tool call id.
+    user_answers: std::collections::HashMap<String, String>,
+    /// The question the current pause is waiting on, until the kernel takes it.
+    pending_user_question: Option<UserQuestion>,
     messages: Vec<StandardMessage>,
     cancel_token: CancellationToken,
     event_tx: Option<mpsc::Sender<StreamEvent>>,
@@ -461,6 +492,9 @@ impl AgentExecutor {
             max_malformed_tool_calls: DEFAULT_MAX_MALFORMED_TOOL_CALLS,
             summarize_on_budget_stop: true,
             steering: SteeringHandle::default(),
+            user_interactive: false,
+            user_answers: std::collections::HashMap::new(),
+            pending_user_question: None,
             messages: vec![StandardMessage::system(&system_prompt)],
             cancel_token: CancellationToken::new(),
             event_tx: None,
@@ -900,6 +934,75 @@ impl AgentExecutor {
         self.event_tx = Some(tx);
     }
 
+    /// Declare whether a user is attached who can answer `ask_user`
+    /// questions. Interactive turns pause on the question; headless turns get
+    /// a tool result saying nobody is available.
+    pub fn set_user_interactive(&mut self, interactive: bool) {
+        self.user_interactive = interactive;
+    }
+
+    /// Record the user's answer to a paused `ask_user` call. The answer
+    /// becomes that call's tool result when the turn is resumed.
+    pub fn supply_user_answer(&mut self, question_id: &str, answer: &str) {
+        self.user_answers
+            .insert(question_id.to_string(), answer.to_string());
+    }
+
+    /// Take the question the last pause is waiting on, if that pause was
+    /// caused by `ask_user`.
+    pub fn take_pending_user_question(&mut self) -> Option<UserQuestion> {
+        self.pending_user_question.take()
+    }
+
+    /// Decide whether `tool_call` is an `ask_user` call this turn must pause
+    /// on: a user is attached, no answer has been supplied yet, and the gate
+    /// admits the call. Anything else falls through to normal execution, which
+    /// reports a denial or answers headlessly.
+    async fn user_question_to_ask(
+        &self,
+        tool_call: &crate::connector::ToolCall,
+    ) -> Option<UserQuestion> {
+        if !self.user_interactive
+            || self.user_answers.contains_key(&tool_call.id)
+            || !self.tool_registry.is_user_question_tool(&tool_call.name)
+        {
+            return None;
+        }
+        let question = tool_call
+            .arguments
+            .get("question")
+            .and_then(|value| value.as_str())
+            .map(str::trim)
+            .filter(|question| !question.is_empty())?;
+        // The question is only surfaced once the gate has admitted the call.
+        let (_prepared, _slot) = self
+            .tool_registry
+            .authorize_and_acquire_call(
+                &self.syscall_gate,
+                self.agent_id,
+                &tool_call.name,
+                &tool_call.arguments,
+            )
+            .await
+            .ok()?;
+        let choices = tool_call
+            .arguments
+            .get("choices")
+            .and_then(|value| value.as_array())
+            .map(|choices| {
+                choices
+                    .iter()
+                    .filter_map(|choice| choice.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        Some(UserQuestion {
+            id: tool_call.id.clone(),
+            question: question.to_string(),
+            choices,
+        })
+    }
+
     /// Remove the current event channel after a request-scoped stream ends.
     pub fn clear_event_channel(&mut self) {
         self.event_tx = None;
@@ -1332,6 +1435,20 @@ impl AgentExecutor {
                 self.messages
                     .push(StandardMessage::tool_result(&tool_call.id, &result));
                 continue;
+            }
+
+            // `ask_user` with a user attached: surface the question and pause
+            // the turn at this tool boundary. The call stays pending in the
+            // checkpoint and is executed, with the answer, on resume.
+            if let Some(question) = self.user_question_to_ask(tool_call).await {
+                self.emit(StreamEvent::UserQuestion {
+                    id: question.id.clone(),
+                    question: question.question.clone(),
+                    choices: question.choices.clone(),
+                })
+                .await;
+                self.pending_user_question = Some(question);
+                return Ok(BatchOutcome::Paused(Box::new(self.pause(turn).await)));
             }
 
             turn.tool_calls_made += 1;
@@ -1940,6 +2057,17 @@ impl AgentExecutor {
             }
         };
 
+        // A resumed `ask_user` call: the gate has admitted it, and the user's
+        // answer is the tool result.
+        if prepared_tool.request.resource_type == crate::resources::ResourceType::Ipc
+            && prepared_tool.request.operation == "ask_user"
+        {
+            if let Some(answer) = self.user_answers.get(&tool_call.id) {
+                let result = serde_json::json!({"answered": true, "answer": answer}).to_string();
+                return (result, ToolGateDecision::Allowed);
+            }
+        }
+
         let result = match self.resource_broker.execute(prepared_tool.request).await {
             Ok(resp) if resp.success => serde_json::to_string(&resp.data).unwrap_or_default(),
             Ok(resp) => {
@@ -2358,7 +2486,11 @@ mod tests {
             visible_names.contains(&"write_file"),
             "visible global tools should remain useful recovery suggestions: {missing}"
         );
-        assert!(visible_names.contains(&"read_file_bytes"));
+        assert!(visible_names.contains(&"list_directory"));
+        assert!(
+            !visible_names.contains(&"read_file_bytes"),
+            "non-core built-ins are callable but not suggested: {missing}"
+        );
     }
 
     // Regression guard for the CLI wiring fix: once a syscall gate is installed
@@ -3579,6 +3711,7 @@ content: "I'll read it.\n```json\n{\"tool\": \"read_file\", \"arguments\": {\"pa
     #[tokio::test]
     async fn provider_usage_cannot_refund_below_the_structural_prompt_floor() {
         let registry = Arc::new(ToolRegistry::new());
+        registry.set_offer_all_builtin_tools(true);
         let user_message = "high-entropy:".to_string() + &"A1!z9$".repeat(400);
         let prompt = vec![
             StandardMessage::system("system"),
@@ -3650,6 +3783,7 @@ content: "I'll read it.\n```json\n{\"tool\": \"read_file\", \"arguments\": {\"pa
     async fn output_allowance_is_reserved_before_io_and_forwarded_to_session() {
         let user_message = "reserve completion room";
         let registry = Arc::new(ToolRegistry::new());
+        registry.set_offer_all_builtin_tools(true);
         let prompt = vec![
             StandardMessage::system("system"),
             StandardMessage::user(user_message),
@@ -4302,6 +4436,7 @@ content: "This is a very long response that exceeds one hundred characters in le
         });
         let broker = mock_broker();
         let registry = Arc::new(ToolRegistry::new());
+        registry.set_offer_all_builtin_tools(true);
         let context_budget =
             AgentExecutor::conservative_tool_tokens(&registry.definitions()).saturating_add(300);
 
@@ -5236,5 +5371,125 @@ content: "This is a very long response that exceeds one hundred characters in le
         assert!(!serde_json::to_string(&usage)
             .unwrap()
             .contains("malformed_tool_calls"));
+    }
+
+    fn ask_user_response(id: &str) -> LlmResponse {
+        LlmResponse {
+            provider_metadata: None,
+            content: String::new(),
+            finish_reason: Some("tool_calls".into()),
+            tokens_used: 1,
+            usage: LlmUsage::reported(0, 1, 0),
+            tool_calls: vec![ToolCall {
+                id: id.into(),
+                name: "ask_user".into(),
+                arguments: serde_json::json!({
+                    "question": "Which database?",
+                    "choices": ["postgres", "sqlite"]
+                }),
+                malformed: None,
+            }],
+        }
+    }
+
+    /// An interactive `ask_user` call pauses the turn with the call pending,
+    /// surfaces the question, and — once answered — resumes with the answer as
+    /// the tool result. The call is counted and executed exactly once.
+    #[tokio::test]
+    async fn ask_user_pauses_the_turn_and_resumes_with_the_answer() {
+        let agent_id = uuid::Uuid::new_v4();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut executor = AgentExecutor::new_unconfined(
+            agent_id,
+            Box::new(SequencedSession {
+                responses: vec![ask_user_response("q1"), content_response("using sqlite")],
+                calls: calls.clone(),
+                id: "mock".into(),
+            }),
+            mock_broker(),
+            Arc::new(ToolRegistry::with_default_toolset()),
+            mock_context_manager(),
+            "system".into(),
+        );
+        executor.set_user_interactive(true);
+        let (tx, mut rx) = mpsc::channel(64);
+        executor.set_event_channel(tx);
+
+        let checkpoint = match executor.run_resumable("set up storage").await.unwrap() {
+            TurnResult::Paused(checkpoint) => checkpoint,
+            TurnResult::Completed(_) => panic!("an interactive ask_user must pause the turn"),
+        };
+        assert_eq!(
+            checkpoint.tool_calls_made, 0,
+            "the question has not run yet"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let question = executor
+            .take_pending_user_question()
+            .expect("the pause carries the question");
+        assert_eq!(question.id, "q1");
+        assert_eq!(question.question, "Which database?");
+        assert_eq!(question.choices, vec!["postgres", "sqlite"]);
+        assert!(executor.take_pending_user_question().is_none());
+        assert_eq!(executor.pending_tool_calls().len(), 1);
+
+        let mut asked = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            if let StreamEvent::UserQuestion {
+                id,
+                question,
+                choices,
+            } = event
+            {
+                asked.push((id, question, choices.len()));
+            }
+        }
+        assert_eq!(
+            asked,
+            vec![("q1".to_string(), "Which database?".to_string(), 2)]
+        );
+
+        executor.supply_user_answer("q1", "sqlite");
+        let output = match executor.resume(checkpoint).await.unwrap() {
+            TurnResult::Completed(output) => output,
+            TurnResult::Paused(_) => panic!("an answered question must not pause again"),
+        };
+        assert_eq!(output.content, "using sqlite");
+        assert_eq!(output.tool_calls_made, 1);
+        let answer = executor
+            .messages()
+            .iter()
+            .find(|message| message.tool_call_id.as_deref() == Some("q1"))
+            .expect("the answer is the tool result");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&answer.content).unwrap(),
+            serde_json::json!({"answered": true, "answer": "sqlite"})
+        );
+        assert!(executor.pending_tool_calls().is_empty());
+    }
+
+    /// Without an attached user the executor does not pause: the call goes to
+    /// the provider like any other tool.
+    #[tokio::test]
+    async fn ask_user_does_not_pause_a_headless_turn() {
+        let mut executor = AgentExecutor::new_unconfined(
+            uuid::Uuid::new_v4(),
+            Box::new(SequencedSession {
+                responses: vec![ask_user_response("q1"), content_response("assumed sqlite")],
+                calls: Arc::new(AtomicUsize::new(0)),
+                id: "mock".into(),
+            }),
+            mock_broker(),
+            Arc::new(ToolRegistry::with_default_toolset()),
+            mock_context_manager(),
+            "system".into(),
+        );
+        let output = match executor.run_resumable("set up storage").await.unwrap() {
+            TurnResult::Completed(output) => output,
+            TurnResult::Paused(_) => panic!("a headless turn must not pause for ask_user"),
+        };
+        assert_eq!(output.content, "assumed sqlite");
+        assert_eq!(output.tool_calls_made, 1);
+        assert!(executor.take_pending_user_question().is_none());
     }
 }

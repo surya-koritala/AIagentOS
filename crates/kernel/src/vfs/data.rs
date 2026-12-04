@@ -12,6 +12,80 @@ pub const MAX_DATA_ENTRIES: usize = 256;
 pub const MAX_FACT_BYTES: usize = 64 * 1024;
 pub const MAX_MEMORY_QUERY_BYTES: usize = 4096;
 
+/// Durable per-agent KV key holding the agent's todo list (its working plan).
+/// It lives in the same store as the agent's other KV data, so it is restored
+/// with the agent after a restart.
+pub const TODO_KV_KEY: &str = "todo:list";
+/// Most items in one todo list.
+pub const MAX_TODO_ITEMS: usize = 100;
+/// Longest todo item text, in bytes.
+pub const MAX_TODO_TEXT_BYTES: usize = 2_000;
+/// Longest todo item id, in bytes.
+pub const MAX_TODO_ID_BYTES: usize = 64;
+
+/// State of one todo item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TodoStatus {
+    /// Not started.
+    Pending,
+    /// Being worked on.
+    InProgress,
+    /// Finished.
+    Done,
+}
+
+/// One entry of an agent's todo list.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TodoItem {
+    /// Caller-chosen identifier, unique within the list.
+    pub id: String,
+    /// What is to be done.
+    pub text: String,
+    /// Current state.
+    pub status: TodoStatus,
+}
+
+fn validated_todo_items(items: Option<&Value>) -> Result<Vec<TodoItem>, ResourceError> {
+    let items: Vec<TodoItem> = items
+        .cloned()
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|_| {
+            failed("'items' must be an array of {id, text, status} with status pending, in_progress or done")
+        })?
+        .ok_or_else(|| failed("'items' is required"))?;
+    if items.len() > MAX_TODO_ITEMS {
+        return Err(failed("too many todo items"));
+    }
+    let mut seen = std::collections::HashSet::new();
+    for item in &items {
+        if item.id.trim().is_empty() || item.id.len() > MAX_TODO_ID_BYTES {
+            return Err(failed("todo item id must be 1 to 64 bytes"));
+        }
+        if item.text.trim().is_empty() || item.text.len() > MAX_TODO_TEXT_BYTES {
+            return Err(failed("todo item text must be 1 to 2000 bytes"));
+        }
+        if !seen.insert(item.id.as_str()) {
+            return Err(failed("todo item ids must be unique"));
+        }
+    }
+    Ok(items)
+}
+
+fn todo_result(items: &[TodoItem]) -> Value {
+    let count = |status: TodoStatus| items.iter().filter(|item| item.status == status).count();
+    json!({
+        "items": items,
+        "counts": {
+            "pending": count(TodoStatus::Pending),
+            "in_progress": count(TodoStatus::InProgress),
+            "done": count(TodoStatus::Done),
+        },
+    })
+}
+
 pub(crate) struct MemoryResourceProvider {
     pub context: Arc<SqliteContextManager>,
 }
@@ -26,7 +100,11 @@ fn text<'a>(parameters: &'a Value, name: &str, limit: usize) -> Result<&'a str, 
         .ok_or_else(|| failed("invalid or oversized memory parameter"))
 }
 pub(crate) fn validated_key(key: &str) -> Result<(), ResourceError> {
-    if key.is_empty() || key.len() > MAX_KV_KEY_BYTES || key.starts_with("context_spill:") {
+    if key.is_empty()
+        || key.len() > MAX_KV_KEY_BYTES
+        || key.starts_with("context_spill:")
+        || key == TODO_KV_KEY
+    {
         return Err(failed("invalid or reserved KV key"));
     }
     Ok(())
@@ -46,6 +124,8 @@ impl ResourceProvider for MemoryResourceProvider {
             "kv_list",
             "kv_dir_stat",
             "kv_stat",
+            "todo_read",
+            "todo_write",
         ]
         .into_iter()
         .map(str::to_string)
@@ -68,7 +148,8 @@ impl ResourceProvider for MemoryResourceProvider {
             "query" => &["agent", "query"],
             "kv_get" | "kv_stat" => &["agent", "key"],
             "kv_put" => &["agent", "key", "value"],
-            "stat" | "kv_list" | "kv_dir_stat" => &["agent"],
+            "stat" | "kv_list" | "kv_dir_stat" | "todo_read" => &["agent"],
+            "todo_write" => &["agent", "items"],
             _ => return Err(failed("unsupported memory operation")),
         };
         if parameters
@@ -153,6 +234,30 @@ impl ResourceProvider for MemoryResourceProvider {
                 let truncated = keys.len() > MAX_DATA_ENTRIES;
                 keys.truncate(MAX_DATA_ENTRIES);
                 Ok(json!({"keys":keys,"truncated":truncated}))
+            }
+            "todo_read" => {
+                let stored = self
+                    .context
+                    .kv_get_bounded(agent, TODO_KV_KEY, MAX_KV_VALUE_BYTES)
+                    .map_err(storage_error)?;
+                let items = match stored {
+                    Some(stored) => serde_json::from_str::<Vec<TodoItem>>(&stored)
+                        .map_err(|_| failed("stored todo list is not readable"))?,
+                    None => Vec::new(),
+                };
+                Ok(todo_result(&items))
+            }
+            "todo_write" => {
+                let items = validated_todo_items(parameters.get("items"))?;
+                let stored = serde_json::to_string(&items)
+                    .map_err(|_| failed("todo list could not be encoded"))?;
+                if stored.len() > MAX_KV_VALUE_BYTES {
+                    return Err(failed("todo list is too large"));
+                }
+                self.context
+                    .kv_put(agent, TODO_KV_KEY, &stored)
+                    .map_err(storage_error)?;
+                Ok(todo_result(&items))
             }
             _ => Err(failed("unsupported memory operation")),
         }

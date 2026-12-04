@@ -4,6 +4,7 @@
 //! inherited, persisted, or reopened after a kernel restart.
 
 pub mod data;
+pub mod fileops;
 pub mod mounts;
 pub mod workspace;
 

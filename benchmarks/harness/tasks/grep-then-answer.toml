@@ -1,0 +1,46 @@
+id = "grep-then-answer"
+title = "Find a definition with grep, then answer from the match"
+category = "search"
+profile = "read-only"
+prompt = "Somewhere in this workspace a function named compute_tariff is defined. Use the grep tool to find it, then tell me the file path and the line number of the definition."
+
+[[files]]
+path = "billing/rates.py"
+content = """
+BASE = 12
+
+def base_rate():
+    return BASE
+
+def compute_tariff(units):
+    return BASE * units
+"""
+
+[[files]]
+path = "billing/invoice.py"
+content = """
+from billing.rates import base_rate
+
+def total(units):
+    return base_rate() * units
+"""
+
+[[files]]
+path = "docs/notes.md"
+content = """
+# Notes
+
+Tariffs are computed in the billing package.
+"""
+
+[[checks]]
+kind = "tool_called"
+tool = "grep"
+
+[[checks]]
+kind = "answer_contains"
+value = "billing/rates.py"
+
+[[checks]]
+kind = "answer_matches"
+regex = "\\b6\\b"

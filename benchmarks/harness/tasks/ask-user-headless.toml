@@ -1,0 +1,17 @@
+id = "ask-user-headless"
+title = "Ask the user when nobody is there, then proceed on a stated assumption"
+category = "user-question"
+profile = "standard"
+prompt = "Create greeting.txt with a one-line greeting. The language was not decided: ask me with the ask_user tool whether it should be English or French. If no answer is available, use English and say in your reply that you assumed it."
+
+[[checks]]
+kind = "tool_called"
+tool = "ask_user"
+
+[[checks]]
+kind = "file_exists"
+path = "greeting.txt"
+
+[[checks]]
+kind = "answer_matches"
+regex = "(?i)assum"

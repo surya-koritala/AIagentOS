@@ -6588,6 +6588,7 @@ dependencies = [
  "openraft",
  "proptest",
  "rcgen",
+ "regex",
  "reqwest 0.12.28",
  "ring",
  "rusqlite",

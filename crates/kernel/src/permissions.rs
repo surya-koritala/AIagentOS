@@ -385,6 +385,14 @@ impl PermissionManager {
         let equivalent = match (resource, operation) {
             (ResourceType::Filesystem, "stat" | "read_bytes") => "read",
             (ResourceType::Filesystem, "write_bytes") => "write",
+            // Composite and convenience operations inherit the decision of the
+            // primitive they are built from, so a profile that allows `read`
+            // allows `grep`, and one that denies `write` denies `patch`.
+            (ResourceType::Filesystem, "grep" | "glob") => "read",
+            (ResourceType::Filesystem, "patch") => "edit",
+            (ResourceType::Network, "fetch" | "search") => "get",
+            (ResourceType::Memory, "todo_read") => "kv_get",
+            (ResourceType::Memory, "todo_write") => "kv_put",
             _ => operation,
         };
         for rule in &profile.rules {
@@ -451,6 +459,12 @@ impl PermissionSystem for PermissionManager {
             Some(p) => p.clone(),
             None => return AccessDecision::Denied,
         };
+
+        // Asking the agent's own user a question reaches no other agent and
+        // no host resource, so every defined profile may do it.
+        if *resource == ResourceType::Ipc && operation == "ask_user" {
+            return AccessDecision::Allowed;
+        }
 
         self.find_matching_rule(&profile, resource, operation, target)
             .unwrap_or(AccessDecision::Denied)

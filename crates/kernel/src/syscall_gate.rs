@@ -695,6 +695,36 @@ impl SyscallGate {
         *self.audit_sink.lock().unwrap() = Some(sink);
     }
 
+    /// Path-level MAC verdict for a composite filesystem tool that touches
+    /// many files in one authorized call (`grep`, `glob`, `apply_patch`).
+    ///
+    /// The call itself was admitted by
+    /// [`ToolRegistry::authorize_and_acquire_call`](crate::tools::ToolRegistry::authorize_and_acquire_call)
+    /// for its root path; this answers whether the same agent's MAC policy
+    /// also admits `action` on one file below that root, so a rule such as
+    /// "deny read `secrets/**`" cannot be sidestepped by searching the
+    /// workspace root. Unknown agents are denied.
+    ///
+    /// Blocking: must be called from a blocking worker, never from an async
+    /// task.
+    pub(crate) fn mac_allows_path_blocking(
+        &self,
+        kid: uuid::Uuid,
+        action: &str,
+        resource: &str,
+    ) -> bool {
+        if self.unconfined {
+            return true;
+        }
+        let Some(pid) = self.pid_of(kid) else {
+            return false;
+        };
+        !matches!(
+            self.mac.blocking_lock().check(pid, action, resource),
+            crate::mac::MacDecision::Deny
+        )
+    }
+
     /// Return whether mandatory access control is currently enforcing.
     pub async fn mac_is_enforcing(&self) -> bool {
         self.mac.lock().await.is_enforcing()
@@ -2022,6 +2052,12 @@ impl SyscallGate {
 impl crate::ipc::NamespaceVisibility for SyscallGate {
     fn allows(&self, from: uuid::Uuid, to: uuid::Uuid) -> bool {
         self.shares_namespace(from, to)
+    }
+}
+
+impl crate::vfs::fileops::PathPolicy for SyscallGate {
+    fn allows(&self, agent: uuid::Uuid, action: &str, resource: &str) -> bool {
+        self.mac_allows_path_blocking(agent, action, resource)
     }
 }
 

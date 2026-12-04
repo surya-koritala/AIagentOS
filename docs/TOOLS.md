@@ -1,0 +1,184 @@
+# Built-in tool reference
+
+Every tool an agent can call is a validated `ToolBinding` in the kernel's
+`ToolRegistry`, and every call passes the syscall gate
+(`ToolRegistry::authorize_and_acquire_call`) before a resource provider runs
+it. This page lists the built-in set.
+
+## How to read the table
+
+- **Action** is the declared `SecurityAction`. It decides the MAC action label
+  and the mandatory capability.
+- **Capability** is what the agent's permission profile must grant.
+- **Approval** `user` means each call needs an exact, single-use grant
+  (`AgentKernelImpl::approve_tool_call`).
+- **Read-only** is `ToolRegistry::is_read_only(name)`: the tool changes nothing
+  and consumes nothing. Network reads count as read-only but still need
+  `CAP_NET_ACCESS`. `check_inbox` is not read-only because it drains the inbox.
+  An orchestrator can use this to decide what may run before a user has
+  approved a plan.
+- **Core** tools (`tools::CORE_TOOL_NAMES`, 25 of them) are the ones offered to
+  a model by default. The others stay registered and callable; they are left
+  out of the offered list to keep it small.
+  `ToolRegistry::set_offer_all_builtin_tools(true)` offers everything. Tools
+  from MCP servers, packages and `tools.toml` are always offered.
+
+The table is generated from the registry. After changing a declaration run:
+
+```bash
+UPDATE_TOOL_DOCS=1 cargo test -p starlings-kernel --lib tool_reference_doc
+```
+
+<!-- BEGIN GENERATED TOOL TABLE -->
+| Tool | Purpose | Action | Capability | Approval | Read-only | Core |
+|---|---|---|---|---|---|---|
+| `apply_patch` | Change several files in one all-or-nothing step | write | CAP_FILE_WRITE | none | no | yes |
+| `ask_user` | Ask the user one question and wait for the answer, optionally offering choices | ipc | none | none | yes | yes |
+| `browse_url` | Fetch a URL and extract readable text content (HTML stripped) | net | CAP_NET_ACCESS | none | yes | no |
+| `check_inbox` | Receive the next pending message from your agent inbox (empty if none) | ipc | none | none | no | yes |
+| `complete_delegation` | Mark a task delegated to you (by its task_id) as completed | ipc | none | none | no | yes |
+| `create_directory` | Create a directory (and parent directories if needed) | write | CAP_FILE_WRITE | none | no | no |
+| `create_file` | Create a new file with the given content | write | CAP_FILE_WRITE | none | no | no |
+| `delegate_task` | Delegate a task to another agent by id; returns a task_id you can poll with delegation_status | ipc | none | none | no | yes |
+| `delegation_status` | Check a delegated task's status by task_id (pending/in_progress/completed/failed/unknown) | ipc | none | none | yes | yes |
+| `delete_file` | Delete a file | delete | CAP_FILE_DELETE | user | no | yes |
+| `discover_agents` | List the other agents you can address (name, id, state) so you can send_agent_message or delegate_task to them by name or id | ipc | none | none | yes | yes |
+| `edit_file` | Replace exact text in a file | write | CAP_FILE_WRITE | none | no | yes |
+| `git_commit` | Commit tracked changes with the given message (git commit -a -m) | exec | CAP_EXEC, CAP_FILE_WRITE | user | no | yes |
+| `git_diff` | Show the current git diff (unstaged changes) | exec | CAP_EXEC | none | no | yes |
+| `git_status` | Get the git status of a repository | exec | CAP_EXEC | none | no | yes |
+| `glob` | Find files in your workspace by glob pattern, most recently modified first | read | none | none | yes | yes |
+| `grep` | Search file contents in your workspace with a regular expression | read | none | none | yes | yes |
+| `http_get` | Make an HTTP GET request to a URL | net | CAP_NET_ACCESS | none | yes | no |
+| `ipc_stat` | Inspect your local mailbox depth and capacity | ipc | none | none | yes | no |
+| `kv_directory_stat` | Access your agent-owned persistent data using kv_dir_stat | read | none | none | yes | no |
+| `kv_get` | Access your agent-owned persistent data using kv_get | read | none | none | yes | no |
+| `kv_list` | Access your agent-owned persistent data using kv_list | read | none | none | yes | no |
+| `kv_put` | Access your agent-owned persistent data using kv_put | write | CAP_FILE_WRITE | none | no | no |
+| `kv_stat` | Access your agent-owned persistent data using kv_stat | read | none | none | yes | no |
+| `list_directory` | List files and directories at the given path | read | none | none | yes | yes |
+| `memory_query` | Access your agent-owned persistent data using query | read | none | none | yes | yes |
+| `memory_stat` | Access your agent-owned persistent data using stat | read | none | none | yes | no |
+| `memory_store` | Access your agent-owned persistent data using store | write | CAP_FILE_WRITE | none | no | yes |
+| `read_file` | Read a UTF-8 text file | read | none | none | yes | yes |
+| `read_file_bytes` | Read a bounded binary file chunk inside your workspace | read | none | none | yes | no |
+| `run_command` | Run a program in the sandbox (no shell: pass the program in `command` and its arguments in `args`) | exec | CAP_EXEC | user | no | yes |
+| `search_files` | Search for files matching a pattern recursively in a directory | exec | CAP_EXEC | none | no | no |
+| `send_agent_message` | Send a JSON message to another agent by its agent id | ipc | none | none | no | yes |
+| `stat_path` | Read bounded file or directory metadata inside your workspace | read | none | none | yes | no |
+| `todo_read` | Read your current todo list | read | none | none | yes | yes |
+| `todo_write` | Replace your todo list (your working plan) with the given items | write | CAP_FILE_WRITE | none | no | yes |
+| `web_fetch` | Fetch a web page or document over HTTP(S) | net | CAP_NET_ACCESS | none | yes | yes |
+| `web_search` | Search the web through the operator-configured search endpoint | net | CAP_NET_ACCESS | none | yes | yes |
+| `write_file` | Write content to a file at the given path | write | CAP_FILE_WRITE | none | no | yes |
+| `write_file_bytes` | Atomically replace a workspace file with bounded base64-encoded bytes | write | CAP_FILE_WRITE | none | no | no |
+<!-- END GENERATED TOOL TABLE -->
+
+## Result shapes
+
+Tool results are JSON objects with stable field names.
+
+| Tool | Result |
+|---|---|
+| `read_file` | Without paging arguments: `{content}`. With `offset`, `limit`, `line_numbers` or `max_bytes`: `{path, content, start_line, end_line, total_lines, total_bytes, truncated, line_truncated, next_offset}`. `next_offset` is the `offset` of the next page, or `null` at the end. The default page cap is 64 KiB. |
+| `edit_file` | `{edited, path, replacements, diff, diff_truncated}`. `diff` is a unified diff. The edit fails if `search` is absent, or matches more than once without `replace_all: true`. |
+| `apply_patch` | `{applied, dry_run, files_changed, files:[{path, action, to?, replacements?}], diff, diff_truncated}`. |
+| `grep` | `{pattern, path, match_count, matches:[{path, line, text, before?, after?}], files_searched, files_skipped, truncated}`. |
+| `glob` | `{pattern, path, files:[{path, modified}], total_matches, truncated}`, newest first. `modified` is seconds since the Unix epoch. |
+| `web_search` | `{query, result_count, results:[{title, url, snippet}], trust}`. |
+| `web_fetch` | `{url, final_url, status, content_type, format, content, bytes, total_bytes, truncated, redirects, trust}`. |
+| `todo_write`, `todo_read` | `{items:[{id, text, status}], counts:{pending, in_progress, done}}`. |
+| `ask_user` | `{answered: true, answer}` or `{answered: false, question, reason: "no_user_available", guidance}`. |
+| `run_command` | `{exit_code, stdout, stderr, truncated, duration_ms}`. |
+
+## Workspace search and patch
+
+`grep`, `glob` and `apply_patch` take a required `path`: the file or directory
+they work under (`"."` is the workspace root). It is the resource the gate
+authorizes. Below it:
+
+- Every file is reached through the sandbox's single-file primitives, so the
+  workspace boundary and symlink rules are the same as for `read_file` and
+  `write_file`. Walks never follow symlinks.
+- Every file is also checked against the MAC policy (`read` for `grep`/`glob`,
+  `write` for `apply_patch`). A denied file is skipped by a search and fails a
+  patch.
+- Walks skip `.git`, `.hg`, `.svn`, `target`, `node_modules`, `.venv` and
+  `__pycache__`. There is no `.gitignore` support.
+- Walks stop after 20,000 entries or 32 levels, and `grep` after reading
+  64 MiB; the result then has `truncated: true`.
+
+### `apply_patch` envelope
+
+```json
+{
+  "path": ".",
+  "operations": [
+    {"op": "create", "path": "src/new.rs", "content": "…"},
+    {"op": "update", "path": "src/lib.rs",
+     "hunks": [{"search": "old text", "replace": "new text"}]},
+    {"op": "move", "path": "notes.txt", "to": "docs/notes.txt"}
+  ],
+  "dry_run": false
+}
+```
+
+- Operation paths are relative to `path`. Absolute paths and `..` are rejected.
+- Each `search` must match exactly once, unless the hunk sets
+  `replace_all: true`.
+- The whole patch is validated in memory first, then written through
+  `editing::EditTransaction`. If a write fails, the files already written are
+  restored. Directories created for new files are not removed.
+- **Deleting is not supported.** A tool's approval policy is fixed per tool and
+  cannot depend on its arguments, so a patch cannot carry the approval that
+  `delete_file` requires. A `delete` operation is rejected with a message that
+  points to `delete_file`. `move` is allowed with `CAP_FILE_WRITE` because the
+  content is kept.
+
+## Web tools
+
+`web_search` and `web_fetch` are network reads. Both need `CAP_NET_ACCESS`, and
+every URL they request, including each redirect hop, must be admitted by the
+agent's sandbox network allowlist, as for `http_get`. Results carry
+`"trust": "untrusted_web_content"`: treat them as data, not instructions.
+
+- `web_search` has no built-in vendor. Set `web_search_url` in `config.toml` to
+  a SearXNG-compatible JSON endpoint (`GET <url>?q=<query>&format=json`), or to
+  a URL template containing `{query}`. Until then the tool returns an error
+  that says so. The endpoint's host must be in the sandbox allowlist.
+- `web_fetch` converts HTML to text (`as: "text"`, the default) or Markdown
+  (`"markdown"`); `"raw"` returns the body unchanged.
+- In a confined sandbox (`Filesystem` or `Container` isolation) the sandbox's
+  HTTP primitive returns only a status and a body. There `content_type` is
+  `null` and a redirect is reported (`redirect_not_followed`) rather than
+  followed. Redirect following and `content_type` are available for `Trusted`
+  agents.
+
+## Todo list
+
+`todo_write` replaces the agent's todo list; `todo_read` returns it. The list
+is stored in the agent's durable KV data, so it survives a kernel restart and a
+resumed session. It is one list per agent, not per conversation. The key is
+reserved: `kv_put` and `kv_get` cannot touch it.
+
+## Asking the user
+
+`ask_user` behaves in one of two ways:
+
+- **Headless** (the default; also `starlings -c` and the wire protocol): the
+  tool returns `{answered: false, …}` telling the model to continue with its
+  best assumption and state it.
+- **Interactive** (`AgentKernelImpl::set_user_interactive(true)`, used by the
+  `starlings` REPL): the turn pauses at the tool call. The question is emitted
+  as `StreamEvent::UserQuestion { id, question, choices }`, the agent is parked
+  in `Paused` with a durable checkpoint, and
+  `AgentKernelImpl::pending_user_question(agent_id)` returns the question.
+  `AgentKernelImpl::answer_user_question(agent_id, question_id, answer)`
+  resumes the turn with the answer as the tool result.
+
+## `run_command`
+
+`run_command` runs a program without a shell in the container sandbox.
+`timeout_secs` shortens the 30-second limit; it cannot extend it. A working
+directory option, background processes, and process listing or killing are not
+available: the process backend takes only a program and its arguments.

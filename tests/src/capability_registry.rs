@@ -197,7 +197,7 @@ fn registry_is_complete_and_honest() {
     }
     assert_eq!(
         registry.capability.len(),
-        27,
+        28,
         "every roadmap child issue must have a capability decision"
     );
 

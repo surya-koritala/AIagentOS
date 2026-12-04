@@ -57,3 +57,54 @@ pub fn task_budgets(
         .insert("coding".into(), pricing);
     Ok(budgets)
 }
+
+/// What `starlings-code` can do, for the parity matrix (`docs/PARITY.md`).
+///
+/// It is a bounded batch job runner, not a conversation client, and it has
+/// not been moved onto the conversation protocol; the reasons below say what
+/// that leaves out.
+pub fn surface_capabilities() -> starlings_sdk::parity::SurfaceCapabilities {
+    use starlings_sdk::parity::{Feature, Support, SurfaceCapabilities, UnbuiltReasons};
+    SurfaceCapabilities::new(
+        "starlings-code",
+        "coding-agent",
+        "the `starlings-code` batch job runner; it uses the message stream of the kernel client, not threads and turns",
+    )
+    .with(
+        Feature::Streaming,
+        Support::Partial("consumes the kernel message stream for its own journal; it does not show typed turn items"),
+    )
+    .with(
+        Feature::Interrupt,
+        Support::Partial("Ctrl-C cancels the job, and a job can pause at a durable boundary; there is no turn interrupt"),
+    )
+    .with(
+        Feature::Steering,
+        Support::Unsupported("a job runs from a fixed task contract and takes no input while it runs"),
+    )
+    .with(
+        Feature::UserQuestions,
+        Support::Unsupported("a batch job has nobody to ask; the task contract is the only input"),
+    )
+    .with(
+        Feature::ToolApprovals,
+        Support::Partial("it grants the approval for its own registered test tool as the operator of the job; other calls that need approval are refused"),
+    )
+    .with(
+        Feature::PlanMode,
+        Support::Unsupported("it follows its own prepare, candidate and test workflow rather than the orchestrator"),
+    )
+    .with(
+        Feature::SubagentVisibility,
+        Support::Unsupported("it creates no sub-agents"),
+    )
+    .with(
+        Feature::MemoryCommands,
+        Support::Unsupported("memory is managed with `starlingsctl memory`"),
+    )
+    .with(
+        Feature::Receipts,
+        Support::Unsupported("receipts are listed and verified with `starlingsctl receipts`"),
+    )
+    .with_unbuilt(UnbuiltReasons::WAITING_ON_PROTOCOL)
+}

@@ -202,6 +202,10 @@ pub struct ToolCallReceipt {
     /// installed.
     #[serde(default)]
     pub files_changed: Vec<crate::file_checkpoints::FileChange>,
+    /// Set when the gate admitted the call but the tool, or the sandbox or
+    /// resource policy behind it, reported a failure: the error it gave.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -271,6 +275,9 @@ struct ToolOutcome {
     executed: bool,
     files_changed: Vec<crate::file_checkpoints::FileChange>,
     dry_run: Option<DryRunCall>,
+    /// The admitted call failed with this error (see
+    /// [`ToolCallReceipt::failure`]).
+    failure: Option<String>,
 }
 
 impl ToolOutcome {
@@ -281,6 +288,7 @@ impl ToolOutcome {
             executed: false,
             files_changed: Vec::new(),
             dry_run: None,
+            failure: None,
         }
     }
 }
@@ -2173,6 +2181,7 @@ impl AgentExecutor {
                         result_digest: crate::resources::opaque_identity(result.as_bytes()),
                         executed: false,
                         files_changed: Vec::new(),
+                        failure: None,
                     },
                 })
                 .await;
@@ -2225,6 +2234,7 @@ impl AgentExecutor {
                 executed,
                 files_changed,
                 dry_run,
+                failure,
             } = match self
                 .execute_tool_or_ask(tool_call, turn.tool_calls_made)
                 .await
@@ -2267,6 +2277,7 @@ impl AgentExecutor {
                     result_digest: crate::resources::opaque_identity(result.as_bytes()),
                     executed,
                     files_changed,
+                    failure,
                 },
             })
             .await;
@@ -2978,6 +2989,7 @@ impl AgentExecutor {
                     resource: verdict.resource,
                     would: verdict.would,
                 }),
+                failure: None,
             });
         }
 
@@ -3053,6 +3065,7 @@ impl AgentExecutor {
                     executed: true,
                     files_changed: Vec::new(),
                     dry_run: None,
+                    failure: None,
                 });
             }
         }
@@ -3078,6 +3091,7 @@ impl AgentExecutor {
             self.resource_broker.execute(prepared_tool.request),
         )
         .await;
+        let mut failure = None;
         let result = match response {
             Ok(resp) if resp.success => {
                 if skill_load {
@@ -3091,13 +3105,16 @@ impl AgentExecutor {
                 serde_json::to_string(&resp.data).unwrap_or_default()
             }
             Ok(resp) => {
-                format!(
+                let error = resp.error.unwrap_or_default();
+                let result = format!(
                     "Tool '{}' failed: {}. Try a different approach.",
-                    tool_call.name,
-                    resp.error.unwrap_or_default()
-                )
+                    tool_call.name, error
+                );
+                failure = Some(error);
+                result
             }
             Err(e) => {
+                failure = Some(e.to_string());
                 format!(
                     "Tool '{}' error: {}. Try a different approach or tool.",
                     tool_call.name, e
@@ -3111,6 +3128,7 @@ impl AgentExecutor {
             executed: true,
             files_changed: scope.take_changes(),
             dry_run: None,
+            failure,
         })
     }
 
@@ -6554,6 +6572,60 @@ content: "This is a very long response that exceeds one hundred characters in le
             }
         }
         assert_eq!(not_evaluated, 1);
+    }
+
+    #[tokio::test]
+    async fn an_admitted_call_the_provider_refuses_carries_its_failure_in_the_receipt() {
+        use crate::resources::ResourceBrokerImpl;
+        struct RefusingFs;
+        #[async_trait::async_trait]
+        impl ResourceProvider for RefusingFs {
+            fn resource_type(&self) -> crate::resources::ResourceType {
+                crate::resources::ResourceType::Filesystem
+            }
+            fn supported_operations(&self) -> Vec<String> {
+                vec!["read".into()]
+            }
+            async fn execute(
+                &self,
+                _op: &str,
+                _params: &serde_json::Value,
+            ) -> Result<serde_json::Value, ResourceError> {
+                Err(ResourceError::OperationFailed(
+                    "sandbox refused the path".into(),
+                ))
+            }
+        }
+        let broker = ResourceBrokerImpl::new_unconfined(Arc::new(PermissionManager::new()));
+        broker.register_provider(Box::new(RefusingFs)).unwrap();
+        let (session, _) =
+            RecordingSession::new(vec![tool_response(&["r1"]), content_response("done")]);
+        let mut executor = AgentExecutor::new_unconfined(
+            uuid::Uuid::new_v4(),
+            Box::new(session),
+            Arc::new(broker),
+            Arc::new(ToolRegistry::new()),
+            mock_context_manager(),
+            "test".into(),
+        );
+        let (event_tx, mut event_rx) = mpsc::channel(64);
+        executor.set_event_channel(event_tx);
+        executor.run("read").await.unwrap();
+        let mut receipts = Vec::new();
+        while let Ok(event) = event_rx.try_recv() {
+            if let StreamEvent::ToolCallResult { receipt, .. } = event {
+                receipts.push(receipt);
+            }
+        }
+        assert_eq!(receipts.len(), 1, "{receipts:?}");
+        assert_eq!(receipts[0].decision, ToolGateDecision::Allowed);
+        // The broker refuses (here its permission check, before the
+        // provider); either way the receipt says so.
+        let failure = receipts[0].failure.as_deref().unwrap_or_default();
+        assert!(
+            failure.contains("Permission denied") || failure.contains("sandbox refused"),
+            "{failure}"
+        );
     }
 
     #[tokio::test]

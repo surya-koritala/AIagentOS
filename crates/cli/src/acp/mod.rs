@@ -534,11 +534,14 @@ impl Shared {
                     decision,
                     reason,
                     result_preview,
+                    error,
                     ..
                 } => {
-                    let allowed = decision == "allowed";
+                    let allowed = decision == "allowed" && error.is_none();
                     let text = if allowed {
                         result_preview
+                    } else if let Some(error) = error {
+                        format!("failed: {error}")
                     } else {
                         format!(
                             "{decision}{}",

@@ -769,6 +769,7 @@ impl TurnDriver {
                     result_preview: redacted_preview(&result),
                     arguments_digest: receipt.arguments_digest,
                     result_digest: receipt.result_digest,
+                    error: receipt.failure.as_deref().map(redacted_preview),
                 }
             }
             StreamEvent::ContextPressure {

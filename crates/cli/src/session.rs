@@ -196,6 +196,11 @@ pub fn render_item(item: &TurnItem) -> Option<String> {
                 .map(|reason| format!(": {reason}"))
                 .unwrap_or_default()
         ),
+        TurnItem::ToolCallCompleted {
+            name,
+            error: Some(error),
+            ..
+        } => format!("  ✗ {name} failed: {error}"),
         TurnItem::ToolCallCompleted { name, .. } => format!("  ✓ {name}"),
         TurnItem::ContextPressure {
             evicted_messages, ..
@@ -230,7 +235,10 @@ pub fn render_item(item: &TurnItem) -> Option<String> {
             if *automatic { " by configuration" } else { "" }
         ),
         TurnItem::Waiting { reason, until } => {
-            format!("  … rate limited, waiting until {until}: {reason}")
+            format!(
+                "  … {}",
+                kernel::conversation::describe_wait_now(reason, until)
+            )
         }
         TurnItem::VerifierStarted { round, .. } => {
             if *round == 0 {
@@ -487,8 +495,25 @@ mod tests {
             result_preview: String::new(),
             arguments_digest: String::new(),
             result_digest: String::new(),
+            error: None,
         };
         assert_eq!(render_item(&allowed).unwrap(), "  ✓ read_file");
+        // Admitted by the gate but refused by the sandbox: not a tick.
+        let failed = TurnItem::ToolCallCompleted {
+            call_id: "c".into(),
+            name: "run_command".into(),
+            decision: "allowed".into(),
+            reason: None,
+            duration_ms: 1,
+            result_preview: String::new(),
+            arguments_digest: String::new(),
+            result_digest: String::new(),
+            error: Some("sandbox denied: network".into()),
+        };
+        assert_eq!(
+            render_item(&failed).unwrap(),
+            "  ✗ run_command failed: sandbox denied: network"
+        );
         let denied = TurnItem::ToolCallCompleted {
             call_id: "c".into(),
             name: "delete_file".into(),
@@ -498,6 +523,7 @@ mod tests {
             result_preview: String::new(),
             arguments_digest: String::new(),
             result_digest: String::new(),
+            error: None,
         };
         assert_eq!(
             render_item(&denied).unwrap(),

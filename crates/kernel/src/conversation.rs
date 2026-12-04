@@ -194,6 +194,11 @@ pub enum TurnItem {
         arguments_digest: String,
         /// Opaque digest of the full result, as in the run receipt.
         result_digest: String,
+        /// Set when the gate allowed the call (`decision` is `allowed`) but
+        /// the tool, or the sandbox or resource policy behind it, refused or
+        /// failed it: the error, secret-masked and bounded.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
     },
     /// The prompt was compacted; omitted messages were spilled durably.
     ContextPressure {
@@ -747,6 +752,30 @@ pub fn arguments_digest(arguments: &str) -> String {
     crate::resources::opaque_identity(arguments.as_bytes())
 }
 
+/// One line telling a person that a turn is waiting out a rate limit, for a
+/// `waiting` item: `waiting 42 s for the token budget (until …): reason`.
+/// `until` is the RFC 3339 retry time; `now` is passed in so the line can be
+/// tested.
+pub fn describe_wait(reason: &str, until: &str, now: chrono::DateTime<chrono::Utc>) -> String {
+    let what = if reason.contains("(tokens)") || reason.contains("TPM") {
+        "the token budget"
+    } else {
+        "the rate limit"
+    };
+    match chrono::DateTime::parse_from_rfc3339(until) {
+        Ok(at) => {
+            let seconds = (at.with_timezone(&chrono::Utc) - now).num_seconds().max(0);
+            format!("waiting {seconds} s for {what} (until {until}): {reason}")
+        }
+        Err(_) => format!("waiting for {what} (until {until}): {reason}"),
+    }
+}
+
+/// [`describe_wait`] as of now.
+pub fn describe_wait_now(reason: &str, until: &str) -> String {
+    describe_wait(reason, until, chrono::Utc::now())
+}
+
 /// The wire name of an approval level.
 pub fn approval_policy_name(policy: ApprovalPolicy) -> &'static str {
     match policy {
@@ -1229,6 +1258,28 @@ mod tests {
             policy: policy.into(),
             origin: None,
         }
+    }
+
+    #[test]
+    fn a_wait_line_says_how_long_and_for_what() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-04T19:54:18Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let line = describe_wait(
+            "cgroup quota exhausted for scope \"a\" (tokens): used 1, limit 2",
+            "2026-12-04T19:55:00Z",
+            now,
+        );
+        assert!(
+            line.starts_with(
+                "waiting 42 s for the token budget (until 2026-12-04T19:55:00Z): cgroup"
+            ),
+            "{line}"
+        );
+        let line = describe_wait("HTTP 429", "2026-12-04T19:54:00Z", now);
+        assert!(line.starts_with("waiting 0 s for the rate limit"), "{line}");
+        let line = describe_wait("HTTP 429", "soon", now);
+        assert_eq!(line, "waiting for the rate limit (until soon): HTTP 429");
     }
 
     #[test]

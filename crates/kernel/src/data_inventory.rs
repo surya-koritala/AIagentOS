@@ -627,6 +627,15 @@ pub const SQLITE_DATA_INVENTORY: &[StaticDataInventoryEntry] = &[
         "retain"
     ),
     sqlite_entry!(
+        "run_receipts",
+        "agent+tenant",
+        "tenant_id; agents.tenant_id via agent_id",
+        "signed run audit records: agent identity, tool names, gate reasons and content digests; redacted content previews only when receipts.include_content is enabled",
+        "until agent or tenant erasure",
+        "not encrypted; owner-only database file permissions",
+        "erase with agent or tenant"
+    ),
+    sqlite_entry!(
         "deletion_receipts",
         "system",
         "none; receipts intentionally omit subject identifiers",
@@ -686,6 +695,17 @@ pub const NON_SQLITE_DATA_INVENTORY: &[StaticDataInventoryEntry] = &[
         "owner-only Unix permissions; raw key bytes never enter SQL text",
         "never embedded in or copied with database backups",
         "rotate offline; retire only after every dependent backup expires"
+    ),
+    boundary_entry!(
+        "file/receipt-signing-key",
+        "durable-file",
+        "system",
+        "none",
+        "Ed25519 private key that signs run receipts for this installation",
+        "for installation lifetime; receipts signed by a lost key stay verifiable with its exported public key",
+        "owner-only Unix permissions; never serialized over the wire",
+        "not copied with database backups; export the public key to verify receipts elsewhere",
+        "removing it starts a new signing identity on next use"
     ),
     boundary_entry!(
         "file/operator-configuration",

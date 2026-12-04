@@ -671,6 +671,22 @@
     "op": "storage_data_inventory"
   },
   {
+    "agent_id": "00000000-0000-0000-0000-000000000001",
+    "limit": 1,
+    "op": "list_receipts",
+    "since": null,
+    "until": null
+  },
+  {
+    "agent_id": "00000000-0000-0000-0000-000000000001",
+    "op": "export_receipt",
+    "receipt_id": null,
+    "request_id": null
+  },
+  {
+    "op": "receipt_public_key"
+  },
+  {
     "confirm": true,
     "op": "erase_data",
     "target": {

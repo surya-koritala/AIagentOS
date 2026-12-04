@@ -264,6 +264,9 @@ pub struct MetricsSnapshot {
     pub service_dependency_blocks_total: u64,
     /// Kernel background loops ended by a panic in this process.
     pub background_task_panics_total: u64,
+    /// Run receipts that could not be signed or stored in this process. The
+    /// affected turns still returned their result.
+    pub receipt_write_failures_total: u64,
     /// System-wide tokens consumed (sum across agents).
     pub tokens_consumed: u64,
     /// System-wide LLM api calls made (sum across agents).
@@ -388,6 +391,10 @@ impl MetricsSnapshot {
             service_dependency_blocks_total: services.dependency_blocks_total,
             background_task_panics_total: kernel
                 .background_task_panics
+                .load(std::sync::atomic::Ordering::Relaxed),
+            receipt_write_failures_total: kernel
+                .turn_audit
+                .write_failures
                 .load(std::sync::atomic::Ordering::Relaxed),
             tokens_consumed: sys.tokens_consumed,
             api_calls_made: sys.api_calls_made,
@@ -568,6 +575,14 @@ impl MetricsSnapshot {
         out.push_str(&format!(
             "starlings_background_task_panics_total {}\n",
             self.background_task_panics_total
+        ));
+        out.push_str(
+            "# HELP starlings_receipt_write_failures_total Run receipts that could not be signed or stored in this process.\n",
+        );
+        out.push_str("# TYPE starlings_receipt_write_failures_total counter\n");
+        out.push_str(&format!(
+            "starlings_receipt_write_failures_total {}\n",
+            self.receipt_write_failures_total
         ));
 
         out.push_str("# HELP starlings_turn_admission Turn admission slots by state.\n");
@@ -1049,6 +1064,7 @@ mod tests {
             service_restarts_total: 5,
             service_dependency_blocks_total: 2,
             background_task_panics_total: 0,
+            receipt_write_failures_total: 0,
             tokens_consumed: 1234,
             api_calls_made: 12,
             uptime_seconds: 99,

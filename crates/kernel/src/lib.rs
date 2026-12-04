@@ -52,6 +52,7 @@ pub mod procfs;
 pub mod production;
 pub mod quota_clock;
 pub mod rate_limit;
+pub mod receipt;
 pub mod remote_backup;
 pub mod resources;
 pub mod runtime;
@@ -68,6 +69,7 @@ pub mod sysctl;
 pub mod telemetry;
 pub mod tool_registry_share;
 pub mod tools;
+pub mod tracepoints;
 pub mod vfs;
 pub mod vision;
 pub mod web;
@@ -1246,6 +1248,8 @@ pub struct AgentKernelImpl {
     /// restart policy, the turn watchdog, procfs publication, or scheduled
     /// backup has stopped running and will not resume without a restart.
     pub(crate) background_task_panics: std::sync::atomic::AtomicU64,
+    /// Signed run receipts and trace spans for every turn (the audit layer).
+    pub(crate) turn_audit: crate::receipt::TurnAuditState,
     /// Serializes public service lifecycle, rolling reload, and supervisor
     /// recovery so two control paths cannot create duplicate live instances.
     service_operation_lock: tokio::sync::Mutex<()>,
@@ -1523,6 +1527,7 @@ impl AgentKernelImpl {
         kernel
             .sandbox_manager
             .configure_process_sandbox(config.sandbox.resolved(&config.data_dir));
+        kernel.turn_audit.configure(config);
         for (provider, policy) in &config.provider_routing {
             kernel
                 .connector
@@ -1778,6 +1783,7 @@ impl AgentKernelImpl {
             lifecycle_counters: crate::metrics::LifecycleCounters::default(),
             request_telemetry: crate::telemetry::RequestTelemetry::default(),
             background_task_panics: std::sync::atomic::AtomicU64::new(0),
+            turn_audit: crate::receipt::TurnAuditState::default(),
             service_operation_lock: tokio::sync::Mutex::new(()),
             service_health_checks: DashMap::new(),
             service_directory: std::sync::RwLock::new(None),
@@ -5236,7 +5242,20 @@ impl AgentKernelImpl {
         self.scheduler.set_running(agent_id);
         executor.set_user_interactive(self.user_interactive());
         let baseline = stored.checkpoint.clone();
+        let audit = self
+            .begin_turn_audit(
+                agent_id,
+                None,
+                &baseline.user_message,
+                executor.provider_id(),
+                executor.model_id(),
+                &baseline.conversation_id,
+            )
+            .await;
+        executor.set_turn_observer(Some(audit.observer()));
         let run_result = executor.resume(stored.checkpoint).await;
+        executor.set_turn_observer(None);
+        audit.finish_resumed(&run_result, executor.provider_id(), executor.model_id());
         self.active_cancellations.remove(&agent_id);
         match self.agent_manager.get_agent_state(agent_id) {
             Some(AgentState::Running) => self.scheduler.set_queued(agent_id),
@@ -5905,11 +5924,40 @@ impl AgentKernelImpl {
         // `running_agents` reflects real concurrency, then return it to Queued.
         // Set/clear around `run` (not via `?`) so the slot is freed even when
         // the turn errors.
+        // Internal tap: builds the signed run receipt and the turn's trace
+        // spans from the same events a streaming client sees. It is finished
+        // on every exit below, and writes a `cancelled` receipt if this future
+        // is dropped mid-turn.
+        let audit = self
+            .begin_turn_audit(
+                agent_id,
+                request_id.as_deref(),
+                message,
+                executor.provider_id(),
+                executor.model_id(),
+                &executor.conversation_id,
+            )
+            .await;
+        executor.set_turn_observer(Some(audit.observer()));
         self.scheduler.set_running(agent_id);
         executor.set_user_interactive(self.user_interactive());
         let run_result = executor.run_resumable(message).await;
         executor.clear_event_channel();
+        executor.set_turn_observer(None);
         drop(registration);
+        let result = self.complete_turn(agent_id, &executor, run_result).await;
+        audit.finish(&result);
+        result
+    }
+
+    /// Turn a finished or paused loop into the turn's output and record its
+    /// usage.
+    async fn complete_turn(
+        &self,
+        agent_id: AgentId,
+        executor: &AgentExecutor,
+        run_result: Result<TurnResult, KernelError>,
+    ) -> Result<AgentOutput, KernelError> {
         let output = match run_result? {
             TurnResult::Completed(output) => output,
             TurnResult::Paused(checkpoint) => {
@@ -6086,6 +6134,9 @@ impl AgentKernelImpl {
         if let Err(error) = self.context_manager.checkpoint() {
             failures.push(format!("WAL checkpoint: {error}"));
         }
+
+        // Every turn has ended: push the remaining spans to the collector.
+        self.turn_audit.shutdown().await;
 
         if failures.is_empty() {
             Ok(stopped)

@@ -15,7 +15,10 @@ name = "starlingsctl"
 path = "src/bin/starlingsctl.rs"
 
 [features]
-default = []
+default = ["otel"]
+# OpenTelemetry GenAI spans from the kernel. Compiled in by default; export
+# stays off until `[otel] enabled = true` or `OTEL_EXPORTER_OTLP_ENDPOINT`.
+otel = ["kernel/otel"]
 # Enable in-process GGUF inference (`llm_provider = "on-device"`). Forwards to
 # the adapters `candle` feature; off by default so the shipped binary stays slim.
 candle = ["adapters/candle"]
@@ -39,3 +42,4 @@ uuid = { workspace = true }
 wiremock = { workspace = true }
 async-trait = { workspace = true }
 rcgen = { workspace = true }
+tempfile = { workspace = true }

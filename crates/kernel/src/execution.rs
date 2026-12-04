@@ -130,6 +130,76 @@ pub struct ToolCallReceipt {
     pub result_digest: String,
 }
 
+/// A budget that can end a turn before the model finishes on its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TurnBudget {
+    /// Model rounds per turn.
+    Steps,
+    /// Tool calls per turn.
+    ToolCalls,
+    /// Whole-turn wall-clock time.
+    WallTime,
+    /// Cumulative USD ceiling.
+    Cost,
+}
+
+/// How the loop itself stopped, reported to a [`TurnObserver`]. Errors are
+/// not reported here: the turn's `Err` result carries them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TurnStop {
+    /// The model answered without requesting more tools.
+    FinalAnswer,
+    /// A budget ended the turn. `summarized` is true when the model produced
+    /// the forced closing summary rather than the fixed text.
+    Budget {
+        /// Which budget was reached.
+        budget: TurnBudget,
+        /// Whether the output is a model-written summary.
+        summarized: bool,
+    },
+    /// The turn stopped at a pause boundary with a checkpoint.
+    Paused,
+}
+
+/// One provider call as seen by a [`TurnObserver`].
+#[derive(Debug, Clone, Copy)]
+pub struct ProviderCallObservation<'a> {
+    /// Provider that answered (or was asked, on failure).
+    pub provider_id: &'a str,
+    /// Model requested by the session.
+    pub request_model: &'a str,
+    /// Model that answered (the requested model on failure).
+    pub model_id: &'a str,
+    /// Prompt tokens of this call.
+    pub input_tokens: u32,
+    /// Completion tokens of this call.
+    pub output_tokens: u32,
+    /// How tools were offered, when any were.
+    pub tool_tier: Option<crate::connector::ToolCallTier>,
+    /// Completion text; empty on failure.
+    pub content: &'a str,
+    /// Error text when the call failed.
+    pub error: Option<&'a str>,
+}
+
+/// Kernel-internal tap on a running turn.
+///
+/// The kernel installs one per turn to build the run receipt and trace spans.
+/// It sees every [`StreamEvent`] the loop emits — whether or not a client is
+/// listening — plus the provider-call boundaries and the stop reason, which
+/// are not part of the public event stream. Callbacks run inline on the turn
+/// and must not block.
+pub trait TurnObserver: Send + Sync {
+    /// A stream event was emitted.
+    fn on_event(&self, _event: &StreamEvent) {}
+    /// A provider call is about to be made for `model_id`.
+    fn on_provider_call_started(&self, _model_id: &str) {}
+    /// A provider call returned or failed.
+    fn on_provider_call_finished(&self, _call: &ProviderCallObservation<'_>) {}
+    /// The loop decided how the turn ends.
+    fn on_stop(&self, _stop: TurnStop) {}
+}
+
 /// Why a steering message was not queued.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SteeringError {
@@ -452,6 +522,8 @@ pub struct AgentExecutor {
     messages: Vec<StandardMessage>,
     cancel_token: CancellationToken,
     event_tx: Option<mpsc::Sender<StreamEvent>>,
+    /// Kernel-internal tap for the running turn (receipts and trace spans).
+    turn_observer: Option<Arc<dyn TurnObserver>>,
     #[allow(dead_code)]
     system_prompt: String,
 }
@@ -519,6 +591,7 @@ impl AgentExecutor {
             messages: vec![StandardMessage::system(&system_prompt)],
             cancel_token: CancellationToken::new(),
             event_tx: None,
+            turn_observer: None,
             system_prompt,
         }
     }
@@ -1066,7 +1139,60 @@ impl AgentExecutor {
         self.cancel_token.clone()
     }
 
+    /// Install or remove the kernel's tap for the next turn. The tap observes
+    /// the turn; it cannot change it.
+    pub fn set_turn_observer(&mut self, observer: Option<Arc<dyn TurnObserver>>) {
+        self.turn_observer = observer;
+    }
+
+    fn observe_stop(&self, stop: TurnStop) {
+        if let Some(observer) = &self.turn_observer {
+            observer.on_stop(stop);
+        }
+    }
+
+    /// `send_with_retry` bracketed by the observer's provider-call callbacks.
+    async fn observed_send(
+        &self,
+        tools: &[crate::connector::ToolDefinition],
+    ) -> Result<ProviderCall, KernelError> {
+        let Some(observer) = self.turn_observer.clone() else {
+            return self.send_with_retry(tools).await;
+        };
+        observer.on_provider_call_started(self.session.model_id());
+        let result = self.send_with_retry(tools).await;
+        match &result {
+            Ok(call) => observer.on_provider_call_finished(&ProviderCallObservation {
+                provider_id: &call.provider_id,
+                request_model: self.session.model_id(),
+                model_id: &call.model_id,
+                input_tokens: call.usage.input_tokens,
+                output_tokens: call.usage.output_tokens,
+                tool_tier: call.tool_tier,
+                content: &call.response.content,
+                error: None,
+            }),
+            Err(error) => {
+                let message = error.to_string();
+                observer.on_provider_call_finished(&ProviderCallObservation {
+                    provider_id: self.session.provider_id(),
+                    request_model: self.session.model_id(),
+                    model_id: self.session.model_id(),
+                    input_tokens: 0,
+                    output_tokens: 0,
+                    tool_tier: None,
+                    content: "",
+                    error: Some(&message),
+                });
+            }
+        }
+        result
+    }
+
     async fn emit(&self, event: StreamEvent) {
+        if let Some(observer) = &self.turn_observer {
+            observer.on_event(&event);
+        }
         if let Some(ref tx) = self.event_tx {
             let _ = tx.send(event).await;
         }
@@ -1273,6 +1399,10 @@ impl AgentExecutor {
                             turn.total_tokens,
                             turn.usage,
                         );
+                        self.observe_stop(TurnStop::Budget {
+                            budget: TurnBudget::Cost,
+                            summarized: false,
+                        });
                         self.emit(StreamEvent::Done(output.clone())).await;
                         self.save_conversation()?;
                         return Ok(TurnResult::Completed(output));
@@ -1283,7 +1413,7 @@ impl AgentExecutor {
             };
 
             // Think: send to LLM with retry
-            let call = match self.send_with_retry(&tools).await {
+            let call = match self.observed_send(&tools).await {
                 Ok(call) => call,
                 Err(_error) if self.cancel_token.is_cancelled() => {
                     drop(budget_call);
@@ -1344,6 +1474,7 @@ impl AgentExecutor {
                     turn.total_tokens,
                     turn.usage,
                 );
+                self.observe_stop(TurnStop::FinalAnswer);
                 self.emit(StreamEvent::Done(output.clone())).await;
                 self.save_conversation()?;
                 return Ok(TurnResult::Completed(output));
@@ -1577,6 +1708,14 @@ impl AgentExecutor {
         } else {
             None
         };
+        self.observe_stop(TurnStop::Budget {
+            budget: match stop {
+                BudgetStop::Steps => TurnBudget::Steps,
+                BudgetStop::ToolCalls => TurnBudget::ToolCalls,
+                BudgetStop::WallTime => TurnBudget::WallTime,
+            },
+            summarized: summary.is_some(),
+        });
         let output = self.output(
             summary.unwrap_or(fallback),
             turn.tool_calls_made,
@@ -1635,7 +1774,7 @@ impl AgentExecutor {
             Some(budget) => Some(budget.begin_call(self.agent_id).await.ok()?),
             None => None,
         };
-        let call = self.send_with_retry(&[]).await.ok()?;
+        let call = self.observed_send(&[]).await.ok()?;
         let response = self.account_provider_call(call, turn);
         drop(budget_call);
         (!response.content.trim().is_empty()).then_some(response)

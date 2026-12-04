@@ -60,6 +60,10 @@ pub use kernel::package::{
     PackageFileKind, PackageLock, PackageManifest, PackagePayload, PackageSbom, PackageSigningKey,
     PackageSummary, PackageTrustInput, PackageTrustKey, SbomComponent, VerifiedPackage,
 };
+pub use kernel::receipt::{
+    summarize_receipt, verify_receipt, verify_receipt_chain, ReceiptError, ReceiptListEntry,
+    RunReceipt, TrustedReceiptKey, VerifiedReceipt,
+};
 pub use kernel::storage::{
     BackupAuthenticity, BackupMaintenanceStatus, BackupManifest, BackupRecoveryAnchor,
     BackupRetentionEntry, BackupRetentionIssue, BackupRetentionPolicy, BackupRetentionReport,
@@ -954,6 +958,78 @@ impl KernelClient {
             })
             .await?
             .state)
+    }
+
+    /// List the signed run receipts of one agent, oldest first. `since` and
+    /// `until` are optional RFC 3339 bounds on the end of the run.
+    pub async fn list_receipts(
+        &mut self,
+        agent_id: impl Into<String>,
+        since: Option<String>,
+        until: Option<String>,
+        limit: Option<u32>,
+    ) -> Result<Vec<ReceiptListEntry>, SdkError> {
+        match self
+            .call(Syscall::ListReceipts {
+                agent_id: agent_id.into(),
+                since,
+                until,
+                limit,
+            })
+            .await?
+        {
+            SyscallReply::Receipts { receipts } => Ok(receipts),
+            other => Err(unexpected("Receipts", &other)),
+        }
+    }
+
+    /// Export one signed run receipt by receipt id. The returned bytes are the
+    /// canonical signed JSON; verify them with [`verify_receipt`].
+    pub async fn export_receipt(
+        &mut self,
+        agent_id: impl Into<String>,
+        receipt_id: impl Into<String>,
+    ) -> Result<Vec<u8>, SdkError> {
+        self.export_receipt_by(agent_id.into(), Some(receipt_id.into()), None)
+            .await
+    }
+
+    /// Export the most recent signed run receipt for one request id.
+    pub async fn receipt_for_request(
+        &mut self,
+        agent_id: impl Into<String>,
+        request_id: impl Into<String>,
+    ) -> Result<Vec<u8>, SdkError> {
+        self.export_receipt_by(agent_id.into(), None, Some(request_id.into()))
+            .await
+    }
+
+    async fn export_receipt_by(
+        &mut self,
+        agent_id: String,
+        receipt_id: Option<String>,
+        request_id: Option<String>,
+    ) -> Result<Vec<u8>, SdkError> {
+        match self
+            .call(Syscall::ExportReceipt {
+                agent_id,
+                receipt_id,
+                request_id,
+            })
+            .await?
+        {
+            SyscallReply::Receipt { envelope } => Ok(envelope.into_bytes()),
+            other => Err(unexpected("Receipt", &other)),
+        }
+    }
+
+    /// The installation's receipt-signing public key, as its JSON key file.
+    /// Parse it with [`TrustedReceiptKey::from_json`].
+    pub async fn receipt_public_key(&mut self) -> Result<Vec<u8>, SdkError> {
+        match self.call(Syscall::ReceiptPublicKey).await? {
+            SyscallReply::ReceiptPublicKey { public_key } => Ok(public_key.into_bytes()),
+            other => Err(unexpected("ReceiptPublicKey", &other)),
+        }
     }
 
     pub async fn list_generation_checkpoints(
@@ -3627,6 +3703,9 @@ fn safe_to_replay_after_reconnect(call: &Syscall) -> bool {
             | Syscall::GetAgentStatus { .. }
             | Syscall::WaitAgent { .. }
             | Syscall::ListGenerationCheckpoints { .. }
+            | Syscall::ListReceipts { .. }
+            | Syscall::ExportReceipt { .. }
+            | Syscall::ReceiptPublicKey
             | Syscall::GateStats
             | Syscall::AgentInfo { .. }
             | Syscall::ListProviders

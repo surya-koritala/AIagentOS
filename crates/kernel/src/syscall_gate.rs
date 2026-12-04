@@ -328,6 +328,15 @@ const CAPABILITY_NAMES: &[(u64, &str)] = &[
     (CapabilitySet::CAP_SYS_RESOURCE, "CAP_SYS_RESOURCE"),
 ];
 
+/// Human-readable name of one capability bit (`CAP_UNKNOWN_<bit>` for a bit
+/// this build does not name).
+pub(crate) fn capability_name(bit: u64) -> String {
+    CAPABILITY_NAMES
+        .iter()
+        .find_map(|(known, name)| (*known == bit).then(|| name.to_string()))
+        .unwrap_or_else(|| format!("CAP_UNKNOWN_{bit}"))
+}
+
 /// Map a capability set to the human-readable names of its granted caps, in a
 /// stable (bit-ascending) order.
 fn capability_names(caps: &CapabilitySet) -> Vec<String> {
@@ -728,6 +737,24 @@ impl SyscallGate {
     /// Return whether mandatory access control is currently enforcing.
     pub async fn mac_is_enforcing(&self) -> bool {
         self.mac.lock().await.is_enforcing()
+    }
+
+    /// Deterministic description of the policy state that decides tool calls
+    /// for one agent: the MAC engine's inputs for its PID and its granted
+    /// capability set. `None` when the agent is not registered with the gate.
+    /// Run receipts hash this (together with the tool security catalog) into
+    /// their policy version.
+    pub async fn policy_material(&self, kid: uuid::Uuid) -> Option<serde_json::Value> {
+        let (pid, capabilities) = {
+            let record = self.records.get(&kid)?;
+            (record.pid, capability_names(&record.caps))
+        };
+        let mac = self.mac.lock().await.policy_material(pid);
+        Some(serde_json::json!({
+            "unconfined": self.unconfined,
+            "capabilities": capabilities,
+            "mac": mac,
+        }))
     }
 
     /// Replace the live MAC policy and invalidate every authorization snapshot

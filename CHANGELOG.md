@@ -10,6 +10,40 @@ moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
 
+- Signed run receipts (#480) and OpenTelemetry GenAI spans (#481). Verified
+  with scripted in-process providers and local mock collectors only: **no live
+  model run and no real collector has been exercised**.
+  - Every agent turn (including failed, cancelled, budget-stopped and resumed
+    turns) now writes one Ed25519-signed receipt to the new `run_receipts`
+    table: agent, capabilities, provider/model/tier, ordered tool calls with
+    argument/result digests and the gate decision and reason, policy version
+    digest, stop reason, usage and estimated cost, chained per agent by
+    `sequence` and `previous_receipt_hash`. Receipts carry no content unless
+    `[receipts] include_content = true` (redacted previews). `principal` and
+    `files_changed` are in the schema but not populated yet.
+  - The signing key lives in `<data_dir>/receipt-signing-key.pk8`
+    (owner-only; ephemeral for in-memory kernels). Signatures cover the domain
+    `Starlings run receipt v1\0`, the key id and canonical JSON; there is no
+    fallback domain. A receipt write failure never fails the turn and is
+    counted in `starlings_receipt_write_failures_total`.
+  - Kernel API: `receipt_for_request`, `list_receipts`, `export_receipt`,
+    `receipt_public_key`, and the offline `receipt::verify_receipt` /
+    `verify_receipt_chain`. Wire operations `list_receipts`, `export_receipt`
+    and `receipt_public_key` (feature `signed_run_receipts`), matching
+    `KernelClient` methods, and `starlingsctl receipt
+    list|show|export|public-key|verify`; `receipt verify FILE --public-key
+    FILE` works with no server.
+  - **Schema change:** database schema version 13 adds `run_receipts`
+    (minimum reader stays 12).
+  - New kernel cargo feature `otel` (on by default in the `starlings-cli`
+    binaries) emits `invoke_agent`, `chat` and `execute_tool` spans with
+    GenAI attributes plus `starlings.*` gate, policy, budget and receipt
+    attributes. The GenAI conventions are pinned at 1.37.0 and are
+    Development status upstream. Export is off until `[otel] enabled = true`
+    or `OTEL_EXPORTER_OTLP_ENDPOINT` is set; it is OTLP/HTTP protobuf only,
+    from a bounded queue on its own thread, so collector failures never
+    affect a turn. Content is recorded on spans only with `[otel]
+    capture_content = true`. See `docs/OBSERVABILITY.md`.
 - Capability-aware model router (#469): providers now describe each model,
   and the runtime adapts to what a model can do instead of assuming a cloud
   model. Provider-neutral; no vendor code is linked. Verified with local HTTP

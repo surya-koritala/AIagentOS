@@ -24,6 +24,7 @@ pub mod database;
 pub mod docker_sandbox;
 pub mod editing;
 pub mod execution;
+pub mod file_checkpoints;
 pub mod function_calling;
 pub mod indexer;
 pub mod init_system;
@@ -1250,6 +1251,8 @@ pub struct AgentKernelImpl {
     pub(crate) background_task_panics: std::sync::atomic::AtomicU64,
     /// Signed run receipts and trace spans for every turn (the audit layer).
     pub(crate) turn_audit: crate::receipt::TurnAuditState,
+    /// File checkpoint store and per-agent dry-run switches.
+    pub(crate) rewind: crate::file_checkpoints::RewindState,
     /// Serializes public service lifecycle, rolling reload, and supervisor
     /// recovery so two control paths cannot create duplicate live instances.
     service_operation_lock: tokio::sync::Mutex<()>,
@@ -1711,6 +1714,10 @@ impl AgentKernelImpl {
         // Composite filesystem tools (grep/glob/apply_patch) ask the gate's
         // MAC engine about every file they touch below the authorized root.
         resource_broker.set_path_policy(syscall_gate.clone());
+        let rewind =
+            crate::file_checkpoints::RewindState::open(context_manager.database_directory())
+                .map_err(|error| KernelError::Policy(error.to_string()))?;
+        resource_broker.set_checkpoint_store(Arc::clone(&rewind.store));
 
         Ok(Self {
             agent_manager,
@@ -1784,6 +1791,7 @@ impl AgentKernelImpl {
             request_telemetry: crate::telemetry::RequestTelemetry::default(),
             background_task_panics: std::sync::atomic::AtomicU64::new(0),
             turn_audit: crate::receipt::TurnAuditState::default(),
+            rewind,
             service_operation_lock: tokio::sync::Mutex::new(()),
             service_health_checks: DashMap::new(),
             service_directory: std::sync::RwLock::new(None),
@@ -5241,6 +5249,7 @@ impl AgentKernelImpl {
         };
         self.scheduler.set_running(agent_id);
         executor.set_user_interactive(self.user_interactive());
+        executor.set_dry_run(self.dry_run(agent_id));
         let baseline = stored.checkpoint.clone();
         let audit = self
             .begin_turn_audit(
@@ -5941,6 +5950,7 @@ impl AgentKernelImpl {
         executor.set_turn_observer(Some(audit.observer()));
         self.scheduler.set_running(agent_id);
         executor.set_user_interactive(self.user_interactive());
+        executor.set_dry_run(self.dry_run(agent_id));
         let run_result = executor.run_resumable(message).await;
         executor.clear_event_channel();
         executor.set_turn_observer(None);

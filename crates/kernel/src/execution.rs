@@ -128,6 +128,97 @@ pub struct ToolCallReceipt {
     /// `sha256:<hex>` of the full, untruncated result text returned to the
     /// model.
     pub result_digest: String,
+    /// Whether the tool binding ran. False for a denied or unevaluated call,
+    /// and for a changing call in a dry-run turn (whose `decision` is then
+    /// what the gate would have ruled).
+    #[serde(default = "default_true")]
+    pub executed: bool,
+    /// Workspace files the call changed, with content digests before and
+    /// after. Empty when it changed none or file checkpoints are not
+    /// installed.
+    #[serde(default)]
+    pub files_changed: Vec<crate::file_checkpoints::FileChange>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// One changing tool call a dry-run turn did not execute.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DryRunCall {
+    /// Tool name.
+    pub tool: String,
+    /// Provider-assigned call id.
+    pub call_id: String,
+    /// The resource the call names.
+    pub resource: String,
+    /// What the gate would have done.
+    pub would: crate::tools::DryRunOutcome,
+}
+
+/// Render the table a dry-run turn appends to its output.
+pub fn dry_run_table(calls: &[DryRunCall]) -> String {
+    if calls.is_empty() {
+        return "Dry run: the model requested no changing tool call.".to_string();
+    }
+    let cell = |text: &str| -> String {
+        let text: String = text
+            .chars()
+            .map(|character| match character {
+                '|' => '/',
+                character if character.is_control() => ' ',
+                character => character,
+            })
+            .take(80)
+            .collect();
+        text
+    };
+    let mut table = String::from(
+        "Dry run: no changing tool call was executed.\n\n| # | Tool | Resource | Verdict | Detail |\n|---|------|----------|---------|--------|\n",
+    );
+    for (index, call) in calls.iter().enumerate() {
+        let (verdict, detail) = match &call.would {
+            crate::tools::DryRunOutcome::Allow => ("would be allowed", String::new()),
+            crate::tools::DryRunOutcome::Deny { reason, stage } => (
+                "would be denied",
+                format!("{} ({stage:?} check)", cell(reason)),
+            ),
+            crate::tools::DryRunOutcome::NeedsApproval { policy } => {
+                ("would need approval", format!("{policy:?} approval"))
+            }
+        };
+        table.push_str(&format!(
+            "| {} | {} | {} | {} | {} |\n",
+            index + 1,
+            cell(&call.tool),
+            cell(&call.resource),
+            verdict,
+            detail
+        ));
+    }
+    table
+}
+
+/// What executing one tool call produced.
+struct ToolOutcome {
+    result: String,
+    decision: ToolGateDecision,
+    executed: bool,
+    files_changed: Vec<crate::file_checkpoints::FileChange>,
+    dry_run: Option<DryRunCall>,
+}
+
+impl ToolOutcome {
+    fn denied(result: String, reason: String) -> Self {
+        Self {
+            result,
+            decision: ToolGateDecision::Denied { reason },
+            executed: false,
+            files_changed: Vec::new(),
+            dry_run: None,
+        }
+    }
 }
 
 /// A budget that can end a turn before the model finishes on its own.
@@ -524,6 +615,16 @@ pub struct AgentExecutor {
     event_tx: Option<mpsc::Sender<StreamEvent>>,
     /// Kernel-internal tap for the running turn (receipts and trace spans).
     turn_observer: Option<Arc<dyn TurnObserver>>,
+    /// Dry-run turn mode: changing tool calls are judged, not executed.
+    dry_run: bool,
+    /// Changing calls the current dry-run turn did not execute.
+    dry_run_calls: Vec<DryRunCall>,
+    /// Identifies the current turn in file checkpoints.
+    turn_id: String,
+    /// Messages in the conversation before the current turn's user message.
+    turn_messages_before: Option<usize>,
+    /// Digest of the current turn's user message.
+    turn_user_digest: Option<String>,
     #[allow(dead_code)]
     system_prompt: String,
 }
@@ -543,6 +644,11 @@ impl AgentExecutor {
             )
         });
         let estimated_cost_usd = usage.charged_cost_micros as f64 / 1_000_000.0;
+        let content = if self.dry_run {
+            format!("{content}\n\n{}", dry_run_table(&self.dry_run_calls))
+        } else {
+            content
+        };
         AgentOutput {
             content,
             tool_calls_made,
@@ -592,6 +698,11 @@ impl AgentExecutor {
             cancel_token: CancellationToken::new(),
             event_tx: None,
             turn_observer: None,
+            dry_run: false,
+            dry_run_calls: Vec::new(),
+            turn_id: String::new(),
+            turn_messages_before: None,
+            turn_user_digest: None,
             system_prompt,
         }
     }
@@ -1019,6 +1130,36 @@ impl AgentExecutor {
         self
     }
 
+    /// Switch dry-run turn mode. In a dry-run turn the model runs normally
+    /// and read-only tools execute for real, so it can inspect its
+    /// surroundings; every changing tool call is judged by the syscall gate
+    /// but not executed, and the model receives
+    /// `{"dry_run": true, "would": …, "note": "not executed"}` as its result.
+    /// The turn's output ends with a table of those calls (see
+    /// [`dry_run_table`]).
+    pub fn set_dry_run(&mut self, dry_run: bool) {
+        self.dry_run = dry_run;
+    }
+
+    /// Whether dry-run turn mode is on.
+    pub fn dry_run(&self) -> bool {
+        self.dry_run
+    }
+
+    /// The changing tool calls the latest dry-run turn did not execute, in
+    /// order.
+    pub fn dry_run_calls(&self) -> &[DryRunCall] {
+        &self.dry_run_calls
+    }
+
+    /// Replace the executor's conversation with `messages` under
+    /// `conversation_id`. Used after a conversation rewind to continue from
+    /// the fork.
+    pub fn restore_history(&mut self, conversation_id: String, messages: Vec<StandardMessage>) {
+        self.conversation_id = conversation_id;
+        self.messages = messages;
+    }
+
     /// Seed a freshly created executor from history already verified and
     /// resolved for its owning agent by the kernel context store.
     pub(crate) fn with_restored_history(
@@ -1232,6 +1373,10 @@ impl AgentExecutor {
     /// `run`/`run_resumable`; not called on the resume path (the checkpoint
     /// already carries the prepared `messages`).
     async fn prepare_turn(&mut self, user_message: &str) {
+        self.turn_id = uuid::Uuid::new_v4().to_string();
+        self.turn_messages_before = Some(self.messages.len());
+        self.turn_user_digest = Some(crate::resources::opaque_identity(user_message.as_bytes()));
+        self.dry_run_calls.clear();
         // Query long-term memory for relevant facts
         if let Ok(facts) = self
             .context_manager
@@ -1303,6 +1448,14 @@ impl AgentExecutor {
     ) -> Result<TurnResult, KernelError> {
         self.conversation_id = checkpoint.conversation_id;
         self.messages = checkpoint.messages;
+        if self.turn_id.is_empty() {
+            // Resumed into a fresh executor: the turn boundary is unknown.
+            self.turn_id = uuid::Uuid::new_v4().to_string();
+            self.turn_messages_before = None;
+            self.turn_user_digest = Some(crate::resources::opaque_identity(
+                checkpoint.user_message.as_bytes(),
+            ));
+        }
         // If a streaming backend paused mid-token, the partial assistant text is
         // re-seeded as context so the continuation can build on it. Hosted APIs
         // never populate this (see GenerationCheckpoint docs), so this is a
@@ -1593,6 +1746,8 @@ impl AgentExecutor {
                             malformed.raw.as_bytes(),
                         ),
                         result_digest: crate::resources::opaque_identity(result.as_bytes()),
+                        executed: false,
+                        files_changed: Vec::new(),
                     },
                 })
                 .await;
@@ -1624,7 +1779,16 @@ impl AgentExecutor {
             })
             .await;
             let started = std::time::Instant::now();
-            let (result, decision) = self.execute_tool(tool_call).await;
+            let ToolOutcome {
+                result,
+                decision,
+                executed,
+                files_changed,
+                dry_run,
+            } = self
+                .execute_tool_step(tool_call, turn.tool_calls_made)
+                .await;
+            self.dry_run_calls.extend(dry_run);
             let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
             self.emit(StreamEvent::ToolCallResult {
                 name: tool_call.name.clone(),
@@ -1635,6 +1799,8 @@ impl AgentExecutor {
                     duration_ms,
                     arguments_digest,
                     result_digest: crate::resources::opaque_identity(result.as_bytes()),
+                    executed,
+                    files_changed,
                 },
             })
             .await;
@@ -2181,10 +2347,62 @@ impl AgentExecutor {
     /// and concurrent-tool capacity. A denial is surfaced to the LLM as a tool
     /// error so the model can recover without the kernel trusting it to obey
     /// policy.
+    #[cfg(test)]
     async fn execute_tool(
         &self,
         tool_call: &crate::connector::ToolCall,
     ) -> (String, ToolGateDecision) {
+        let outcome = self.execute_tool_step(tool_call, 1).await;
+        (outcome.result, outcome.decision)
+    }
+
+    async fn execute_tool_step(
+        &self,
+        tool_call: &crate::connector::ToolCall,
+        step_index: usize,
+    ) -> ToolOutcome {
+        // Dry-run turn: a changing call (or one to an unknown tool) is judged
+        // by the gate's decision function and never reaches a provider.
+        if self.dry_run && self.tool_registry.is_read_only(&tool_call.name) != Some(true) {
+            let verdict = self
+                .tool_registry
+                .dry_run_call(
+                    &self.syscall_gate,
+                    self.agent_id,
+                    &tool_call.name,
+                    &tool_call.arguments,
+                )
+                .await;
+            let decision = match &verdict.would {
+                crate::tools::DryRunOutcome::Allow => ToolGateDecision::Allowed,
+                crate::tools::DryRunOutcome::Deny { reason, .. } => ToolGateDecision::Denied {
+                    reason: reason.clone(),
+                },
+                crate::tools::DryRunOutcome::NeedsApproval { policy } => ToolGateDecision::Denied {
+                    reason: format!("requires {policy:?} approval"),
+                },
+            };
+            let result = serde_json::json!({
+                "dry_run": true,
+                "would": verdict.would,
+                "resource": verdict.resource,
+                "note": "not executed",
+            })
+            .to_string();
+            return ToolOutcome {
+                result,
+                decision,
+                executed: false,
+                files_changed: Vec::new(),
+                dry_run: Some(DryRunCall {
+                    tool: tool_call.name.clone(),
+                    call_id: tool_call.id.clone(),
+                    resource: verdict.resource,
+                    would: verdict.would,
+                }),
+            };
+        }
+
         // Resolve action, capabilities, and resource using the binding's
         // validated declaration. Unknown tools and malformed resource arguments
         // fail before policy evaluation or provider execution.
@@ -2212,19 +2430,12 @@ impl AgentExecutor {
                         .collect::<Vec<_>>()
                         .join(", ")
                 );
-                return (
-                    message,
-                    ToolGateDecision::Denied {
-                        reason: "tool not found".into(),
-                    },
-                );
+                return ToolOutcome::denied(message, "tool not found".into());
             }
             Err(error) => {
-                return (
+                return ToolOutcome::denied(
                     format!("Tool '{}' denied by kernel: {error}", tool_call.name),
-                    ToolGateDecision::Denied {
-                        reason: error.to_string(),
-                    },
+                    error.to_string(),
                 )
             }
         };
@@ -2236,11 +2447,33 @@ impl AgentExecutor {
         {
             if let Some(answer) = self.user_answers.get(&tool_call.id) {
                 let result = serde_json::json!({"answered": true, "answer": answer}).to_string();
-                return (result, ToolGateDecision::Allowed);
+                return ToolOutcome {
+                    result,
+                    decision: ToolGateDecision::Allowed,
+                    executed: true,
+                    files_changed: Vec::new(),
+                    dry_run: None,
+                };
             }
         }
 
-        let result = match self.resource_broker.execute(prepared_tool.request).await {
+        // File checkpoints recorded by the broker during this call are filed
+        // under the turn and tool call named here.
+        let mut scope = crate::file_checkpoints::StepScope::for_tool_call(
+            self.conversation_id.clone(),
+            self.turn_id.clone(),
+            u32::try_from(step_index).unwrap_or(u32::MAX),
+            tool_call.id.clone(),
+            tool_call.name.clone(),
+        );
+        scope.conversation_messages = self.turn_messages_before;
+        scope.user_message_digest = self.turn_user_digest.clone();
+        let response = crate::file_checkpoints::with_step_scope(
+            scope.clone(),
+            self.resource_broker.execute(prepared_tool.request),
+        )
+        .await;
+        let result = match response {
             Ok(resp) if resp.success => serde_json::to_string(&resp.data).unwrap_or_default(),
             Ok(resp) => {
                 format!(
@@ -2257,7 +2490,13 @@ impl AgentExecutor {
             }
         };
 
-        (result, ToolGateDecision::Allowed)
+        ToolOutcome {
+            result,
+            decision: ToolGateDecision::Allowed,
+            executed: true,
+            files_changed: scope.take_changes(),
+            dry_run: None,
+        }
     }
 
     /// Get the current message history.

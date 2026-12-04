@@ -125,6 +125,39 @@ pub(crate) struct GateAdmissionContract<'a> {
     pub(crate) track_peripheral_activity: bool,
 }
 
+/// Side effects of one gate evaluation (counters and audit events). A dry
+/// run evaluates with `live == false`, which turns every effect into a no-op.
+struct GateEffects<'a> {
+    gate: &'a SyscallGate,
+    live: bool,
+}
+
+impl GateEffects<'_> {
+    fn count(&self, counter: &AtomicU64) {
+        if self.live {
+            counter.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    fn record_agent_denial(&self, agent: uuid::Uuid, denial: &GateDenial) {
+        if self.live {
+            self.gate.record_agent_denial(agent, denial);
+        }
+    }
+
+    fn record_agent_allowed(&self, agent: uuid::Uuid, audited: bool) {
+        if self.live {
+            self.gate.record_agent_allowed(agent, audited);
+        }
+    }
+
+    fn emit_audit(&self, event: AuditEvent) {
+        if self.live {
+            self.gate.emit_audit(event);
+        }
+    }
+}
+
 struct AuthorizedToolCall {
     pid: Pid,
     audited: bool,
@@ -1693,6 +1726,26 @@ impl SyscallGate {
         contract: ToolCallContract<'_>,
         count_success: bool,
     ) -> Result<AuthorizedToolCall, GateDenial> {
+        self.evaluate_tool_call_contract(kid, contract, count_success, false)
+            .await
+    }
+
+    /// The single gate decision function. Enforcement and dry runs both call
+    /// it, so the two cannot disagree about a verdict. With `dry_run` it
+    /// decides exactly as enforcement does but leaves no trace: no counter
+    /// moves, no audit event is emitted, and (as on the enforcing path) no
+    /// approval is consumed and no tool slot is reserved here.
+    async fn evaluate_tool_call_contract(
+        &self,
+        kid: uuid::Uuid,
+        contract: ToolCallContract<'_>,
+        count_success: bool,
+        dry_run: bool,
+    ) -> Result<AuthorizedToolCall, GateDenial> {
+        let fx = GateEffects {
+            gate: self,
+            live: !dry_run,
+        };
         let ToolCallContract {
             tool_name,
             resource,
@@ -1705,8 +1758,8 @@ impl SyscallGate {
         // `SyscallGate::unconfined`): allow everything without registration.
         if self.unconfined {
             if count_success {
-                self.allowed.fetch_add(1, Ordering::Relaxed);
-                self.record_agent_allowed(kid, false);
+                fx.count(&self.allowed);
+                fx.record_agent_allowed(kid, false);
             }
             return Ok(AuthorizedToolCall {
                 pid: 0,
@@ -1720,8 +1773,8 @@ impl SyscallGate {
             match self.authorization_snapshot_locked(kid, tool_name) {
                 Ok(snapshot) => snapshot,
                 Err(GateDenial::UnknownAgent) => {
-                    self.denied_unknown.fetch_add(1, Ordering::Relaxed);
-                    self.record_agent_denial(kid, &GateDenial::UnknownAgent);
+                    fx.count(&self.denied_unknown);
+                    fx.record_agent_denial(kid, &GateDenial::UnknownAgent);
                     return Err(GateDenial::UnknownAgent);
                 }
                 Err(other) => return Err(other),
@@ -1729,8 +1782,8 @@ impl SyscallGate {
         };
         let agent = &snapshot.agent;
         if !agent.accepting_tool_calls {
-            self.denied_cgroup.fetch_add(1, Ordering::Relaxed);
-            self.record_agent_denial(
+            fx.count(&self.denied_cgroup);
+            fx.record_agent_denial(
                 kid,
                 &GateDenial::CgroupUnavailable(
                     "agent tool admission is closed for lifecycle cleanup".into(),
@@ -1745,8 +1798,8 @@ impl SyscallGate {
         //    the agent must be a member of it. Untagged tools are global.
         if let Some(tool_ns) = snapshot.tool_namespace.namespace {
             if !agent.namespaces.contains(&tool_ns) {
-                self.denied_namespace.fetch_add(1, Ordering::Relaxed);
-                self.record_agent_denial(
+                fx.count(&self.denied_namespace);
+                fx.record_agent_denial(
                     kid,
                     &GateDenial::NotInNamespace {
                         tool: tool_name.to_string(),
@@ -1763,15 +1816,21 @@ impl SyscallGate {
         // 1. Capability check.
         for &required in required_capabilities {
             if !agent.caps.has(required) {
-                self.denied_capability.fetch_add(1, Ordering::Relaxed);
-                self.record_agent_denial(kid, &GateDenial::MissingCapability(required));
+                fx.count(&self.denied_capability);
+                fx.record_agent_denial(kid, &GateDenial::MissingCapability(required));
                 return Err(GateDenial::MissingCapability(required));
             }
         }
 
         // 2. MAC check.
         #[cfg(test)]
-        if let Some(hook) = self.authorization_snapshot_hook.lock().unwrap().clone() {
+        if let Some(hook) = self
+            .authorization_snapshot_hook
+            .lock()
+            .unwrap()
+            .clone()
+            .filter(|_| !dry_run)
+        {
             let _ = hook.send(());
         }
         let mac_decision = {
@@ -1781,15 +1840,15 @@ impl SyscallGate {
         let audited = match mac_decision {
             MacDecision::Deny => {
                 let resource_identity = crate::resources::opaque_identity(resource.as_bytes());
-                self.denied_mac.fetch_add(1, Ordering::Relaxed);
-                self.record_agent_denial(
+                fx.count(&self.denied_mac);
+                fx.record_agent_denial(
                     kid,
                     &GateDenial::MacDeny {
                         action,
                         resource: resource_identity.clone(),
                     },
                 );
-                self.emit_audit(AuditEvent {
+                fx.emit_audit(AuditEvent {
                     agent: kid,
                     pid: agent.pid,
                     tool: tool_name.to_string(),
@@ -1806,8 +1865,8 @@ impl SyscallGate {
             // sink this is just a counter; with one wired it lands in the audit log.
             MacDecision::Audit => {
                 if count_success {
-                    self.audited.fetch_add(1, Ordering::Relaxed);
-                    self.emit_audit(AuditEvent {
+                    fx.count(&self.audited);
+                    fx.emit_audit(AuditEvent {
                         agent: kid,
                         pid: agent.pid,
                         tool: tool_name.to_string(),
@@ -1824,7 +1883,7 @@ impl SyscallGate {
         #[cfg(test)]
         let mac_checked_hook = { self.mac_checked_hook.lock().unwrap().clone() };
         #[cfg(test)]
-        if let Some(hook) = mac_checked_hook {
+        if let Some(hook) = mac_checked_hook.filter(|_| !dry_run) {
             let _ = hook.entered.send(());
             hook.release.notified().await;
         }
@@ -1847,15 +1906,15 @@ impl SyscallGate {
                 .get(&key)
                 .is_some_and(|entry| (*entry).satisfies(approval_policy));
             if !approved {
-                self.denied_approval.fetch_add(1, Ordering::Relaxed);
-                self.record_agent_denial(
+                fx.count(&self.denied_approval);
+                fx.record_agent_denial(
                     kid,
                     &GateDenial::ApprovalRequired {
                         tool: tool_name.to_string(),
                         policy: approval_policy,
                     },
                 );
-                self.emit_audit(AuditEvent {
+                fx.emit_audit(AuditEvent {
                     agent: kid,
                     pid: agent.pid,
                     tool: tool_name.to_string(),
@@ -1878,20 +1937,20 @@ impl SyscallGate {
         // slot atomically in `acquire_tool_call_if_unchanged`; checking the old
         // PID here first would obscure unregister/re-register ABA as a generic
         // hierarchy error.
-        if count_success {
+        if count_success || dry_run {
             self.cgroups
                 .quota_constraints_for_agent(agent.cgroup, agent.pid)
                 .map_err(|error| {
-                    self.denied_cgroup.fetch_add(1, Ordering::Relaxed);
+                    fx.count(&self.denied_cgroup);
                     let denial = GateDenial::CgroupUnavailable(error.to_string());
-                    self.record_agent_denial(kid, &denial);
+                    fx.record_agent_denial(kid, &denial);
                     denial
                 })?;
         }
 
         if count_success {
-            self.allowed.fetch_add(1, Ordering::Relaxed);
-            self.record_agent_allowed(kid, audited);
+            fx.count(&self.allowed);
+            fx.record_agent_allowed(kid, audited);
         }
         Ok(AuthorizedToolCall {
             pid: agent.pid,
@@ -1899,6 +1958,37 @@ impl SyscallGate {
             pending_approval,
             snapshot: Some(snapshot),
         })
+    }
+
+    /// Decide what [`authorize_and_acquire_tool_call_declared_contract`]
+    /// would rule for this call, through the same decision function, without
+    /// any side effect. A transiently full tool-slot limit is not predicted:
+    /// slots are only reserved by a real call.
+    ///
+    /// [`authorize_and_acquire_tool_call_declared_contract`]: Self::authorize_and_acquire_tool_call_declared_contract
+    pub(crate) async fn dry_run_tool_call_declared_contract(
+        &self,
+        kid: uuid::Uuid,
+        tool_name: &str,
+        resource: &str,
+        security: &crate::tools::ToolSecurity,
+        approval_contract: &str,
+    ) -> Result<(), GateDenial> {
+        self.evaluate_tool_call_contract(
+            kid,
+            ToolCallContract {
+                tool_name,
+                resource,
+                action: security.action.as_str(),
+                required_capabilities: &security.required_capabilities,
+                approval_policy: security.approval_policy,
+                approval_contract: Some(approval_contract),
+            },
+            false,
+            true,
+        )
+        .await
+        .map(|_| ())
     }
 
     /// Compatibility no-op. Provider usage is reserved/reconciled by the

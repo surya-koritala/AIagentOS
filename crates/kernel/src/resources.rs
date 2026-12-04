@@ -476,6 +476,9 @@ pub struct ResourceBrokerImpl {
     path_policy: std::sync::OnceLock<Arc<dyn crate::vfs::fileops::PathPolicy>>,
     /// Operator configuration for `web_search` / `web_fetch`.
     web: Arc<crate::web::WebToolsConfig>,
+    /// File checkpoint store. When installed, the prior state of every
+    /// workspace path a changing operation touches is recorded before it runs.
+    checkpoints: std::sync::OnceLock<Arc<crate::file_checkpoints::CheckpointStore>>,
 }
 
 /// Longest a `run_command` may run; also the default. The container backend
@@ -795,7 +798,17 @@ impl ResourceBrokerImpl {
             require_gate_admission,
             path_policy: std::sync::OnceLock::new(),
             web: Arc::new(crate::web::WebToolsConfig::default()),
+            checkpoints: std::sync::OnceLock::new(),
         }
+    }
+
+    /// Install the file checkpoint store. Only the first installation takes
+    /// effect.
+    pub(crate) fn set_checkpoint_store(
+        &self,
+        store: Arc<crate::file_checkpoints::CheckpointStore>,
+    ) {
+        let _ = self.checkpoints.set(store);
     }
 
     /// Install the per-path policy consulted by composite filesystem tools.
@@ -1131,6 +1144,33 @@ impl ResourceBrokerImpl {
             }
             _ => None,
         };
+        // Checkpoint hook: record what this operation is about to change.
+        // File tools name their paths; a sandboxed command is bracketed by
+        // workspace manifests instead.
+        let checkpoint = match (self.checkpoints.get(), self.sandbox_manager.as_ref()) {
+            (Some(store), Some(manager)) => {
+                if let Some(sandbox_id) = capability_filesystem {
+                    store
+                        .before_filesystem(
+                            Arc::clone(manager),
+                            sandbox_id,
+                            &request.operation,
+                            &target,
+                            &request.parameters,
+                        )
+                        .await
+                        .map(|pending| (pending, crate::file_checkpoints::StepKind::FileTool))
+                } else if let Some(sandbox_id) = isolated_process {
+                    store
+                        .before_process(Arc::clone(manager), sandbox_id)
+                        .await
+                        .map(|pending| (pending, crate::file_checkpoints::StepKind::Command))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
         let result = if let Some(sandbox_id) = capability_filesystem {
             let manager = Arc::clone(
                 self.sandbox_manager
@@ -1257,6 +1297,11 @@ impl ResourceBrokerImpl {
             }
         };
         drop(permit);
+        if let (Some(store), Some((pending, step))) = (self.checkpoints.get(), checkpoint) {
+            store
+                .finish_capture(pending, request.agent_id, &request.operation, step)
+                .await;
+        }
 
         let result = result.and_then(|data| {
             validate_resource_json(&data, "resource provider response")?;

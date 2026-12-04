@@ -299,6 +299,17 @@ impl RateLimiter {
         .await
     }
 
+    /// Milliseconds from now until `deadline_unix_millis` on the quota clock
+    /// (zero when it has passed).
+    pub(crate) fn millis_until(&self, deadline_unix_millis: u64) -> u64 {
+        deadline_unix_millis.saturating_sub(self.clock.now_unix_millis())
+    }
+
+    /// Wait on the quota clock until `deadline_unix_millis`.
+    pub(crate) async fn sleep_until(&self, deadline_unix_millis: u64) {
+        self.clock.sleep_until(deadline_unix_millis).await;
+    }
+
     /// Reserve the full bounded retry/failover attempt budget before provider
     /// I/O. Cgroup scopes receive the conservative token estimate but never an
     /// additional request count.

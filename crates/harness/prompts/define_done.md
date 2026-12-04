@@ -16,6 +16,7 @@ Prefer checks that can be run. Commands are run only where the operator allows t
 
 Brief:
 {{brief}}
+{{feedback}}
 
 Reply with only this JSON object:
 ```json

@@ -30,6 +30,10 @@ const TOOL_RESULT_PREVIEW_CHARS: usize = 200;
 const STEP_BUDGET_FALLBACK: &str =
     "I've reached the maximum number of tool call iterations. Here's what I've done so far.";
 
+/// Sent once per turn when the model returns neither text nor a tool call
+/// after tool results.
+const EMPTY_ANSWER_REMINDER: &str = "You returned no answer. Using the tool results above, tell the user in plain text what happened: what was done, what was refused or failed, and the result.";
+
 /// Maximum LLM retry attempts on transient failures.
 const LLM_RETRIES: usize = 3;
 
@@ -96,6 +100,15 @@ pub enum StreamEvent {
         budget_tokens: u32,
         evicted_messages: usize,
         spill_key: String,
+    },
+    /// A token or request quota window is exhausted and the turn is waiting
+    /// for it to reopen (see [`AgentExecutor::set_quota_wait`]); the model
+    /// request is sent again afterwards.
+    RateLimited {
+        /// The refusal, as the kernel words it.
+        reason: String,
+        /// When the window reopens, in Unix milliseconds.
+        retry_at_unix_ms: u64,
     },
     /// An error occurred.
     Error(String),
@@ -675,6 +688,9 @@ pub struct AgentExecutor {
     max_steps: usize,
     /// Whole-turn wall-clock budget. `None` means unlimited.
     turn_deadline: Option<std::time::Duration>,
+    /// Longest single wait for an exhausted quota window; `None` fails the
+    /// request at once.
+    quota_wait: Option<std::time::Duration>,
     /// Malformed tool calls answered per turn before the turn fails.
     max_malformed_tool_calls: u32,
     /// Whether a step, tool-call, or wall-time stop asks the model for a final
@@ -803,6 +819,7 @@ impl AgentExecutor {
             provider_request_timeout: None,
             max_steps: DEFAULT_MAX_STEPS as usize,
             turn_deadline: None,
+            quota_wait: None,
             max_malformed_tool_calls: DEFAULT_MAX_MALFORMED_TOOL_CALLS,
             summarize_on_budget_stop: true,
             steering: SteeringHandle::default(),
@@ -1001,6 +1018,17 @@ impl AgentExecutor {
     /// starts a fresh step budget.
     pub fn set_max_steps(&mut self, max_steps: u32) {
         self.max_steps = max_steps.max(1) as usize;
+    }
+
+    /// Let a model request that is refused because a quota window is
+    /// exhausted wait for the window to reopen, when that is at most
+    /// `max_wait` away, instead of failing the turn. The Linux analogue is a
+    /// task throttled by `cpu.max`: it sleeps until the next period, it is
+    /// not killed. A [`StreamEvent::RateLimited`] is emitted before each
+    /// wait, and cancelling the turn ends it. `None` (the default) fails the
+    /// request at once.
+    pub fn set_quota_wait(&mut self, max_wait: Option<std::time::Duration>) {
+        self.quota_wait = max_wait.filter(|wait| !wait.is_zero());
     }
 
     /// Bound the wall-clock time of a whole turn.
@@ -1413,6 +1441,18 @@ impl AgentExecutor {
     pub fn supply_approval_decision(&mut self, call_id: &str, decision: ToolApprovalDecision) {
         self.approval_decisions
             .insert(call_id.to_string(), decision);
+    }
+
+    /// The arguments the model sent for a call the paused turn left open.
+    ///
+    /// An approval must be granted for these, not for the masked text shown
+    /// to observers: the gate matches a grant against the digest of the
+    /// arguments the call is made with.
+    pub fn pending_call_arguments(&self, call_id: &str) -> Option<serde_json::Value> {
+        self.pending_tool_calls()
+            .into_iter()
+            .find(|call| call.id == call_id)
+            .map(|call| call.arguments)
     }
 
     /// Close the tool calls a paused turn left open, so the conversation is
@@ -1878,6 +1918,9 @@ impl AgentExecutor {
             BatchOutcome::Stop(stop) => return self.finish_at_budget(stop, turn).await,
         }
 
+        // An empty reply after tool results is answered with one reminder
+        // per turn before it is accepted as the answer.
+        let mut empty_answer_nudged = false;
         for _ in 0..self.max_steps {
             // Pause boundary: between LLM rounds. Capture a checkpoint of the
             // work so far instead of discarding it.
@@ -1951,6 +1994,23 @@ impl AgentExecutor {
                     .usage
                     .shim_recovered_tool_calls
                     .saturating_add(u32::try_from(tool_calls.len()).unwrap_or(u32::MAX));
+            }
+
+            // A model that says nothing at all after its tool results has
+            // not answered the user. Ask once for the answer instead of
+            // ending the turn with empty content; a second empty reply is
+            // accepted as it is.
+            if tool_calls.is_empty()
+                && !empty_answer_nudged
+                && self.messages.last().is_some_and(|last| last.role == "tool")
+                && crate::function_calling::strip_thinking(&response.content)
+                    .trim()
+                    .is_empty()
+            {
+                empty_answer_nudged = true;
+                self.messages
+                    .push(StandardMessage::user(EMPTY_ANSWER_REMINDER));
+                continue;
             }
 
             // If no tool calls (native or shim-recovered), we're done — return content
@@ -2226,6 +2286,20 @@ impl AgentExecutor {
 
     fn tool_call_limit_reached(&self, tool_calls_made: usize) -> bool {
         self.max_tool_calls_per_turn > 0 && tool_calls_made >= self.max_tool_calls_per_turn
+    }
+
+    /// When `error` is an exhausted quota window that reopens within the
+    /// configured wait, the time it reopens.
+    fn quota_wait_deadline(&self, error: &crate::rate_limit::RateLimitError) -> Option<u64> {
+        let max_wait = self.quota_wait?;
+        let crate::rate_limit::RateLimitError::QuotaExhausted {
+            retry_at_unix_ms, ..
+        } = error
+        else {
+            return None;
+        };
+        let wait = self.rate_limiter.as_ref()?.millis_until(*retry_at_unix_ms);
+        (u128::from(wait) <= max_wait.as_millis()).then_some(*retry_at_unix_ms)
     }
 
     fn turn_deadline_passed(&self, turn: &TurnState) -> bool {
@@ -2536,7 +2610,29 @@ impl AgentExecutor {
                         }
                         continue;
                     }
-                    Err(error) => return Err(error.into()),
+                    Err(error) => {
+                        let Some(retry_at_unix_ms) = self.quota_wait_deadline(&error) else {
+                            return Err(error.into());
+                        };
+                        // Throttled, not failed: say so, sleep until the
+                        // window reopens, and ask for admission again.
+                        self.emit(StreamEvent::RateLimited {
+                            reason: error.to_string(),
+                            retry_at_unix_ms,
+                        })
+                        .await;
+                        let Some(limiter) = self.rate_limiter.clone() else {
+                            return Err(error.into());
+                        };
+                        tokio::select! {
+                            biased;
+                            _ = self.cancel_token.cancelled() => {
+                                return Err(crate::rate_limit::RateLimitError::Cancelled.into());
+                            }
+                            _ = limiter.sleep_until(retry_at_unix_ms) => {}
+                        }
+                        continue;
+                    }
                 };
                 let llm_core = match &self.llm_scheduler {
                     Some((scheduler, pid, nice)) => {
@@ -4385,6 +4481,89 @@ content: "I'll read it.\n```json\n{\"tool\": \"read_file\", \"arguments\": {\"pa
         }));
     }
 
+    /// A model that returns nothing after its tool results is asked once
+    /// for the answer; the turn does not end with empty content.
+    #[tokio::test]
+    async fn an_empty_reply_after_tool_results_is_asked_for_an_answer_once() {
+        let agent_id = uuid::Uuid::new_v4();
+        let provider_calls = Arc::new(AtomicUsize::new(0));
+        let session = Box::new(SequencedSession {
+            responses: vec![
+                tool_response(&["look"]),
+                content_response(""),
+                content_response("The file was read."),
+            ],
+            calls: provider_calls.clone(),
+            id: "mock".into(),
+        });
+        let mut executor = AgentExecutor::new_unconfined(
+            agent_id,
+            session,
+            counting_broker(agent_id, Arc::new(AtomicUsize::new(0))),
+            Arc::new(ToolRegistry::new()),
+            mock_context_manager(),
+            "test".into(),
+        );
+        let output = executor.run("read it").await.unwrap();
+        assert_eq!(output.content, "The file was read.");
+        assert_eq!(provider_calls.load(Ordering::SeqCst), 3);
+        let reminders = executor
+            .messages()
+            .iter()
+            .filter(|message| message.role == "user" && message.content == EMPTY_ANSWER_REMINDER)
+            .count();
+        assert_eq!(reminders, 1);
+        // The empty reply itself is not kept as an assistant message.
+        assert!(!executor
+            .messages()
+            .iter()
+            .any(|message| message.role == "assistant"
+                && message.content.is_empty()
+                && message.tool_calls.is_none()));
+
+        // The reminder is bounded: a model that stays silent ends the turn,
+        // and an empty first reply with no tool results is not nudged.
+        let provider_calls = Arc::new(AtomicUsize::new(0));
+        let session = Box::new(SequencedSession {
+            responses: vec![
+                tool_response(&["look"]),
+                content_response("<think>nothing to say</think>"),
+                content_response(""),
+                content_response("never requested"),
+            ],
+            calls: provider_calls.clone(),
+            id: "mock".into(),
+        });
+        let mut executor = AgentExecutor::new_unconfined(
+            agent_id,
+            session,
+            counting_broker(agent_id, Arc::new(AtomicUsize::new(0))),
+            Arc::new(ToolRegistry::new()),
+            mock_context_manager(),
+            "test".into(),
+        );
+        let output = executor.run("read it").await.unwrap();
+        assert_eq!(output.content, "");
+        assert_eq!(provider_calls.load(Ordering::SeqCst), 3);
+
+        let provider_calls = Arc::new(AtomicUsize::new(0));
+        let session = Box::new(SequencedSession {
+            responses: vec![content_response("")],
+            calls: provider_calls.clone(),
+            id: "mock".into(),
+        });
+        let mut executor = AgentExecutor::new_unconfined(
+            agent_id,
+            session,
+            counting_broker(agent_id, Arc::new(AtomicUsize::new(0))),
+            Arc::new(ToolRegistry::new()),
+            mock_context_manager(),
+            "test".into(),
+        );
+        executor.run("say nothing").await.unwrap();
+        assert_eq!(provider_calls.load(Ordering::SeqCst), 1);
+    }
+
     #[tokio::test]
     async fn per_turn_limit_accumulates_across_llm_rounds() {
         let agent_id = uuid::Uuid::new_v4();
@@ -5220,6 +5399,152 @@ content: "I'll read it.\n```json\n{\"tool\": \"read_file\", \"arguments\": {\"pa
         let stats = limiter.try_stats().unwrap();
         assert_eq!(stats.requests_this_minute, 1);
         assert_eq!(stats.reconciled_receipts, 1);
+    }
+
+    /// A turn that opted into waiting sleeps until the exhausted window
+    /// reopens and then reaches the provider; one that did not opt in, or
+    /// whose window is further away than it may wait, fails at once.
+    #[tokio::test]
+    async fn exhausted_cgroup_waits_for_the_window_when_the_turn_opted_in() {
+        let clock = Arc::new(crate::quota_clock::ManualQuotaClock::new(0));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let context = mock_context_manager();
+        let limiter = Arc::new(
+            crate::rate_limit::RateLimiter::with_store(
+                crate::rate_limit::RateLimitConfig {
+                    rpm: 100,
+                    tpm: 100_000,
+                    max_concurrent: 4,
+                },
+                context.clone(),
+                clock.clone(),
+            )
+            .unwrap(),
+        );
+        let cgroups = Arc::new(crate::cgroups::CgroupManager::new());
+        let group = cgroups.create(
+            "throttled".into(),
+            cgroups.root(),
+            crate::cgroups::CgroupLimits {
+                tokens_per_min: 64,
+                ..Default::default()
+            },
+        );
+        let gate = Arc::new(crate::syscall_gate::SyscallGate::with_mac(
+            cgroups,
+            false,
+            Vec::new(),
+        ));
+        let agent_id = uuid::Uuid::new_v4();
+        gate.try_register_agent(agent_id, crate::CapabilitySet::all(), Some(group))
+            .unwrap();
+        let constraints = gate.cgroup_quota_constraints(agent_id).unwrap();
+        let cancellation = CancellationToken::new();
+        let mut fill = limiter
+            .acquire_tokens_with_cgroups_cancellable(
+                64,
+                &constraints.constraints,
+                None,
+                &cancellation,
+            )
+            .await
+            .unwrap();
+        fill.mark_invoked().unwrap();
+        fill.reconcile(64).unwrap();
+
+        let mut executor = AgentExecutor::new(
+            agent_id,
+            Box::new(CountingContentSession {
+                calls: calls.clone(),
+                entered: None,
+                release: None,
+                fail: false,
+                id: "mock".into(),
+            }),
+            mock_broker(),
+            Arc::new(ToolRegistry::new()),
+            context,
+            gate.clone(),
+            "test".into(),
+        );
+        executor.set_rate_limiter(limiter.clone());
+
+        // The window reopens in 60 s; a turn that may wait 1 s does not wait.
+        executor.set_quota_wait(Some(std::time::Duration::from_secs(1)));
+        let refused = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            executor.send_with_retry(&[]),
+        )
+        .await
+        .expect("a window beyond the allowed wait must fail at once");
+        assert!(matches!(
+            refused,
+            Err(KernelError::RateLimit(
+                crate::rate_limit::RateLimitError::QuotaExhausted { .. }
+            ))
+        ));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+        // A turn that may wait two minutes says it is waiting, sleeps on the
+        // quota clock, and sends the request when the window reopens.
+        executor.set_quota_wait(Some(std::time::Duration::from_secs(120)));
+        let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(8);
+        executor.event_tx = Some(event_tx);
+        let reopen = {
+            let clock = clock.clone();
+            tokio::spawn(async move {
+                let event = event_rx.recv().await.expect("a waiting event");
+                let StreamEvent::RateLimited {
+                    reason,
+                    retry_at_unix_ms,
+                } = event
+                else {
+                    panic!("expected a rate-limited event, got {event:?}");
+                };
+                assert!(reason.contains("quota exhausted"), "{reason}");
+                assert_eq!(retry_at_unix_ms, 60_000);
+                // Let the executor reach its sleep, then open the window.
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                clock.set(retry_at_unix_ms);
+            })
+        };
+        let response = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            executor.send_with_retry(&[]),
+        )
+        .await
+        .expect("the request must be admitted once the window reopens");
+        assert!(response.is_ok(), "{:?}", response.err());
+        reopen.await.unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // Cancelling the turn ends a wait in progress.
+        clock.set(120_000);
+        let mut fill = limiter
+            .acquire_tokens_with_cgroups_cancellable(
+                64,
+                &constraints.constraints,
+                None,
+                &cancellation,
+            )
+            .await
+            .unwrap();
+        fill.mark_invoked().unwrap();
+        fill.reconcile(64).unwrap();
+        executor.event_tx = None;
+        let cancel = executor.cancel_token.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            cancel.cancel();
+        });
+        let cancelled = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            executor.send_with_retry(&[]),
+        )
+        .await
+        .expect("cancellation must end the wait");
+        assert!(cancelled.is_err());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

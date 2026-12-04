@@ -270,12 +270,16 @@ are no live results for them.
 - `search-files-container` needs `--container-image` and a running Docker
   daemon; otherwise it is skipped with the reason. The container path has
   not been exercised by the rig's tests.
-- `browser-search-read` and `browser-consequential-click` are always skipped:
-  the rig installs no browser driver and serves no fixture site (their
-  prompts name `http://127.0.0.1:8089/`, which nothing serves). They are task
-  definitions for a browser-enabled rig and have never been run, against a
-  scripted server or a model. The same flows are covered without a model by
-  `tests/src/browser_control.rs` and `tests/src/browser_chromium.rs`.
+- `browser-search-read` and `browser-consequential-click` need a rig built
+  with the Chromium driver and a browser to start:
+  `cargo run -p os-benchmark --features browser --bin harness-rig -- run ... --browser-executable /path/to/chromium`.
+  The rig then serves a small fixture site on `127.0.0.1:8089`
+  (`src/harness_rig/browser_site.rs`), allows the browser to reach only that
+  address, and adds the MAC rule that lets the task's profile use the
+  browser. Without the feature or the flag they are skipped with the reason.
+  The rig never downloads a browser, and no CI job runs these two tasks. The
+  same flows are covered without a model by `tests/src/browser_control.rs`
+  and `tests/src/browser_chromium.rs`.
 - The tool-outcome labels are read from the tool-result text the kernel
   gives the model (`Tool '<name>' denied by kernel: ...`). The rig's tests
   fail if that text changes.

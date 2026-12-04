@@ -291,6 +291,85 @@ async fn native_adapters_assemble_interleaved_parallel_tool_arguments() {
     }
 }
 
+/// Framing that real OpenAI-compatible servers produce and that leaves no
+/// doubt about what was asked for is accepted, not turned into a failed turn.
+#[tokio::test]
+async fn native_adapters_accept_loosely_framed_tool_call_streams() {
+    let server = MockServer::start().await;
+    let body = [
+        // Indexes start at 1 and have gaps; the identity is repeated as empty
+        // strings on continuation deltas.
+        sse_event(json!({"choices": [{"index": 0, "delta": {"role": "assistant", "content": "", "tool_calls": [{"index": 1, "id": "call-a", "type": "function", "function": {"name": "read", "arguments": ""}}]}, "finish_reason": null}]})),
+        sse_event(json!({"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "id": "", "function": {"name": "", "arguments": "{\"path\":\"a.txt\"}"}}]}, "finish_reason": null}]})),
+        // The same call again, verbatim, under another index.
+        sse_event(json!({"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 3, "id": "call-a", "type": "function", "function": {"name": "read", "arguments": "{\"path\":\"a.txt\"}"}}]}, "finish_reason": null}]})),
+        // A different call that reuses the identifier.
+        sse_event(json!({"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 4, "id": "call-a", "type": "function", "function": {"name": "read", "arguments": "{\"path\":\"b.txt\"}"}}]}, "finish_reason": null}]})),
+        // A function without arguments, sent with empty argument text.
+        sse_event(json!({"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 6, "id": "call-c", "type": "function", "function": {"name": "list", "arguments": ""}}]}, "finish_reason": null}]})),
+        // An entry that names nothing and asks for nothing.
+        sse_event(json!({"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 7, "function": {"arguments": ""}}]}, "finish_reason": null}]})),
+        // The finish reason arrives twice.
+        sse_event(json!({"choices": [{"index": 0, "delta": {"content": "", "role": "assistant"}, "finish_reason": "tool_calls"}]})),
+        sse_event(json!({"choices": [{"index": 0, "delta": {"content": "", "role": "assistant"}, "finish_reason": "tool_calls"}], "usage": {"prompt_tokens": 9, "completion_tokens": 4, "total_tokens": 13}})),
+        "data: [DONE]\n\n".to_string(),
+    ]
+    .concat();
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(body))
+        .expect(6)
+        .mount(&server)
+        .await;
+    for adapter in native_adapters(&server.uri()) {
+        let (response, _deltas) = collect(adapter.as_ref(), &[]).await.unwrap();
+        let calls = &response.tool_calls;
+        assert_eq!(calls.len(), 3, "{}: {calls:?}", adapter.id());
+        assert_eq!(
+            (calls[0].id.as_str(), calls[0].name.as_str()),
+            ("call-a", "read")
+        );
+        assert_eq!(calls[0].arguments, json!({"path": "a.txt"}));
+        assert_eq!(calls[1].name, "read");
+        assert_eq!(calls[1].arguments, json!({"path": "b.txt"}));
+        assert!(!calls[1].id.is_empty() && calls[1].id != "call-a");
+        assert_eq!(
+            (calls[2].id.as_str(), calls[2].name.as_str()),
+            ("call-c", "list")
+        );
+        assert_eq!(calls[2].arguments, json!({}));
+        assert!(calls.iter().all(|call| call.malformed.is_none()));
+        assert_eq!(response.finish_reason.as_deref(), Some("tool_calls"));
+    }
+}
+
+/// Arguments with no function name cannot be dispatched, but they are the
+/// model's mistake, not a broken stream: the call comes back flagged so the
+/// executor can tell the model, instead of the turn ending.
+#[tokio::test]
+async fn native_adapters_flag_a_streamed_call_without_a_function_name() {
+    let server = MockServer::start().await;
+    let body = [
+        sse_event(json!({"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "nameless", "function": {"arguments": "{\"path\":\"a.txt\"}"}}]}, "finish_reason": "tool_calls"}]})),
+        "data: [DONE]\n\n".to_string(),
+    ]
+    .concat();
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(body))
+        .expect(6)
+        .mount(&server)
+        .await;
+    for adapter in native_adapters(&server.uri()) {
+        let (response, _deltas) = collect(adapter.as_ref(), &[]).await.unwrap();
+        assert_eq!(response.tool_calls.len(), 1);
+        let call = &response.tool_calls[0];
+        assert_eq!(call.id, "nameless");
+        assert_eq!(call.name, "unnamed_tool");
+        let malformed = call.malformed.as_ref().expect("flagged malformed");
+        assert!(malformed.error.contains("no function"), "{malformed:?}");
+        assert_eq!(malformed.raw, "{\"path\":\"a.txt\"}");
+    }
+}
+
 #[tokio::test]
 async fn native_adapters_flag_malformed_streamed_tool_arguments() {
     for (raw, error_prefix) in [

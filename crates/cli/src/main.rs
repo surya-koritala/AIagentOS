@@ -108,7 +108,10 @@ async fn handle_slash(
     kernel: &AgentKernelImpl,
 ) -> bool {
     match cmd.split_whitespace().next().unwrap_or("") {
-        "/quit" | "/exit" => std::process::exit(0),
+        "/quit" | "/exit" => {
+            kernel.flush_telemetry().await;
+            std::process::exit(0)
+        }
         "/id" => {
             println!("\x1b[90m{thread}\x1b[0m");
             true
@@ -291,11 +294,9 @@ async fn main() {
     }
 
     // Install structured logging first so kernel init (persistence/auth) logs emit.
-    if acp {
-        logging::init_logging_to_stderr();
-    } else {
-        logging::init_logging();
-    }
+    // Standard output carries the answer (`-c`, pipe mode) or a protocol
+    // (`acp`), so log lines always go to standard error.
+    logging::init_logging_to_stderr();
     let config = Config::try_load()
         .unwrap_or_else(|error| fail(format!("failed to load configuration: {error}")));
     // A first run with nothing configured gets instructions, before the data
@@ -325,6 +326,10 @@ async fn main() {
     #[cfg(feature = "browser")]
     kernel.install_browser_driver(Arc::new(resources::cdp::ChromiumDriver::new()));
     register_providers(&kernel, &config);
+    // Desktop control likewise: the kernel only ever talks to the helper
+    // process this launcher starts, and kills it to stop.
+    #[cfg(feature = "desktop")]
+    starlings_cli::providers::install_desktop_control(&kernel, &config);
 
     if acp {
         let hub_config = HubConfig::from_config(&config)
@@ -397,6 +402,9 @@ async fn main() {
             agent
         }
         None => {
+            // The agent works in the directory `starlings` was started in:
+            // the kernel's sandbox defaults, with that directory as the
+            // workspace its file tools and commands are confined to.
             let handle = kernel
                 .create_agent_full(AgentConfig {
                     name: "cli-agent".into(),
@@ -404,7 +412,10 @@ async fn main() {
                     llm_provider: config.llm_provider.clone(),
                     permission_profile: config.permission_profile.clone(),
                     priority: Priority::default(),
-                    sandbox_config: None,
+                    sandbox_config: Some(starlings_cli::session::workspace_sandbox(
+                        kernel.sandbox_manager.default_agent_config(),
+                        std::env::current_dir().ok(),
+                    )),
                 })
                 .await
                 .unwrap_or_else(|e| fail(format!("failed to create agent: {e}")));
@@ -461,6 +472,9 @@ async fn main() {
     // gate, and an orchestrated plan that needs approval ends the run with
     // exit status 3.
     let headless_prompt = match (&one_shot, &piped_input) {
+        // `-c` under a non-terminal standard input with nothing on it (a
+        // script, `</dev/null`) is the command alone.
+        (Some(cmd), Some(piped)) if piped.trim().is_empty() => Some(cmd.clone()),
         (Some(cmd), Some(piped)) => Some(format!("{cmd}\n\nInput:\n{piped}")),
         (Some(cmd), None) => Some(cmd.clone()),
         (None, Some(piped)) => {
@@ -503,6 +517,8 @@ async fn main() {
         if report.outcome.stop_reason == StopReason::AwaitingApproval {
             eprintln!("\x1b[90mConversation: {thread}\x1b[0m");
         }
+        // The process ends here: spans still queued would never be sent.
+        kernel.flush_telemetry().await;
         std::process::exit(report.exit_code());
     }
 
@@ -567,6 +583,7 @@ async fn main() {
             Err(e) => eprintln!("\x1b[31m  Error: {e}\x1b[0m\n"),
         }
     }
+    kernel.flush_telemetry().await;
     eprintln!("\n\x1b[90mSaved: {thread}\x1b[0m");
 }
 
@@ -593,11 +610,12 @@ fn print_turn(report: &TurnReport) {
     }
     println!("\n\x1b[37m{}\x1b[0m", out.content.trim_end());
     if out.usage.tool_calls > 0 {
+        // No price is shown: the turn's usage carries tokens, and a figure
+        // derived from a fixed rate would be wrong for almost every model.
+        // `/usage` reports cost from the configured pricing.
         eprintln!(
-            "\x1b[90m  [{} tools, {} tokens, ${:.4}]\x1b[0m\n",
-            out.usage.tool_calls,
-            out.usage.total_tokens,
-            f64::from(out.usage.total_tokens) * 0.00001
+            "\x1b[90m  [{} tools, {} tokens]\x1b[0m\n",
+            out.usage.tool_calls, out.usage.total_tokens
         );
     } else {
         eprintln!("\x1b[90m  [{} tokens]\x1b[0m\n", out.usage.total_tokens);

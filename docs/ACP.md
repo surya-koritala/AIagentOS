@@ -8,8 +8,9 @@ workspace depends on the ACP shapes.
 
 **Not validated against a real ACP client.** The agent is tested in process
 (`crates/cli/tests/acp.rs`) against the types in this repository, with a
-scripted model. No editor has been connected to it and no live model has been
-run. Field names follow the published version 1 schema as understood when it
+scripted model. No editor has been connected to it. One live-model run over
+stdio with a scripted JSON-RPC client is recorded in
+[LIVE_ACCEPTANCE.md](LIVE_ACCEPTANCE.md). Field names follow the published version 1 schema as understood when it
 was written; expect to adjust them on first contact with a real client.
 
 ```bash

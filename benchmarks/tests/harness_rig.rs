@@ -134,6 +134,7 @@ fn options(server: &MockServer) -> RunOptions {
         max_steps: 16,
         timeout: Duration::from_secs(60),
         container_image: None,
+        browser_executable: None,
     }
 }
 
@@ -1209,6 +1210,18 @@ async fn browser_tasks_are_skipped_with_a_reason() {
         let reason = result.reason.unwrap_or_default();
         assert!(reason.contains("browser"), "{reason}");
         assert!(transcript.events.is_empty());
+
+        // A browser that is not there is a skip with the reason, not a
+        // failed task.
+        let mut missing = options(&model);
+        missing.browser_executable = Some("/nonexistent/chromium".into());
+        let (result, _) = run_task(&task(id), &missing).await;
+        assert_eq!(result.status, Status::Skipped, "{id}");
+        let reason = result.reason.unwrap_or_default();
+        assert!(
+            reason.contains("--features browser") || reason.contains("is not a file"),
+            "{reason}"
+        );
     }
 }
 

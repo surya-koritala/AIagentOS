@@ -178,7 +178,8 @@ base_url = "http://127.0.0.1:11434/v1"
 (`llm_provider = "local"` uses Ollama's native API instead; see
 [PROVIDERS.md](PROVIDERS.md).)
 
-**OpenRouter.** Not exercised against a live endpoint in development.
+**OpenRouter.** Exercised once against the live endpoint; see
+[LIVE_ACCEPTANCE.md](LIVE_ACCEPTANCE.md).
 
 ```toml
 llm_provider = "openrouter"                # https://openrouter.ai/api/v1

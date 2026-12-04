@@ -6656,6 +6656,9 @@ fn public_stream_event(event: crate::execution::StreamEvent) -> Option<MessageSt
         // Approval pauses happen only on conversation turns (`turn_start`),
         // which have their own item stream.
         | crate::execution::StreamEvent::ToolApprovalRequested { .. }
+        // Waiting for a quota window is opted into by conversation turns
+        // only; `SendMessage` streams fail the request instead.
+        | crate::execution::StreamEvent::RateLimited { .. }
         | crate::execution::StreamEvent::Error(_) => None,
     }
 }

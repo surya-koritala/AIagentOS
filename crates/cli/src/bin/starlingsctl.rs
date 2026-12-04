@@ -105,6 +105,7 @@ const USAGE: &str = "usage: starlingsctl [--addr HOST:PORT] [--token TOKEN] [--t
            starlingsctl [SERVER OPTIONS] receipt export AGENT_ID <RECEIPT_ID|--request REQUEST_ID> OUTPUT_FILE\n\
            starlingsctl [SERVER OPTIONS] receipt public-key [OUTPUT_FILE]\n\
            starlingsctl receipt verify RECEIPT_FILE --public-key PUBLIC_KEY_FILE [--json]   (offline)\n\
+             (RECEIPT_FILE may also be an orchestrator verification-record.json)\n\
            starlingsctl [SERVER OPTIONS] receipt verify RECEIPT_FILE [--json]\n\
          \n\
          signed package commands:\n\
@@ -518,8 +519,63 @@ fn run_receipt_verify_offline(arguments: &[String]) -> bool {
     };
     let key = parse_receipt_key(&read_bounded_file(key_file, 4096, "receipt public key"));
     let receipt = read_bounded_file(file, MAX_RECEIPT_FILE_BYTES, "receipt");
-    print_verified_receipt(&verify_receipt_or_exit(&receipt, key), json);
+    if is_verification_record(&receipt) {
+        print_verified_record(&receipt, key, json);
+    } else {
+        print_verified_receipt(&verify_receipt_or_exit(&receipt, key), json);
+    }
     true
+}
+
+/// Whether `bytes` is a signed verification record (the orchestrator's
+/// `.starlings/session/verification-record.json`) rather than a run receipt.
+/// The two are signed under different domains, so each needs its own check.
+fn is_verification_record(bytes: &[u8]) -> bool {
+    serde_json::from_slice::<serde_json::Value>(bytes)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("format")
+                .and_then(|format| format.as_str())
+                .map(|format| format == kernel::receipt::VERIFICATION_RECORD_FORMAT)
+        })
+        .unwrap_or(false)
+}
+
+/// Verify a signed verification record and print its verdict and checks, or
+/// the signed body as JSON.
+fn print_verified_record(bytes: &[u8], key: starlings_sdk::TrustedReceiptKey, json: bool) {
+    let verified =
+        kernel::receipt::verify_verification_record(bytes, &[key]).unwrap_or_else(|error| {
+            fail_operator(format!("verification record verification FAILED: {error}"))
+        });
+    if json {
+        print_json(&verified.record, "verification record");
+        return;
+    }
+    let record = &verified.record;
+    println!("verification record {}", record.record_id);
+    println!("agent     {}", record.agent_id);
+    println!(
+        "plan      version {} ({})",
+        record.plan_version, record.plan_digest
+    );
+    println!(
+        "verdict   {} after {} repair round(s)",
+        record.verdict, record.repair_rounds
+    );
+    for check in &record.checks {
+        println!(
+            "  {:<12} {} ({}{}): {}",
+            check.status,
+            check.id,
+            check.kind,
+            if check.manual { ", manual" } else { "" },
+            check.reason
+        );
+    }
+    println!("signature OK (key {})", verified.key_id);
+    println!("hash      {}", verified.record_hash);
 }
 
 async fn run_receipt_online(mut args: CommandArgs, mut client: OperatorClient) {

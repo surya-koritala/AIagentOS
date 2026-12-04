@@ -14,12 +14,14 @@ use tracing_subscriber::EnvFilter;
 /// Install the global tracing subscriber. Idempotent-safe to call once at
 /// startup; a second call is ignored (so it never panics if something already
 /// set a global subscriber).
+#[allow(dead_code)] // `starlings` includes this file and logs to standard error.
 pub fn init_logging() {
     init(false)
 }
 
-/// Like [`init_logging`], but every line goes to standard error. Used where
-/// standard output carries a protocol (`starlings acp`).
+/// Like [`init_logging`], but every line goes to standard error. Used by
+/// `starlings`, whose standard output carries the answer (`-c`, pipe mode) or
+/// a protocol (`starlings acp`).
 #[allow(dead_code)] // `starlings-server` includes this file and does not use it.
 pub fn init_logging_to_stderr() {
     init(true)
@@ -31,7 +33,15 @@ fn init(stderr: bool) {
 
     let json = matches!(log_format().as_deref(), Some("json") | Some("JSON"));
 
-    if stderr {
+    if stderr && json {
+        let _ = tracing_subscriber::fmt()
+            .json()
+            .with_env_filter(filter)
+            .with_current_span(true)
+            .with_span_list(true)
+            .with_writer(std::io::stderr)
+            .try_init();
+    } else if stderr {
         let _ = tracing_subscriber::fmt()
             .with_env_filter(filter)
             .with_target(false)

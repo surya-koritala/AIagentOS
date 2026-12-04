@@ -89,7 +89,7 @@ impl Phase {
                 | (Plan, Research)
                 | (Research, Report | AskUser)
                 | (Report, AwaitApproval | Execute | Verify)
-                | (AwaitApproval, Execute | Plan | Final)
+                | (AwaitApproval, Execute | DefineDone | Plan | Final)
                 | (Execute, Verify | AskUser | AwaitApproval)
                 | (Verify, Final | Plan | AwaitApproval)
         )

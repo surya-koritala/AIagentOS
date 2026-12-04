@@ -39,6 +39,20 @@ pub fn register_providers(kernel: &AgentKernelImpl, config: &Config) {
     }
 }
 
+/// Wire desktop control into a kernel built from `config`: the launcher of
+/// the separate helper process (the only driver the kernel talks to, and
+/// what the kill switch kills) and the vision model behind `ui_locate`.
+///
+/// The helper is found through `[desktop] helper`, then
+/// `STARLINGS_DESKTOP_HELPER`, then beside the running executable. With
+/// none of them the desktop tools report that no helper was found.
+pub fn install_desktop_control(kernel: &AgentKernelImpl, config: &Config) {
+    kernel.install_desktop_driver(Arc::new(kernel::desktop::helper::HelperLauncher::new(
+        config.desktop.resolved_helper(),
+    )));
+    register_desktop_grounding(kernel, config);
+}
+
 /// Environment variable holding the API key of the `[desktop.grounding]`
 /// endpoint, when it needs one.
 pub const DESKTOP_GROUNDING_KEY_ENV: &str = "STARLINGS_DESKTOP_GROUNDING_API_KEY";
@@ -365,6 +379,34 @@ fn report_tool_tier(kernel: &AgentKernelImpl, provider: &kernel::ProviderId) {
 mod tests {
     use super::*;
     use kernel::connector::{CapabilityOverrides, ProviderType, ToolCallTier, ToolMode};
+
+    #[tokio::test]
+    async fn desktop_control_gets_its_driver_and_its_grounding_provider() {
+        use kernel::connector::AgentConnector;
+        let mut config = config("openai");
+        config.desktop.enabled = true;
+        config.desktop.helper = Some("/nonexistent/starlings-desktop-helper".into());
+        config.desktop.grounding.provider = Some("grounder".into());
+        config.desktop.grounding.model = Some("ui-vision".into());
+        config.desktop.grounding.base_url = Some("http://127.0.0.1:9/v1".into());
+        let kernel = AgentKernelImpl::new().expect("kernel");
+        kernel.configure_desktop(config.desktop.clone());
+        kernel.set_desktop_attended(true);
+        let before = kernel.desktop().availability().expect_err("no driver yet");
+        assert!(before.contains("no desktop driver"), "{before}");
+
+        install_desktop_control(&kernel, &config);
+
+        // The driver is installed: what is missing now is the helper file.
+        let after = kernel.desktop().availability().expect_err("no helper");
+        assert!(!after.contains("no desktop driver"), "{after}");
+        assert!(after.contains("helper"), "{after}");
+        assert!(kernel
+            .connector
+            .list_providers()
+            .iter()
+            .any(|provider| provider.id == "grounder"));
+    }
 
     fn config(provider: &str) -> Config {
         Config {

@@ -35,6 +35,10 @@ RUN OPTIONS:
   --container-image <ref>  Digest-pinned image (name@sha256:...) for tasks
                            that require a container; without it they are
                            skipped
+  --browser-executable <path>
+                           Chromium or Chrome for tasks that require a
+                           browser (needs a rig built with --features
+                           browser); without it they are skipped
 
 EXIT STATUS:
   0  every task passed or was skipped
@@ -138,6 +142,7 @@ fn parse_run(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result<Co
     let mut max_steps = 16u32;
     let mut timeout_secs = 300u64;
     let mut container_image = None;
+    let mut browser_executable = None;
 
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
@@ -177,6 +182,12 @@ fn parse_run(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result<Co
             }
             "--container-image" => {
                 container_image = Some(value(&mut iter, "--container-image")?.to_string());
+            }
+            "--browser-executable" => {
+                browser_executable = Some(std::path::PathBuf::from(value(
+                    &mut iter,
+                    "--browser-executable",
+                )?));
             }
             "-h" | "--help" => return Ok(Command::Help),
             "--api-key" => {
@@ -226,6 +237,7 @@ fn parse_run(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result<Co
             max_steps,
             timeout: Duration::from_secs(timeout_secs),
             container_image,
+            browser_executable,
         },
         tasks,
         only,

@@ -5506,6 +5506,7 @@ impl AgentKernelImpl {
         let interaction = self.agent_interaction(agent_id);
         executor.set_user_interactive(self.user_interactive() || interaction.user_questions);
         executor.set_approval_interactive(interaction.tool_approvals);
+        executor.set_quota_wait(interaction.quota_wait);
         executor.set_supervised(self.is_supervised(agent_id));
         executor.set_dry_run(self.dry_run(agent_id));
         let baseline = stored.checkpoint.clone();
@@ -6337,6 +6338,7 @@ impl AgentKernelImpl {
         let interaction = self.agent_interaction(agent_id);
         executor.set_user_interactive(self.user_interactive() || interaction.user_questions);
         executor.set_approval_interactive(interaction.tool_approvals);
+        executor.set_quota_wait(interaction.quota_wait);
         executor.set_supervised(self.is_supervised(agent_id));
         executor.set_dry_run(self.dry_run(agent_id));
         executor.set_turn_shape(shape);
@@ -6463,6 +6465,15 @@ impl AgentKernelImpl {
             }
         }
         None
+    }
+
+    /// Push the spans still queued for the collector and stop the exporter,
+    /// without stopping any agent. For a short-lived process (a one-shot
+    /// command) that is about to exit and whose conversation must stay
+    /// resumable; a long-lived one flushes in [`shutdown`](Self::shutdown).
+    /// Turns that run afterwards produce no spans.
+    pub async fn flush_telemetry(&self) {
+        self.turn_audit.shutdown().await;
     }
 
     /// Graceful shutdown — persist all agent states, terminate sessions.

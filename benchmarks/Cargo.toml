@@ -57,10 +57,16 @@ path = "src/bin/coding-comparison.rs"
 name = "harness-rig"
 path = "src/bin/harness-rig.rs"
 
+[features]
+# Lets `harness-rig` run the `browser-*` tasks: compiles the Chromium driver.
+# The rig still needs `--browser-executable`; it never downloads a browser.
+browser = ["dep:resources", "resources/browser"]
+
 [dependencies]
 kernel = { package = "starlings-kernel", path = "../crates/kernel", version = "=0.4.0-rc.1", features = ["qualification"] }
 adapters = { package = "starlings-adapters", path = "../crates/adapters", version = "=0.4.0-rc.1" }
 starlings-sdk = { path = "../crates/sdk", version = "=0.4.0-rc.1" }
+resources = { package = "starlings-resources", path = "../crates/resources", version = "=0.4.0-rc.1", optional = true }
 coding-agent = { path = "../crates/coding-agent", version = "=0.4.0-rc.1" }
 harness = { package = "starlings-harness", path = "../crates/harness", version = "=0.4.0-rc.1" }
 tokio = { version = "1", features = ["full"] }

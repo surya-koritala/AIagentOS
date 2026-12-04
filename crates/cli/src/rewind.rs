@@ -84,11 +84,19 @@ pub fn parse(input: &str) -> Result<Option<RewindCommand>, String> {
 
 /// The checkpoint `/rewind` without an id rewinds to: the first step of the
 /// most recent turn, so the whole turn is undone.
+///
+/// Records left by earlier rewinds are skipped. They belong to no turn, and
+/// rewinding to one only reverses that rewind, which is not what "undo the
+/// last turn" means after an `/undo`.
 pub fn latest_turn_start(checkpoints: &[CheckpointSummary]) -> Option<CheckpointId> {
-    let last = checkpoints.last()?;
-    checkpoints
-        .iter()
-        .rev()
+    let steps = || {
+        checkpoints
+            .iter()
+            .rev()
+            .filter(|summary| !matches!(summary.step, StepKind::Rewind { .. }))
+    };
+    let last = steps().next()?;
+    steps()
         .take_while(|summary| summary.turn.is_some() && summary.turn == last.turn)
         .last()
         .map(|summary| summary.id)
@@ -262,6 +270,24 @@ mod tests {
         // A step outside any turn stands alone.
         let checkpoints = vec![summary(1, Some("t1")), summary(2, None), summary(3, None)];
         assert_eq!(latest_turn_start(&checkpoints), Some(CheckpointId(3)));
+    }
+
+    #[test]
+    fn default_rewind_target_ignores_earlier_rewinds() {
+        // `/undo` leaves a rewind record outside any turn. A following
+        // `/rewind` must still undo the whole turn, not reverse the undo.
+        let mut undo = summary(4, None);
+        undo.step = StepKind::Rewind {
+            to: CheckpointId(3),
+        };
+        let checkpoints = vec![
+            summary(1, Some("t1")),
+            summary(2, Some("t2")),
+            summary(3, Some("t2")),
+            undo.clone(),
+        ];
+        assert_eq!(latest_turn_start(&checkpoints), Some(CheckpointId(2)));
+        assert_eq!(latest_turn_start(&[undo]), None);
     }
 
     #[test]

@@ -12,8 +12,10 @@
 //!   (request, scripted answers, approve or reject) on the same kernel.
 //! - [`checks`] — evaluates checks against real state.
 //! - [`report`] — per-task results, run summaries and `compare`.
+//! - [`browser_site`] — the local fixture site of the `browser-*` tasks.
 //! - [`cli`] — argument parsing for the `harness-rig` binary.
 
+pub mod browser_site;
 pub mod checks;
 pub mod cli;
 mod orchestrated;

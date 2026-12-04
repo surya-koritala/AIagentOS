@@ -22,8 +22,10 @@ in-process fake drivers. The DevTools driver is tested against a real
 headless Chromium serving local `wiremock` pages. The desktop helper and its
 AT-SPI backend are tested against a real accessibility bus in an isolated
 Xvfb session with a small GTK 3 application (see [Tests and CI](#tests-and-ci)
-for exactly what that covers). No live model has driven either, no public
-website has been visited, and no test has touched a real user's desktop
+for exactly what that covers). One live-model pass over both, against a local
+mock site and an isolated X11 session, is recorded in
+[LIVE_ACCEPTANCE.md](LIVE_ACCEPTANCE.md), including what did not work
+(`ui_locate`). No public website has been visited, and no test has touched a real user's desktop
 session, a Wayland compositor, macOS or Windows.
 
 ## Layers

@@ -340,6 +340,23 @@ async fn requesting_changes_makes_a_new_plan_version_and_drops_the_approval() {
         .unwrap();
     assert!(replanned.contains("call the file notes.txt, not note.txt"));
     assert!(replanned.contains("plan version 1"));
+    // What the user changed may change what "done" means, so the contract
+    // was written again first, from the feedback and the checks so far.
+    assert_eq!(rig.recorder.count("define-done"), 2);
+    let redefined = prompts
+        .iter()
+        .filter(|prompt| prompt.starts_with("[orchestrator phase: define-done]"))
+        .nth(1)
+        .unwrap();
+    assert!(redefined.contains("call the file notes.txt, not note.txt"));
+    assert!(redefined.contains("The checks so far:"));
+    assert!(redefined.contains("the note exists"));
+    let first_definition = prompts
+        .iter()
+        .find(|prompt| prompt.starts_with("[orchestrator phase: define-done]"))
+        .unwrap();
+    assert!(!first_definition.contains("The checks so far:"));
+    assert!(!first_definition.contains("{{feedback}}"));
     assert!(!rig.workspace.join("notes.txt").exists());
 
     // The old plan can no longer be approved at the kernel.

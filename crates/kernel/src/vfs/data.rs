@@ -174,7 +174,13 @@ fn text<'a>(parameters: &'a Value, name: &str, limit: usize) -> Result<&'a str, 
         .get(name)
         .and_then(Value::as_str)
         .filter(|value| value.len() <= limit)
-        .ok_or_else(|| failed("invalid or oversized memory parameter"))
+        .ok_or_else(|| {
+            // Name the parameter: the model reads this and has to be able to
+            // correct the call.
+            failed(&format!(
+                "parameter `{name}` is required and must be text of at most {limit} bytes"
+            ))
+        })
 }
 pub(crate) fn validated_key(key: &str) -> Result<(), ResourceError> {
     if key.is_empty()
@@ -879,6 +885,21 @@ impl AgentKernelImpl {
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    /// From a live run: `skill_read` without `path` answered "invalid or
+    /// oversized memory parameter", which told the model nothing.
+    #[test]
+    fn a_missing_text_parameter_is_named_in_the_error() {
+        let error = text(&serde_json::json!({"name": "changelog-entry"}), "path", 512).unwrap_err();
+        let message = error.to_string();
+        assert!(message.contains("`path`"), "{message}");
+        assert!(message.contains("required"), "{message}");
+        assert_eq!(
+            text(&serde_json::json!({"path": "a.md"}), "path", 512).unwrap(),
+            "a.md"
+        );
+        assert!(text(&serde_json::json!({"path": "a.md"}), "path", 2).is_err());
+    }
 
     proptest! {
         #[test]

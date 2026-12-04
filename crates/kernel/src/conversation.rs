@@ -956,6 +956,10 @@ pub struct AgentInteraction {
     pub user_questions: bool,
     /// A call that needs approval pauses the turn for a decision.
     pub tool_approvals: bool,
+    /// A model request refused because a quota window is exhausted waits for
+    /// the window to reopen when that is at most this far away, and the
+    /// surface is told (`StreamEvent::RateLimited`). `None` fails the turn.
+    pub quota_wait: Option<std::time::Duration>,
 }
 
 impl AgentKernelImpl {
@@ -1029,13 +1033,21 @@ impl AgentKernelImpl {
             )));
         };
         let prepared = async {
+            let executor = self.ensure_executor(agent_id).await?;
+            let mut executor = executor.lock().await;
             if decision == ToolApprovalDecision::Approved {
-                let arguments: serde_json::Value =
-                    serde_json::from_str(&pending.question.arguments).map_err(|error| {
+                // The pending question carries the arguments as observers
+                // see them, with secret values replaced by digests. The
+                // grant is for the call the model made, so it is taken from
+                // the open call itself.
+                let arguments = match executor.pending_call_arguments(call_id) {
+                    Some(arguments) => arguments,
+                    None => serde_json::from_str(&pending.question.arguments).map_err(|error| {
                         KernelError::Policy(format!(
                             "the paused call's arguments are not valid JSON: {error}"
                         ))
-                    })?;
+                    })?,
+                };
                 self.approve_tool_call(
                     agent_id,
                     &pending.question.target_tool,
@@ -1043,8 +1055,6 @@ impl AgentKernelImpl {
                     granted,
                 )?;
             }
-            let executor = self.ensure_executor(agent_id).await?;
-            let mut executor = executor.lock().await;
             executor.supply_approval_decision(call_id, decision.clone());
             if let Some(events) = events.clone() {
                 executor.set_event_channel(events);

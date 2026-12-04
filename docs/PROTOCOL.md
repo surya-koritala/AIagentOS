@@ -359,8 +359,11 @@ orchestrated turn runs `harness::Orchestrator` and the kernel crate must not
 depend on the harness. `starlings-server` installs the hub; a server without
 one answers every conversation operation with a typed error.
 
-Everything here has been exercised with a scripted in-process model only
-(`crates/harness-server/tests/wire.rs`). **No live model has been run.**
+The tests use a scripted in-process model
+(`crates/harness-server/tests/wire.rs`). One live-model pass (a direct turn
+with a tool approval, a reconnect and a denial through the SDK) is recorded
+in [LIVE_ACCEPTANCE.md](LIVE_ACCEPTANCE.md); orchestrated turns over the wire
+have not been run against a live model.
 
 ### Threads
 

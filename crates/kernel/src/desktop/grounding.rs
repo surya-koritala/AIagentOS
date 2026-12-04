@@ -134,8 +134,9 @@ pub fn grounding_prompt(width: u32, height: u32, instruction: &str) -> String {
 }
 
 /// Parse a grounding reply. Strict: the reply must be one JSON object with a
-/// `candidates` array (a Markdown code fence around it is tolerated);
-/// anything else is an error rather than a guess.
+/// `candidates` array, or that array on its own, which some vision models
+/// send (a Markdown code fence around either is tolerated). Anything else is
+/// an error rather than a guess.
 pub fn parse_candidates(reply: &str) -> Result<Vec<Candidate>, String> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -149,7 +150,10 @@ pub fn parse_candidates(reply: &str) -> Result<Vec<Candidate>, String> {
         .and_then(|rest| rest.strip_suffix("```"))
         .unwrap_or(trimmed)
         .trim();
-    let parsed: Reply = serde_json::from_str(body)
+    let parsed = serde_json::from_str::<Reply>(body)
+        .or_else(|_| {
+            serde_json::from_str::<Vec<Candidate>>(body).map(|candidates| Reply { candidates })
+        })
         .map_err(|_| "the grounding model did not return the required JSON".to_string())?;
     Ok(parsed
         .candidates
@@ -336,11 +340,18 @@ mod tests {
             parse_candidates("```json\n{\"candidates\":[]}\n```").unwrap(),
             Vec::new()
         );
+        // The candidate array on its own, as some vision models send it.
+        let bare = parse_candidates(
+            "```json\n[{\"x\": 11, \"y\": 11, \"w\": 406, \"h\": 72, \"confidence\": 0.98, \"label\": \"the Message text field\"}]\n```",
+        )
+        .unwrap();
+        assert_eq!((bare.len(), bare[0].w, bare[0].h), (1, 406, 72));
         for refused in [
             "I think it is at 10, 20",
             r#"{"candidates":[{"x":"left","y":2}]}"#,
             r#"{"candidates":[],"approved":true}"#,
-            r#"[{"x":1,"y":2}]"#,
+            r#"[{"x":"left","y":2}]"#,
+            r#"[1, 2, 3, 4]"#,
             "",
         ] {
             assert!(parse_candidates(refused).is_err(), "{refused}");

@@ -35,6 +35,16 @@ UPDATE_TOOL_DOCS=1 cargo test -p starlings-kernel --lib tool_reference_doc
 | `apply_patch` | Change several files at once; if any operation fails nothing is changed | write | CAP_FILE_WRITE | none | no | yes |
 | `ask_user` | Ask the user one question when you cannot proceed without their decision | ipc | none | none | yes | yes |
 | `browse_url` | Fetch a URL and extract readable text content (HTML stripped) | net | CAP_NET_ACCESS | none | yes | no |
+| `browser_back` | Go back one page in the browser history | browser | CAP_NET_ACCESS | none | yes | no |
+| `browser_click` | Click the element with the given ref | browser | CAP_NET_ACCESS, CAP_EXEC | none | no | no |
+| `browser_navigate` | Open an http(s) URL in the agent's browser | browser | CAP_NET_ACCESS | none | yes | no |
+| `browser_press` | Press one key: Enter, Space, Tab, Escape, Backspace, Delete, ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Home, End, PageUp or PageDown | browser | CAP_NET_ACCESS, CAP_EXEC | none | no | no |
+| `browser_read` | Read the visible text of the page, or of one element given its ref | browser | CAP_NET_ACCESS | none | yes | no |
+| `browser_screenshot` | Save a PNG of the viewport, or of one element given its ref, into the workspace | browser | CAP_NET_ACCESS | none | yes | no |
+| `browser_select` | Choose an option, by value or label, in the select element with the given ref | browser | CAP_NET_ACCESS, CAP_EXEC | none | no | no |
+| `browser_snapshot` | Read the current page as an accessibility outline: one line per element with its role, name, value, state and a ref such as [ref=e12] | browser | CAP_NET_ACCESS | none | yes | no |
+| `browser_type` | Replace the text of the field with the given ref; with submit, then submit its form | browser | CAP_NET_ACCESS, CAP_EXEC | none | no | no |
+| `browser_wait` | Wait until text appears on the page, until an element (ref) is present, or for a fixed time in milliseconds | browser | CAP_NET_ACCESS | none | yes | no |
 | `check_inbox` | Receive the next pending message from your agent inbox (empty if none) | ipc | none | none | no | yes |
 | `complete_delegation` | Mark a task delegated to you (by its task_id) as completed | ipc | none | none | no | yes |
 | `create_directory` | Create a directory (and parent directories if needed) | write | CAP_FILE_WRITE | none | no | no |

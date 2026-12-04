@@ -200,6 +200,10 @@ async fn main() {
     // `current_agent`. Fixed-epoch provider/cgroup quotas are durable and need
     // no background reset task. Held for the process lifetime.
     let _runtime = kernel.start_runtime();
+    // Browser control is compiled in only with the `browser` feature; without
+    // it the kernel answers "browser unavailable" and offers no browser tools.
+    #[cfg(feature = "browser")]
+    kernel.install_browser_driver(Arc::new(resources::cdp::ChromiumDriver::new()));
     register_providers(&kernel, &config);
 
     // Parse args

@@ -272,17 +272,6 @@ impl PermissionManager {
                         decision: AccessDecision::Allowed,
                     },
                     PermissionRule {
-                        resource_type: ResourceType::Browser,
-                        operations: vec![
-                            "navigate".to_string(),
-                            "click".to_string(),
-                            "type".to_string(),
-                            "read".to_string(),
-                        ],
-                        targets: None,
-                        decision: AccessDecision::Allowed,
-                    },
-                    PermissionRule {
                         resource_type: ResourceType::Ipc,
                         operations: vec![
                             "send".to_string(),
@@ -346,6 +335,30 @@ impl PermissionManager {
                 .push(PermissionRule {
                     resource_type: ResourceType::Memory,
                     operations: operations.into_iter().map(str::to_string).collect(),
+                    targets: None,
+                    decision: AccessDecision::Allowed,
+                });
+        }
+
+        // Browser: `read-only` may load and read pages; `standard` and
+        // `elevated` may also act on elements. Consequential element actions
+        // are stopped at the syscall gate whatever the profile.
+        for (profile, read_only) in [
+            ("read-only", true),
+            ("standard", false),
+            ("elevated", false),
+        ] {
+            self.profiles
+                .get_mut(profile)
+                .expect("predefined profile")
+                .rules
+                .push(PermissionRule {
+                    resource_type: ResourceType::Browser,
+                    operations: crate::browser::BROWSER_OPERATIONS
+                        .iter()
+                        .filter(|(_, operation_read_only)| *operation_read_only || !read_only)
+                        .map(|(operation, _)| (*operation).to_string())
+                        .collect(),
                     targets: None,
                     decision: AccessDecision::Allowed,
                 });

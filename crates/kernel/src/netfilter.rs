@@ -480,6 +480,60 @@ impl Drop for EgressProxy {
     }
 }
 
+/// A running proxy bound to a loopback TCP port, for clients that cannot
+/// speak to a Unix socket (a browser launched with `--proxy-server`). It
+/// applies exactly the same policy path as [`EgressProxy`]. Dropping it stops
+/// the listener and aborts in-flight tunnels.
+pub struct LoopbackEgressProxy {
+    address: SocketAddr,
+    accept_task: tokio::task::JoinHandle<()>,
+}
+
+impl LoopbackEgressProxy {
+    /// Bind `127.0.0.1` on an ephemeral port and start serving on the current
+    /// Tokio runtime.
+    pub async fn bind(context: EgressProxyContext) -> std::io::Result<Self> {
+        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
+        let address = listener.local_addr()?;
+        let accept_task = tokio::spawn(async move {
+            let limit = Arc::new(tokio::sync::Semaphore::new(MAX_PROXY_CONNECTIONS));
+            let mut connections = tokio::task::JoinSet::new();
+            loop {
+                let Ok(permit) = Arc::clone(&limit).acquire_owned().await else {
+                    return;
+                };
+                let Ok((stream, peer)) = listener.accept().await else {
+                    return;
+                };
+                if !peer.ip().is_loopback() {
+                    continue;
+                }
+                let context = context.clone();
+                connections.spawn(async move {
+                    handle_connection(stream, context).await;
+                    drop(permit);
+                });
+                while connections.try_join_next().is_some() {}
+            }
+        });
+        Ok(Self {
+            address,
+            accept_task,
+        })
+    }
+
+    /// Address the proxy listens on.
+    pub fn address(&self) -> SocketAddr {
+        self.address
+    }
+}
+
+impl Drop for LoopbackEgressProxy {
+    fn drop(&mut self) {
+        self.accept_task.abort();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

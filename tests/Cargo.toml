@@ -11,6 +11,10 @@ path = "src/lib.rs"
 
 [features]
 wasm = ["kernel/wasm"]
+# Browser-control tests against a real Chromium (tests/src/browser_chromium.rs).
+# Off by default; the tests also skip, with a printed reason, when no browser
+# executable is found.
+browser = ["resources/browser"]
 
 [dependencies]
 kernel = { package = "starlings-kernel", path = "../crates/kernel", version = "=0.4.0-rc.1" }

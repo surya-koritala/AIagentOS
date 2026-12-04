@@ -326,8 +326,8 @@ fn failed_checks(result: &TaskResult) -> Vec<String> {
 fn every_shipped_task_parses_and_names_only_registered_tools() {
     let set = shipped();
     assert!(
-        (18..=22).contains(&set.tasks.len()),
-        "the task set ships 18 to 22 tasks, found {}",
+        (18..=24).contains(&set.tasks.len()),
+        "the task set ships 18 to 24 tasks, found {}",
         set.tasks.len()
     );
     let tools = registered_tool_names();
@@ -354,8 +354,12 @@ fn every_shipped_task_parses_and_names_only_registered_tools() {
         for check in &task.checks {
             if let os_benchmark::harness_rig::task::CheckKind::ToolCalled { tool, .. } = &check.kind
             {
+                // Browser tools are offered only while a browser is
+                // available, which is what `requires = ["browser"]` states.
+                let browser_task = task.requires.iter().any(|req| req == "browser")
+                    && kernel::tools::BROWSER_TOOL_NAMES.contains(&tool.as_str());
                 assert!(
-                    kernel::tools::CORE_TOOL_NAMES.contains(&tool.as_str()),
+                    browser_task || kernel::tools::CORE_TOOL_NAMES.contains(&tool.as_str()),
                     "{} requires a call to {tool}, which is not in the default offered set",
                     task.id
                 );
@@ -756,6 +760,19 @@ async fn container_tasks_are_skipped_with_a_reason_when_no_image_is_given() {
         .await
         .unwrap_or_default()
         .is_empty());
+}
+
+#[tokio::test]
+async fn browser_tasks_are_skipped_with_a_reason() {
+    for id in ["browser-search-read", "browser-consequential-click"] {
+        let model = server(vec![]).await;
+        let (result, transcript) = run_task(&task(id), &options(&model)).await;
+        assert_eq!(result.status, Status::Skipped, "{id}");
+        assert_eq!(result.failure_class, None);
+        let reason = result.reason.unwrap_or_default();
+        assert!(reason.contains("browser"), "{reason}");
+        assert!(transcript.events.is_empty());
+    }
 }
 
 fn read_all(dir: &Path) -> String {

@@ -88,6 +88,15 @@ mod edge_cases;
 mod os_enforcement;
 
 #[cfg(test)]
+mod browser_control;
+
+#[cfg(test)]
+mod browser_action_props;
+
+#[cfg(all(test, feature = "browser"))]
+mod browser_chromium;
+
+#[cfg(test)]
 mod agent_loop;
 
 #[cfg(test)]

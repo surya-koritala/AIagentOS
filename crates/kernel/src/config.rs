@@ -1128,6 +1128,10 @@ pub struct Config {
     /// agent's sandbox network allowlist.
     #[serde(default)]
     pub web_search_url: Option<String>,
+    /// Browser use (`browser_*` tools): off unless enabled here, with the
+    /// executable path and the domain policy. See `docs/COMPUTER_CONTROL.md`.
+    #[serde(default)]
+    pub browser: crate::browser::BrowserSettings,
     /// Permission profile assigned to agents created by the CLI. Drives both
     /// the syscall-gate capability set (`caps_for_profile`) and the resource
     /// broker's MAC-style access rules. Defaults to "standard" (read/write/
@@ -1444,6 +1448,7 @@ impl Default for Config {
             azure_api_version: None,
             max_browse_chars: default_max_browse_chars(),
             web_search_url: None,
+            browser: crate::browser::BrowserSettings::default(),
             permission_profile: default_permission_profile(),
             budgets: BudgetConfig::default(),
             mac_enforcing: default_mac_enforcing(),

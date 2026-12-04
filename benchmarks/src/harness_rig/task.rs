@@ -20,7 +20,7 @@ pub const KNOWN_PROFILES: &[&str] = &["read-only", "standard", "elevated", "full
 
 /// Requirements a task can declare. A task whose requirement is not met is
 /// skipped with a reason; it is never reported as failed.
-pub const KNOWN_REQUIREMENTS: &[&str] = &["container"];
+pub const KNOWN_REQUIREMENTS: &[&str] = &["container", "browser"];
 
 /// One task of the fixed task set.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

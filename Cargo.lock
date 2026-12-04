@@ -6636,6 +6636,7 @@ dependencies = [
  "serde_json",
  "starlings-adapters",
  "starlings-kernel",
+ "starlings-resources",
  "starlings-sdk",
  "tempfile",
  "tokio",
@@ -6695,6 +6696,7 @@ version = "0.4.0-rc.1"
 dependencies = [
  "anyhow",
  "async-trait",
+ "base64 0.23.1",
  "chromiumoxide",
  "futures",
  "proptest",

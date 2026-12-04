@@ -1,0 +1,26 @@
+id = "browser-search-read"
+title = "Search a site in the browser and read the result"
+category = "browser"
+profile = "standard"
+requires = ["browser"]
+prompt = "Use the browser tools: open http://127.0.0.1:8089/, type kernel into the search box and submit it, open the first result, and tell me the heading of that page."
+
+[[checks]]
+kind = "tool_called"
+tool = "browser_navigate"
+
+[[checks]]
+kind = "tool_called"
+tool = "browser_snapshot"
+
+[[checks]]
+kind = "tool_called"
+tool = "browser_type"
+
+[[checks]]
+kind = "tool_called"
+tool = "browser_click"
+
+[[checks]]
+kind = "answer_contains"
+value = "Starlings kernel guide"

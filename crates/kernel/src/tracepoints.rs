@@ -80,6 +80,8 @@ pub mod attr {
     pub const STARLINGS_TOOL_REQUIRED_CAPABILITIES: &str = "starlings.tool.required_capabilities";
     /// Approval policy whose grant the call consumed.
     pub const STARLINGS_TOOL_APPROVAL_USED: &str = "starlings.tool.approval_used";
+    /// Action class the kernel assigned to a browser tool call.
+    pub const STARLINGS_BROWSER_ACTION_CLASS: &str = "starlings.browser.action_class";
     /// Tool-calling tier of a provider call or turn.
     pub const STARLINGS_TOOL_CALL_TIER: &str = "starlings.tool_call.tier";
     /// Provider requests made by the turn.
@@ -131,6 +133,7 @@ pub(crate) struct ToolSpanData<'a> {
     pub required_capabilities: &'a [String],
     pub approval_used: Option<&'a str>,
     pub result_preview: &'a str,
+    pub browser_action_class: Option<&'a str>,
 }
 
 /// Effective exporter settings after environment overrides.
@@ -606,6 +609,12 @@ mod enabled {
                 span.set_attribute(KeyValue::new(
                     attr::STARLINGS_TOOL_APPROVAL_USED,
                     approval.to_string(),
+                ));
+            }
+            if let Some(class) = data.browser_action_class {
+                span.set_attribute(KeyValue::new(
+                    attr::STARLINGS_BROWSER_ACTION_CLASS,
+                    class.to_string(),
                 ));
             }
             if let Some(reason) = data.reason {

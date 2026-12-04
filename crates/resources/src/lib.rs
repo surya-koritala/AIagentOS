@@ -2,9 +2,10 @@
 //!
 //! Lean by default: filesystem, network, application, and peripheral
 //! compatibility types advertise no operations because they lack kernel-owned
-//! sandbox or operator-grant authority. The HTML-scraping `browser` and
-//! headless-browser `playwright` helpers are gated behind cargo features so a
-//! vanilla build doesn't pull ~50 MB of optional code.
+//! sandbox or operator-grant authority. The HTML-scraping `browser` helper, the
+//! trusted-process `playwright` helper and the `cdp` Chromium driver for the
+//! kernel's browser subsystem are gated behind cargo features so a vanilla
+//! build doesn't pull ~50 MB of optional code.
 
 pub mod application;
 pub mod filesystem;
@@ -16,3 +17,7 @@ pub mod browser;
 
 #[cfg(feature = "browser")]
 pub mod playwright;
+
+/// Chromium driver for the kernel's browser subsystem (`browser_*` tools).
+#[cfg(feature = "browser")]
+pub mod cdp;

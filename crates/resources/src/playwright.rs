@@ -4,9 +4,8 @@
 //! and must never be registered for untrusted agents. Each launch owns a fresh
 //! private Chromium profile, denies downloads through CDP, verifies HTTPS,
 //! applies deterministic deadlines, returns bounded data, and redacts
-//! caller/page details from failures. The kernel browser provider remains
-//! unavailable until its separate egress and live security qualification is
-//! complete.
+//! caller/page details from failures. Agent-facing browser control is a
+//! separate path: the kernel's `browser` subsystem driven by [`crate::cdp`].
 
 use std::future::Future;
 use std::path::PathBuf;

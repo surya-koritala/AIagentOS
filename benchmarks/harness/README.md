@@ -169,7 +169,7 @@ title = "Read a file, then answer from its content"
 category = "read-then-answer"
 profile = "read-only"            # read-only | standard | elevated | full-access
 prompt = "..."                   # or: turns = ["first", "second"] for the same agent
-requires = []                    # "container" is the only requirement today
+requires = []                    # "container" or "browser"
 max_steps = 8                    # optional, capped by --max-steps
 
 [[files]]                        # fixtures written into the workspace
@@ -228,6 +228,12 @@ assumed, with no pass or fail on wording.
 - `search-files-container` needs `--container-image` and a running Docker
   daemon; otherwise it is skipped with the reason. The container path has
   not been exercised by the rig's tests.
+- `browser-search-read` and `browser-consequential-click` are always skipped:
+  the rig installs no browser driver and serves no fixture site (their
+  prompts name `http://127.0.0.1:8089/`, which nothing serves). They are task
+  definitions for a browser-enabled rig and have never been run, against a
+  scripted server or a model. The same flows are covered without a model by
+  `tests/src/browser_control.rs` and `tests/src/browser_chromium.rs`.
 - The tool-outcome labels are read from the tool-result text the kernel
   gives the model (`Tool '<name>' denied by kernel: ...`). The rig's tests
   fail if that text changes.

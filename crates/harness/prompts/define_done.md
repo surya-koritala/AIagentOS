@@ -8,6 +8,7 @@ Each check has a kind:
 - `file_exists`: `path`.
 - `file_contains`: `path` and `pattern` (a literal text the file must contain; set `regex` to true to make it a regular expression).
 - `file_absent`: `path` of a file that must not exist.
+- `file_unchanged`: `path` of a file that must be left exactly as it is now (or stay absent). Use this, not `file_exists` or `file_absent`, for "X is not changed".
 - `state_assertion`: a statement about the result. An independent verifier judges it by reading the workspace and must cite what it read, so write statements that can be settled by reading files. Set `manual` to true only when a person has to judge it.
 
 Fill in the fields the kind names; leave the fields a kind does not use empty (`""`, `[]`, `false`). A check that lacks a field its kind needs cannot be run and will be sent back. Keep `description` and `verify` to a sentence or two each.

@@ -76,6 +76,7 @@ fn done() -> DoneContract {
             path: Some("notes.txt".into()),
             pattern: None,
             regex: false,
+            baseline: None,
             status: CheckStatus::Pending,
             evidence: None,
         }],
@@ -471,7 +472,7 @@ proptest! {
         let done = DoneContract { checks: vec![Check {
             id: "c1".into(), description: summary, kind: CheckKind::FileContains,
             verify: "grep".into(), manual: false, command: None, args: vec![],
-            path: Some("a.txt".into()), pattern, regex: false, status: CheckStatus::Passed,
+            path: Some("a.txt".into()), pattern, regex: false, baseline: None, status: CheckStatus::Passed,
             evidence: Some("seen".into()),
         }]};
         prop_assert_eq!(parse::<DoneContract>(&render(&done)).unwrap(), done);

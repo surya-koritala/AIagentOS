@@ -191,6 +191,35 @@ fn not_found(error: &str) -> bool {
         || error.contains("does not exist")
 }
 
+/// What a `file_unchanged` check compares: the digest of `path` as `agent`
+/// reads it through the gate, or [`ABSENT_BASELINE`](crate::docs::ABSENT_BASELINE)
+/// when it does not exist. `Err` carries why it could not be established.
+pub(crate) async fn file_fingerprint(
+    port: &dyn KernelPort,
+    agent: AgentId,
+    path: &str,
+) -> Result<String, String> {
+    let (exists, _) = IndependentVerifier::exists(port, agent, path).await?;
+    if !exists {
+        return Ok(crate::docs::ABSENT_BASELINE.to_string());
+    }
+    match port
+        .call_tool(agent, "read_file", serde_json::json!({"path": path}))
+        .await
+    {
+        Ok(ToolOutcome::Success(data)) => data
+            .get("content")
+            .and_then(|content| content.as_str())
+            .map(|content| crate::digest(content.as_bytes()))
+            .ok_or_else(|| format!("{path} was read but returned no text")),
+        Ok(ToolOutcome::Failed(error)) => Err(format!("{path} could not be read: {error}")),
+        Ok(ToolOutcome::Denied(reason)) => {
+            Err(format!("read_file was refused by the kernel: {reason}"))
+        }
+        Err(error) => Err(format!("read_file could not be called: {error}")),
+    }
+}
+
 impl IndependentVerifier {
     /// Whether `path` exists, read through the gate as the verifier.
     /// `Err` carries why it could not be established.
@@ -239,6 +268,45 @@ impl IndependentVerifier {
                     result(check, CheckStatus::Failed, format!("{path} does not exist"))
                 };
                 outcome.refs.push(file_ref(digest));
+                outcome
+            }
+            CheckKind::FileUnchanged => {
+                let Some(baseline) = check.baseline.as_deref() else {
+                    return result(
+                        check,
+                        CheckStatus::NotVerified,
+                        format!("no baseline of {path} was recorded before the work started"),
+                    );
+                };
+                let now = match file_fingerprint(port, verifier, &path).await {
+                    Ok(now) => now,
+                    Err(reason) => return result(check, CheckStatus::NotVerified, reason),
+                };
+                let absent = crate::docs::ABSENT_BASELINE;
+                let mut outcome = match (baseline == absent, now == absent, baseline == now) {
+                    (true, true, _) => result(
+                        check,
+                        CheckStatus::Passed,
+                        format!("{path} still does not exist"),
+                    ),
+                    (_, _, true) => result(
+                        check,
+                        CheckStatus::Passed,
+                        format!("{path} is unchanged ({now})"),
+                    ),
+                    (true, false, _) => {
+                        result(check, CheckStatus::Failed, format!("{path} was created"))
+                    }
+                    (false, true, _) => {
+                        result(check, CheckStatus::Failed, format!("{path} was removed"))
+                    }
+                    (false, false, false) => result(
+                        check,
+                        CheckStatus::Failed,
+                        format!("{path} changed ({baseline} before, {now} now)"),
+                    ),
+                };
+                outcome.refs.push(file_ref(now));
                 outcome
             }
             CheckKind::FileAbsent => {

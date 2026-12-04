@@ -266,6 +266,7 @@ real state. A step that says "done" proves nothing: only the check does.
 | Check kind | Checked by | Passes when |
 |---|---|---|
 | `file_exists`, `file_absent` | harness code (`stat_path`) | the file is / is not there |
+| `file_unchanged` | harness code (`stat_path`, `read_file`) | the file has the digest recorded when the contract was written, before any step ran (or is still absent); a check without a recorded baseline is not verified |
 | `file_contains` (literal, or `regex = true`) | harness code (`read_file`) | the content matches |
 | `command_succeeds`, `tests_pass` | harness code, by running `run_command` **as the verifier** | exit status 0 (see the conditions below) |
 | `state_assertion` | the verifier agent | it says so **and** cites evidence that validates |

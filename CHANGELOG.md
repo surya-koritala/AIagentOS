@@ -10,6 +10,16 @@ moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
 
+- Done-contract check kind `file_unchanged`: the orchestrator records the
+  file's digest when the contract is written, and the verifier compares
+  against it. "README.md is not changed" was previously written as
+  `file_absent` and failed with "README.md exists" (live acceptance 4b).
+- `starlings "prompt"` without a pipe is answered as a one-shot prompt, and
+  `-c` no longer waits for a non-terminal standard input that is never
+  written to or closed.
+- Using the start directory as the workspace no longer changes its
+  permissions to 0700; only directories the sandbox creates are made
+  owner-only.
 - The `json-schema` tool tier works on strict schema endpoints (live
   acceptance fault 2). The reply schema is now one flat envelope
   `{"action", "tool", "arguments", "final"}` with every field required,

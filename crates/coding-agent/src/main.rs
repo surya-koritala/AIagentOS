@@ -1,4 +1,3 @@
-use agent_sdk::KernelClient;
 use coding_agent::io::JobIo;
 use coding_agent::provider::ProposalProvider;
 use coding_agent::types::*;
@@ -9,6 +8,7 @@ use kernel::sandbox::SandboxManagerImpl;
 use kernel::tools::{ApprovalPolicy, SecurityAction, ToolBinding, ToolSecurity};
 use kernel::{AgentConfig, AgentKernelImpl, IsolationLevel, Priority};
 use serde::{Deserialize, Serialize};
+use starlings_sdk::KernelClient;
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -16,7 +16,7 @@ use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-const USAGE: &str = "agent-code fixture --image NAME@sha256:DIGEST --data-dir DIRECTORY [--pause-after-branch]\nagent-code run --repo DIRECTORY --manifest TASK.json --model MODEL --input-price-per-1k USD --output-price-per-1k USD --image NAME@sha256:DIGEST --data-dir DIRECTORY\nagent-code resume --data-dir DIRECTORY [--retry-uncertain] [--pause-after-branch]\nSupported execution target: Linux with a rootless Docker daemon and the pinned Rust image already installed. Results remain in isolated workspaces; the original repository is never patched.";
+const USAGE: &str = "starlings-code fixture --image NAME@sha256:DIGEST --data-dir DIRECTORY [--pause-after-branch]\nstarlings-code run --repo DIRECTORY --manifest TASK.json --model MODEL --input-price-per-1k USD --output-price-per-1k USD --image NAME@sha256:DIGEST --data-dir DIRECTORY\nstarlings-code resume --data-dir DIRECTORY [--retry-uncertain] [--pause-after-branch]\nSupported execution target: Linux with a rootless Docker daemon and the pinned Rust image already installed. Results remain in isolated workspaces; the original repository is never patched.";
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -144,7 +144,7 @@ async fn seed(io: &mut JobIo, parent: Uuid, files: &BTreeMap<String, String>) ->
 async fn execute(args: Vec<String>) -> Result<(), Error> {
     let mode = args.first().map(String::as_str).unwrap_or("--help");
     if matches!(mode, "--version" | "-V") {
-        println!("agent-code {}", env!("CARGO_PKG_VERSION"));
+        println!("starlings-code {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
     if matches!(mode, "--help" | "-h") {
@@ -359,7 +359,7 @@ async fn execute(args: Vec<String>) -> Result<(), Error> {
                 .await;
                 io.control.kill_agent(source.to_string()).await?;
                 io.control
-                    .erase_agent_data(source, agent_sdk::CONFIRM_DATA_ERASURE)
+                    .erase_agent_data(source, starlings_sdk::CONFIRM_DATA_ERASURE)
                     .await?;
                 captured?;
                 files
@@ -394,7 +394,7 @@ async fn execute(args: Vec<String>) -> Result<(), Error> {
             let _ = io.control.kill_agent(journal.parent.to_string()).await;
             let _ = io
                 .control
-                .erase_agent_data(journal.parent, agent_sdk::CONFIRM_DATA_ERASURE)
+                .erase_agent_data(journal.parent, starlings_sdk::CONFIRM_DATA_ERASURE)
                 .await;
             if locator_created {
                 let _ = std::fs::remove_file(&locator_path);

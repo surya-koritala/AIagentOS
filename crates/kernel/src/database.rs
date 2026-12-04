@@ -44,7 +44,7 @@ pub fn query_sqlite(path: &str, sql: &str, read_only: bool) -> Result<QueryResul
         let mut stmt = conn
             .prepare(sql)
             .map_err(|e| format!("Prepare failed: {}", e))?;
-        let columns: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
+        let columns: Vec<String> = stmt.column_names().map(str::to_string).collect();
         let col_count = columns.len();
 
         let rows: Vec<Vec<serde_json::Value>> = stmt
@@ -134,7 +134,7 @@ mod tests {
     #[test]
     fn query_sqlite_select() {
         let path =
-            std::env::temp_dir().join(format!("test_db_agent_os_{}.db", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("test_db_starlings_{}.db", uuid::Uuid::new_v4()));
         let path_text = path.to_string_lossy().into_owned();
         let conn = rusqlite::Connection::open(&path).unwrap();
         conn.execute(

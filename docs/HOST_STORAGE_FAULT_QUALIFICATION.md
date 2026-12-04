@@ -1,6 +1,6 @@
 # Host storage fault qualification
 
-AI Agent OS has deterministic SQLite page-exhaustion coverage and public-path
+Starlings has deterministic SQLite page-exhaustion coverage and public-path
 fault fixtures, but those seams do not prove how the process behaves when the
 host filesystem itself returns `ENOSPC`. The host storage qualification closes
 that narrower evidence gap on a disposable Linux filesystem.
@@ -11,11 +11,11 @@ This suite is destructive by design. The binary refuses to start unless all of
 these conditions hold:
 
 - the operating system is Linux;
-- `AGENTOS_DESTRUCTIVE_STORAGE_QUALIFICATION` contains the exact documented
+- `STARLINGS_DESTRUCTIVE_STORAGE_QUALIFICATION` contains the exact documented
   confirmation value;
 - the supplied root is a real directory, not `/` or a symlink;
 - the root contains a regular non-symlink
-  `.agentos-disposable-storage` marker with the exact schema-v1 value;
+  `.starlings-disposable-storage` marker with the exact schema-v1 value;
 - the filesystem is between 32 MiB and 128 MiB; and
 - the report destination resolves outside the disposable filesystem.
 

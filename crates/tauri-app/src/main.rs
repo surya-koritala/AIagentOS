@@ -1,9 +1,9 @@
-//! AI Agent OS — Tauri Desktop Application
+//! Starlings — Tauri Desktop Application
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use agent_cli::providers::register_providers;
 use kernel::{config::Config, AgentKernelImpl};
+use starlings_cli::providers::register_providers;
 use std::sync::Arc;
 use tauri_app::{
     commands, credentials::hydrate_provider_credentials, AppState, DesktopClient,
@@ -27,9 +27,20 @@ fn main() {
     register_providers(&kernel, &config);
 
     // Start the scheduler observer that publishes the CFS pick into procfs,
-    // matching the CLI and agent-server. Durable quota uses fixed SQLite epochs
+    // matching the CLI and starlings-server. Durable quota uses fixed SQLite epochs
     // and needs no reset task. Held for the app's lifetime.
     let _runtime = kernel.start_runtime();
+    // Serve the conversation layer (threads, turns, server requests and the
+    // orchestrator) from this kernel, as `starlings-server` does.
+    match harness_server::HubConfig::from_config(&config) {
+        Ok(hub_config) => {
+            harness_server::ConversationHub::install(&kernel, hub_config);
+        }
+        Err(error) => {
+            eprintln!("Invalid [orchestrator] configuration: {error}");
+            std::process::exit(1);
+        }
+    }
     let client =
         tauri::async_runtime::block_on(DesktopClient::connect_embedded(Arc::clone(&kernel)))
             .expect("Failed to start authenticated desktop kernel client");
@@ -43,6 +54,13 @@ fn main() {
             commands::send_message,
             commands::stream_message,
             commands::cancel_message,
+            commands::start_turn,
+            commands::answer_server_request,
+            commands::steer_turn,
+            commands::interrupt_turn,
+            commands::get_thread,
+            commands::list_thread_files,
+            commands::read_thread_file,
             commands::pause_agent,
             commands::resume_agent,
             commands::stop_agent,

@@ -120,7 +120,7 @@ async fn model(
     agent: Uuid,
     request: &str,
     prompt: String,
-) -> Result<agent_sdk::MessageResult, Error> {
+) -> Result<starlings_sdk::MessageResult, Error> {
     let duration = io.step()?;
     let cancel = io.cancel.clone();
     let started = Arc::new(tokio::sync::Notify::new());
@@ -130,7 +130,7 @@ async fn model(
         agent.to_string(),
         prompt,
         move |event| {
-            if matches!(event, agent_sdk::MessageStreamEvent::Started) {
+            if matches!(event, starlings_sdk::MessageStreamEvent::Started) {
                 entered.notify_one();
             }
         },
@@ -176,7 +176,7 @@ async fn cleanup(io: &mut JobIo, j: &Journal, branch: &Branch) -> Result<(), Err
         return Err(Error::Uncertain("branch creation ownership".into()));
     }
     match io.control.agent_status(branch.id.to_string()).await {
-        Err(error) if error.wire_code() == Some(agent_sdk::WireErrorCode::NotFound) => {
+        Err(error) if error.wire_code() == Some(starlings_sdk::WireErrorCode::NotFound) => {
             return Ok(())
         }
         Err(error) => return Err(error.into()),
@@ -198,7 +198,7 @@ async fn cleanup(io: &mut JobIo, j: &Journal, branch: &Branch) -> Result<(), Err
     }
     io.control.kill_agent(branch.id.to_string()).await?;
     io.control
-        .erase_agent_data(branch.id, agent_sdk::CONFIRM_DATA_ERASURE)
+        .erase_agent_data(branch.id, starlings_sdk::CONFIRM_DATA_ERASURE)
         .await?;
     Ok(())
 }

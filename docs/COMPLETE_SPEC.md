@@ -1,8 +1,8 @@
-# AI Agent OS — Complete Implementation Specification
+# Starlings — Complete Implementation Specification
 
 ## The Blueprint: Every Component Needed
 
-This is the exhaustive list of everything that needs to exist for AI Agent OS to be a real operating system for AI agents, mapped 1:1 from Linux kernel concepts.
+This is the exhaustive list of everything that needs to exist for Starlings to be a real operating system for AI agents, mapped 1:1 from Linux kernel concepts.
 
 ---
 
@@ -264,12 +264,12 @@ This is the exhaustive list of everything that needs to exist for AI Agent OS to
 - [ ] Handle startup failures
 
 ### 6.3 Service Management
-- [ ] `agentctl start <name>` — start a service
-- [ ] `agentctl stop <name>` — stop a service
-- [ ] `agentctl restart <name>` — restart
-- [ ] `agentctl status` — show all services
-- [ ] `agentctl logs <name>` — show agent logs
-- [ ] `agentctl enable/disable` — auto-start on boot
+- [ ] `starlingsctl start <name>` — start a service
+- [ ] `starlingsctl stop <name>` — stop a service
+- [ ] `starlingsctl restart <name>` — restart
+- [ ] `starlingsctl status` — show all services
+- [ ] `starlingsctl logs <name>` — show agent logs
+- [ ] `starlingsctl enable/disable` — auto-start on boot
 
 ### 6.4 Restart Policies
 - [ ] `always` — restart unconditionally

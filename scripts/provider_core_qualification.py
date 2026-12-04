@@ -108,7 +108,7 @@ def build_report(
 
     return {
         "schema_version": 2,
-        "suite": "agentos-v1-provider-security-core",
+        "suite": "starlings-v1-provider-security-core",
         "generated_at": generated_at,
         "qualification_class": "live_linux_provider_security_core",
         "production_claim_allowed": False,

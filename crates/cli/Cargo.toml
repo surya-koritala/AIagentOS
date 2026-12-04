@@ -1,28 +1,44 @@
 [package]
-name = "agent-cli"
+name = "starlings-cli"
 version = "0.4.0-rc.1"
 edition = "2021"
 license.workspace = true
 rust-version.workspace = true
+default-run = "starlings"
 
 [[bin]]
-name = "agent"
+name = "starlings"
 path = "src/main.rs"
 
 [[bin]]
-name = "agentctl"
-path = "src/bin/agentctl.rs"
+name = "starlingsctl"
+path = "src/bin/starlingsctl.rs"
 
 [features]
-default = []
+default = ["otel"]
+# OpenTelemetry GenAI spans from the kernel. Compiled in by default; export
+# stays off until `[otel] enabled = true` or `OTEL_EXPORTER_OTLP_ENDPOINT`.
+otel = ["kernel/otel"]
 # Enable in-process GGUF inference (`llm_provider = "on-device"`). Forwards to
 # the adapters `candle` feature; off by default so the shipped binary stays slim.
 candle = ["adapters/candle"]
+# Browser control over the DevTools protocol (`browser_*` tools). Off by
+# default: it compiles chromiumoxide. Needs `[browser] enabled = true` and a
+# Chromium executable; one is never downloaded. See docs/COMPUTER_CONTROL.md.
+browser = ["dep:resources", "resources/browser"]
+# Desktop control through the accessibility helper (`ui_*` tools). Off by
+# default. Needs `[desktop] enabled = true`, an allow-list, and the helper
+# binary, which is built by `cargo build -p starlings-resources --features
+# desktop` and found next to `starlings`. See docs/COMPUTER_CONTROL.md.
+desktop = ["dep:resources", "resources/desktop"]
 
 [dependencies]
-kernel = { path = "../kernel", version = "=0.4.0-rc.1" }
-agent-sdk = { path = "../sdk", version = "=0.4.0-rc.1" }
-adapters = { path = "../adapters", version = "=0.4.0-rc.1" }
+kernel = { package = "starlings-kernel", path = "../kernel", version = "=0.4.0-rc.1" }
+starlings-sdk = { path = "../sdk", version = "=0.4.0-rc.1" }
+harness = { package = "starlings-harness", path = "../harness", version = "=0.4.0-rc.1" }
+harness-server = { package = "starlings-harness-server", path = "../harness-server", version = "=0.4.0-rc.1" }
+adapters = { package = "starlings-adapters", path = "../adapters", version = "=0.4.0-rc.1" }
+resources = { package = "starlings-resources", path = "../resources", version = "=0.4.0-rc.1", optional = true }
 tokio = { version = "1", features = ["full"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -34,6 +50,8 @@ tracing-subscriber = { workspace = true }
 rustls = { workspace = true }
 
 [dev-dependencies]
+tokio-util = { workspace = true }
+tempfile = { workspace = true }
 uuid = { workspace = true }
 wiremock = { workspace = true }
 async-trait = { workspace = true }

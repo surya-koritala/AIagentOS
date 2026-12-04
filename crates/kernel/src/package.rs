@@ -17,7 +17,10 @@ use serde::{Deserialize, Serialize};
 use crate::agent_package::AgentManifest;
 use crate::context::SqliteContextManager;
 
-const ARCHIVE_MAGIC: &[u8; 16] = b"AIAgentOS.agent\0";
+const ARCHIVE_MAGIC: &[u8; 16] = b"Starlings.agent\0";
+/// Archive magic written by releases published under the project's former
+/// name. Read-only compatibility: such archives still verify, never get written.
+const LEGACY_ARCHIVE_MAGIC: &[u8; 16] = b"AIAgentOS.agent\0";
 const ARCHIVE_FORMAT_VERSION: u16 = 1;
 const FIXED_HEADER_BYTES: usize = 16 + 2 + 2 + 2 + 8 + 32 + 64;
 /// An archive is intentionally bounded below normal wire-request limits.
@@ -27,7 +30,9 @@ const MAX_FILES: usize = 1_024;
 const MAX_FILE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_TOTAL_FILE_BYTES: usize = 8 * 1024 * 1024;
 const REGISTRY_REQUESTS_PER_MINUTE: i64 = 120;
-const SIGNING_DOMAIN: &[u8] = b"AIAgentOS signed package v1\0";
+const SIGNING_DOMAIN: &[u8] = b"Starlings signed package v1\0";
+/// Signature domain paired with [`LEGACY_ARCHIVE_MAGIC`]. Read-only.
+const LEGACY_SIGNING_DOMAIN: &[u8] = b"AIAgentOS signed package v1\0";
 
 #[cfg(test)]
 thread_local! {
@@ -38,7 +43,7 @@ thread_local! {
 
 #[cfg(test)]
 fn crash_package_mutation_after_step_for_test(statement: &str) {
-    let target = std::env::var("AIAGENTOS_TEST_EXIT_PACKAGE_AFTER_STEP")
+    let target = std::env::var("STARLINGS_TEST_EXIT_PACKAGE_AFTER_STEP")
         .ok()
         .and_then(|value| value.parse::<usize>().ok());
     PACKAGE_MUTATION_STEP_FOR_TEST.with(|counter| {
@@ -92,6 +97,12 @@ pub enum PackageFileKind {
     Prompt,
     Asset,
     Policy,
+    /// A file of an Agent Skill (`SKILL.md`, its optional `skill.toml`, and
+    /// bundled `scripts/`, `references/` and `assets/` files). A package whose
+    /// files include a `SKILL.md` of this kind is a skill package; see
+    /// [`crate::skills`]. Appended last so archives written before the kind
+    /// existed keep their canonical file order.
+    Skill,
 }
 
 /// One archive entry. Paths are relative canonical slash-separated paths.
@@ -217,6 +228,22 @@ impl PackageSigningKey {
     }
 }
 
+/// The content of an archive whose envelope, digest, canonical form and
+/// payload rules were checked but whose **signature was not**, because no
+/// trust root for its key is known. Nothing in it is authenticated: the signer
+/// fields are only what the archive claims.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnverifiedPackage {
+    /// The decoded payload.
+    pub payload: PackagePayload,
+    /// SHA-256 of the payload bytes, hex.
+    pub digest: String,
+    /// Key id the archive claims to be signed with.
+    pub claimed_key_id: String,
+    /// Publisher the archive claims.
+    pub claimed_publisher: String,
+}
+
 /// A package that has passed envelope, digest, signature, schema, and content
 /// validation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -282,6 +309,7 @@ impl PackageArchive {
         }
         let checksum = digest::digest(&digest::SHA256, &payload_bytes);
         let message = signing_message(
+            SIGNING_DOMAIN,
             &signer.key_id,
             &signer.publisher,
             checksum.as_ref(),
@@ -337,6 +365,7 @@ impl PackageArchive {
             return Err(PackageError::Integrity);
         }
         let message = signing_message(
+            envelope.signing_domain,
             envelope.key_id,
             envelope.publisher,
             envelope.checksum,
@@ -369,6 +398,40 @@ impl PackageArchive {
         })
     }
 
+    /// Decode an archive **without verifying its signature**. The envelope,
+    /// the payload digest, the canonical form and every payload rule are
+    /// checked, so a truncated or bit-flipped archive is still refused, but
+    /// the result says nothing about who made it. Callers must treat the
+    /// content as untrusted; the registry never uses this path.
+    pub fn inspect_unverified(archive: &[u8]) -> Result<UnverifiedPackage, PackageError> {
+        let envelope = parse_envelope(archive)?;
+        let actual = digest::digest(&digest::SHA256, envelope.payload);
+        if !constant_time_equal(actual.as_ref(), envelope.checksum) {
+            return Err(PackageError::Integrity);
+        }
+        let payload: PackagePayload = serde_json::from_slice(envelope.payload)
+            .map_err(|error| PackageError::Invalid(error.to_string()))?;
+        let mut canonical = payload.clone();
+        normalize_payload(&mut canonical);
+        if canonical != payload {
+            return Err(PackageError::Invalid(
+                "package payload is not canonical".into(),
+            ));
+        }
+        validate_payload(&payload)?;
+        if payload.package.publisher != envelope.publisher {
+            return Err(PackageError::Invalid(
+                "claimed publisher does not match payload publisher".into(),
+            ));
+        }
+        Ok(UnverifiedPackage {
+            payload,
+            digest: hex_encode(actual.as_ref()),
+            claimed_key_id: envelope.key_id.to_string(),
+            claimed_publisher: envelope.publisher.to_string(),
+        })
+    }
+
     /// Read only the bounded identity fields needed to find a trust root.
     pub fn identity(archive: &[u8]) -> Result<(&str, &str), PackageError> {
         let envelope = parse_envelope(archive)?;
@@ -377,6 +440,7 @@ impl PackageArchive {
 }
 
 struct ArchiveEnvelope<'a> {
+    signing_domain: &'static [u8],
     key_id: &'a str,
     publisher: &'a str,
     checksum: &'a [u8],
@@ -388,9 +452,15 @@ fn parse_envelope(archive: &[u8]) -> Result<ArchiveEnvelope<'_>, PackageError> {
     if archive.len() < FIXED_HEADER_BYTES || archive.len() > MAX_ARCHIVE_BYTES {
         return Err(PackageError::Invalid("invalid archive length".into()));
     }
-    if &archive[..16] != ARCHIVE_MAGIC {
+    // The signature domain is bound to the magic, so an archive cannot be
+    // re-labelled between the current and the legacy format.
+    let signing_domain = if &archive[..16] == ARCHIVE_MAGIC {
+        SIGNING_DOMAIN
+    } else if &archive[..16] == LEGACY_ARCHIVE_MAGIC {
+        LEGACY_SIGNING_DOMAIN
+    } else {
         return Err(PackageError::Invalid("invalid archive magic".into()));
-    }
+    };
     let format = u16::from_be_bytes([archive[16], archive[17]]);
     if format != ARCHIVE_FORMAT_VERSION {
         return Err(PackageError::Invalid(format!(
@@ -427,6 +497,7 @@ fn parse_envelope(archive: &[u8]) -> Result<ArchiveEnvelope<'_>, PackageError> {
     validate_identity("key id", key_id)?;
     validate_identity("publisher", publisher)?;
     Ok(ArchiveEnvelope {
+        signing_domain,
         key_id,
         publisher,
         checksum,
@@ -435,11 +506,17 @@ fn parse_envelope(archive: &[u8]) -> Result<ArchiveEnvelope<'_>, PackageError> {
     })
 }
 
-fn signing_message(key_id: &str, publisher: &str, checksum: &[u8], payload: &[u8]) -> Vec<u8> {
+fn signing_message(
+    domain: &[u8],
+    key_id: &str,
+    publisher: &str,
+    checksum: &[u8],
+    payload: &[u8],
+) -> Vec<u8> {
     let mut message = Vec::with_capacity(
-        SIGNING_DOMAIN.len() + key_id.len() + publisher.len() + checksum.len() + payload.len() + 16,
+        domain.len() + key_id.len() + publisher.len() + checksum.len() + payload.len() + 16,
     );
-    message.extend_from_slice(SIGNING_DOMAIN);
+    message.extend_from_slice(domain);
     message.extend_from_slice(&(key_id.len() as u32).to_be_bytes());
     message.extend_from_slice(key_id.as_bytes());
     message.extend_from_slice(&(publisher.len() as u32).to_be_bytes());
@@ -564,7 +641,7 @@ fn validate_payload(payload: &PackagePayload) -> Result<(), PackageError> {
     Ok(())
 }
 
-fn validate_archive_path(path: &str) -> Result<(), PackageError> {
+pub(crate) fn validate_archive_path(path: &str) -> Result<(), PackageError> {
     if path.is_empty()
         || path.len() > 512
         || path.starts_with('/')
@@ -584,7 +661,7 @@ fn validate_archive_path(path: &str) -> Result<(), PackageError> {
     Ok(())
 }
 
-fn validate_identity(label: &str, value: &str) -> Result<(), PackageError> {
+pub(crate) fn validate_identity(label: &str, value: &str) -> Result<(), PackageError> {
     if value.is_empty()
         || value.len() > 128
         || value
@@ -600,7 +677,7 @@ fn validate_package_name(value: &str) -> Result<(), PackageError> {
     validate_identity("package name", value)
 }
 
-fn validate_capability(value: &str) -> Result<(), PackageError> {
+pub(crate) fn validate_capability(value: &str) -> Result<(), PackageError> {
     if value.is_empty()
         || value.len() > 128
         || value.chars().any(|character| {
@@ -636,7 +713,7 @@ fn constant_time_equal(left: &[u8], right: &[u8]) -> bool {
         == 0
 }
 
-fn hex_encode(bytes: &[u8]) -> String {
+pub(crate) fn hex_encode(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut encoded = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
@@ -903,6 +980,26 @@ impl PackageRegistry {
             Some(&input.key_id),
         )?;
         transaction.commit().map_err(persistence)
+    }
+
+    /// The stored trust record for `key_id`, whatever its status, or `None`
+    /// when the tenant has never been told about the key.
+    pub fn trusted_key(
+        &self,
+        tenant_id: &str,
+        key_id: &str,
+    ) -> Result<Option<PackageTrustKey>, PackageError> {
+        validate_identity("tenant id", tenant_id)?;
+        let conn = self
+            .store
+            .conn
+            .lock()
+            .map_err(|_| PackageError::Persistence("database lock poisoned".into()))?;
+        match read_trust_key(&conn, tenant_id, key_id) {
+            Ok(key) => Ok(Some(key)),
+            Err(PackageError::Untrusted) => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     pub fn revoke_key(
@@ -1672,7 +1769,7 @@ fn validate_scope(tenant_id: &str, actor: &str) -> Result<(), PackageError> {
     validate_identity("actor", actor)
 }
 
-fn read_trust_key(
+pub(crate) fn read_trust_key(
     connection: &rusqlite::Connection,
     tenant_id: &str,
     key_id: &str,
@@ -1798,7 +1895,7 @@ fn append_transparency(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn write_audit(
+pub(crate) fn write_audit(
     transaction: &Transaction<'_>,
     tenant_id: &str,
     actor: &str,
@@ -2012,7 +2109,7 @@ fn installed_from_row(
     })
 }
 
-fn persistence(error: rusqlite::Error) -> PackageError {
+pub(crate) fn persistence(error: rusqlite::Error) -> PackageError {
     PackageError::Persistence(error.to_string())
 }
 
@@ -2132,6 +2229,54 @@ mod tests {
         assert!(matches!(
             PackageArchive::verify(&tampered, &trust, Utc::now()),
             Err(PackageError::Integrity)
+        ));
+    }
+
+    #[test]
+    fn legacy_named_archives_still_verify_and_cannot_be_relabelled() {
+        let (key, _) = PackageSigningKey::generate("alice", "release-1").unwrap();
+        let current = PackageArchive::sign(payload("researcher", "1.0.0", "alice"), &key).unwrap();
+        assert_eq!(&current[..16], ARCHIVE_MAGIC);
+        let trust = PackageTrustKey {
+            tenant_id: "tenant-a".into(),
+            key_id: key.key_id().into(),
+            publisher: "alice".into(),
+            public_key: key.public_key(),
+            status: "trusted".into(),
+            valid_from: (Utc::now() - chrono::Duration::minutes(1)).to_rfc3339(),
+            valid_until: None,
+            superseded_by: None,
+        };
+
+        // Rebuild the archive exactly as a pre-rename release wrote it.
+        let envelope = parse_envelope(&current).unwrap();
+        let legacy_message = signing_message(
+            LEGACY_SIGNING_DOMAIN,
+            envelope.key_id,
+            envelope.publisher,
+            envelope.checksum,
+            envelope.payload,
+        );
+        let legacy_signature = key.key_pair.sign(&legacy_message);
+        let signature_start = FIXED_HEADER_BYTES - 64;
+        let mut legacy = current.clone();
+        legacy[..16].copy_from_slice(LEGACY_ARCHIVE_MAGIC);
+        legacy[signature_start..FIXED_HEADER_BYTES].copy_from_slice(legacy_signature.as_ref());
+        let verified = PackageArchive::verify(&legacy, &trust, Utc::now()).unwrap();
+        assert_eq!(verified.payload.package.name, "researcher");
+
+        // Swapping only the magic must not carry a signature across formats.
+        let mut relabelled_current = current.clone();
+        relabelled_current[..16].copy_from_slice(LEGACY_ARCHIVE_MAGIC);
+        assert!(matches!(
+            PackageArchive::verify(&relabelled_current, &trust, Utc::now()),
+            Err(PackageError::Signature)
+        ));
+        let mut relabelled_legacy = legacy;
+        relabelled_legacy[..16].copy_from_slice(ARCHIVE_MAGIC);
+        assert!(matches!(
+            PackageArchive::verify(&relabelled_legacy, &trust, Utc::now()),
+            Err(PackageError::Signature)
         ));
     }
 
@@ -2571,10 +2716,10 @@ mod tests {
             let id = uuid::Uuid::new_v4();
             Self {
                 path: std::env::temp_dir().join(format!(
-                    "aiagentos-package-crash-{operation}-{step}-{id}.db"
+                    "starlings-package-crash-{operation}-{step}-{id}.db"
                 )),
                 archive_path: std::env::temp_dir().join(format!(
-                    "aiagentos-package-crash-{operation}-{step}-{id}.agent"
+                    "starlings-package-crash-{operation}-{step}-{id}.agent"
                 )),
             }
         }
@@ -3174,13 +3319,13 @@ mod tests {
                 let child = std::process::Command::new(std::env::current_exe().unwrap())
                     .arg("--ignored")
                     .arg("package_multi_table_mutation_crash_child_only")
-                    .env("AIAGENTOS_TEST_PACKAGE_CRASH_DB", &database.path)
+                    .env("STARLINGS_TEST_PACKAGE_CRASH_DB", &database.path)
                     .env(
-                        "AIAGENTOS_TEST_PACKAGE_CRASH_ARCHIVE",
+                        "STARLINGS_TEST_PACKAGE_CRASH_ARCHIVE",
                         &database.archive_path,
                     )
-                    .env("AIAGENTOS_TEST_PACKAGE_CRASH_OPERATION", operation)
-                    .env("AIAGENTOS_TEST_EXIT_PACKAGE_AFTER_STEP", step.to_string())
+                    .env("STARLINGS_TEST_PACKAGE_CRASH_OPERATION", operation)
+                    .env("STARLINGS_TEST_EXIT_PACKAGE_AFTER_STEP", step.to_string())
                     .status()
                     .unwrap();
                 assert_eq!(
@@ -3219,12 +3364,12 @@ mod tests {
     #[test]
     #[ignore = "child-process helper for package multi-table crash regression"]
     fn package_multi_table_mutation_crash_child_only() {
-        let Some(database) = std::env::var_os("AIAGENTOS_TEST_PACKAGE_CRASH_DB") else {
+        let Some(database) = std::env::var_os("STARLINGS_TEST_PACKAGE_CRASH_DB") else {
             return;
         };
-        let archive = std::env::var_os("AIAGENTOS_TEST_PACKAGE_CRASH_ARCHIVE")
+        let archive = std::env::var_os("STARLINGS_TEST_PACKAGE_CRASH_ARCHIVE")
             .expect("package crash helper requires an archive path");
-        let operation = std::env::var("AIAGENTOS_TEST_PACKAGE_CRASH_OPERATION")
+        let operation = std::env::var("STARLINGS_TEST_PACKAGE_CRASH_OPERATION")
             .expect("package crash helper requires an operation");
         run_package_crash_operation(
             std::path::Path::new(&database),
@@ -3406,7 +3551,7 @@ mod tests {
     #[test]
     fn installed_state_survives_restart_and_backup_boundary() {
         let path =
-            std::env::temp_dir().join(format!("agentos-package-{}.db", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("starlings-package-{}.db", uuid::Uuid::new_v4()));
         let store = Arc::new(SqliteContextManager::new(&path).unwrap());
         let registry = PackageRegistry::from_store(store);
         let (key, _) = PackageSigningKey::generate("alice", "release-1").unwrap();
@@ -3443,7 +3588,7 @@ mod tests {
         drop(registry);
 
         let backup_path = std::env::temp_dir().join(format!(
-            "agentos-package-backup-{}.db",
+            "starlings-package-backup-{}.db",
             uuid::Uuid::new_v4()
         ));
         std::fs::copy(&path, &backup_path).unwrap();

@@ -1,36 +1,36 @@
-# AI Agent OS — local stack: the wire server, Ollama (keyless LLM), + the CLI.
+# Starlings — local stack: the wire server, Ollama (keyless LLM), + the CLI.
 #
 # One-command bootstrap (the primary entry surface — a running, reachable,
 # persistent development kernel exposing the JSON syscall protocol only on
 # tcp://localhost:7777):
 #
-#         docker compose up -d --build agentos-server
+#         docker compose up -d --build starlings-server
 #         # or the scripted version that also does a real round-trip:
 #         ./scripts/quickstart.sh
 #
 # Three tiers:
-#   Server (local-development keyless wire service): `agentos-server` runs
-#     `agent-server 0.0.0.0:7777`. It boots keyless (provider `local`), so the
+#   Server (local-development keyless wire service): `starlings-server` runs
+#     `starlings-server 0.0.0.0:7777`. It boots keyless (provider `local`), so the
 #     enforcement / non-LLM syscalls (NodeInfo, CreateAgent, GateStats, ...)
 #     answer with NO API keys and WITHOUT Ollama running. Connect with the SDK
 #     or any client speaking newline-JSON syscalls. Its healthcheck sends a
 #     real `node_info` syscall and checks the reply — not just a port probe.
 #
-#   Tier 1 (keyless, no LLM): the agentos image's default CMD runs `os-demo`,
+#   Tier 1 (keyless, no LLM): the starlings image's default CMD runs `os-demo`,
 #     which proves the syscall-gate enforcement layer with no model at all.
 #     You don't even need the ollama service for this:
-#         docker compose run --rm agentos os-demo
+#         docker compose run --rm starlings os-demo
 #
 #   Tier 2 (full interactive CLI against Ollama):
 #     1. Start the stack:        docker compose up -d
 #     2. Pull a model into Ollama (one time):
 #                                docker compose exec ollama ollama pull llama3.2
 #     3. Run the interactive CLI (attaches a TTY):
-#                                docker compose run --rm agentos agent
-#        or one-shot:            docker compose run --rm agentos agent -c "list 3 facts about Linux cgroups"
+#                                docker compose run --rm starlings starlings
+#        or one-shot:            docker compose run --rm starlings starlings -c "list 3 facts about Linux cgroups"
 #
 # The CLI panics at startup if its provider is unreachable, so for Tier 2 the
-# ollama service MUST be healthy AND have a model pulled before you run `agent`.
+# ollama service MUST be healthy AND have a model pulled before you run `starlings`.
 
 services:
   # The primary entry surface: a long-lived kernel exposing the JSON syscall
@@ -39,28 +39,28 @@ services:
   # enforcement / non-LLM syscalls answer immediately. LLM-backed SendMessage
   # needs a reachable provider (point OLLAMA_BASE_URL at the ollama service and
   # pull a model), but the server itself never blocks on that.
-  agentos-server:
+  starlings-server:
     build:
       context: .
       dockerfile: Dockerfile
-    image: agentos:latest
-    container_name: agentos-server
+    image: starlings:latest
+    container_name: starlings-server
     # Bind 0.0.0.0 inside the container so the published port is reachable from
     # the host; 127.0.0.1 would only be reachable inside the container.
-    command: ["agent-server", "0.0.0.0:7777"]
+    command: ["starlings-server", "0.0.0.0:7777"]
     ports:
       # Host-loopback publication is deliberate: this Compose profile uses the
       # explicit insecure-development override below and must not be reachable
       # from another host.
       - "127.0.0.1:7777:7777"
-      # Prometheus scrape endpoint (only live because AGENT_SERVER_METRICS_ADDR
+      # Prometheus scrape endpoint (only live because STARLINGS_SERVER_METRICS_ADDR
       # is set below). Scrape GET http://localhost:9090/metrics.
       - "127.0.0.1:9090:9090"
     environment:
       # Keyless boot: provider `local` registers the Ollama adapter, but the
       # non-LLM syscalls work with no model at all. No hard dependency on ollama.
-      AGENTOS_LLM_PROVIDER: "local"
-      AGENTOS_MODEL: "llama3.2"
+      STARLINGS_LLM_PROVIDER: "local"
+      STARLINGS_MODEL: "llama3.2"
       OLLAMA_BASE_URL: "http://ollama:11434"
       HOME: "/data"
       XDG_CONFIG_HOME: "/data/config"
@@ -68,36 +68,36 @@ services:
       # Docker requires an all-interface bind inside the network namespace for
       # host port publishing. The host ports above are loopback-only; production
       # deployments must remove this override and mount TLS credentials plus an
-      # AGENT_SERVER_TOKEN as documented in getting-started.md.
-      AGENT_SERVER_ALLOW_INSECURE_REMOTE: "1"
+      # STARLINGS_SERVER_TOKEN as documented in getting-started.md.
+      STARLINGS_SERVER_ALLOW_INSECURE_REMOTE: "1"
       # Structured logging: human format at info by default. Set RUST_LOG for
       # finer control (e.g. "kernel=debug,info") and LOG_FORMAT=json to emit
       # JSON log lines for ingestion.
       RUST_LOG: "info"
       # Start the in-process Prometheus /metrics endpoint on 0.0.0.0:9090.
       # Unset to disable it (no extra port is opened then).
-      AGENT_SERVER_METRICS_ADDR: "0.0.0.0:9090"
+      STARLINGS_SERVER_METRICS_ADDR: "0.0.0.0:9090"
       # Automatic WAL-consistent backups are written to a separate named
       # volume, retained hourly for seven days while always keeping 24.
-      AGENTOS_BACKUP_ENABLED: "true"
-      AGENTOS_BACKUP_ROOT: "/backups"
-      AGENTOS_BACKUP_INTERVAL_SECONDS: "3600"
-      AGENTOS_BACKUP_RUN_ON_START: "true"
-      AGENTOS_BACKUP_KEEP_LATEST: "24"
-      AGENTOS_BACKUP_MAX_AGE_SECONDS: "604800"
+      STARLINGS_BACKUP_ENABLED: "true"
+      STARLINGS_BACKUP_ROOT: "/backups"
+      STARLINGS_BACKUP_INTERVAL_SECONDS: "3600"
+      STARLINGS_BACKUP_RUN_ON_START: "true"
+      STARLINGS_BACKUP_KEEP_LATEST: "24"
+      STARLINGS_BACKUP_MAX_AGE_SECONDS: "604800"
       # Production-profile persistence is fail-closed SQLCipher. The key is
       # generated once in a separate volume and is never copied into backups.
-      AGENTOS_STORAGE_ENCRYPTION_REQUIRED: "true"
-      AGENTOS_STORAGE_KEY_PATH: "/keys/storage.json"
-      AGENTOS_STORAGE_KEY_ID: "container-storage-1"
-      AGENTOS_STORAGE_KEY_AUTO_GENERATE: "true"
+      STARLINGS_STORAGE_ENCRYPTION_REQUIRED: "true"
+      STARLINGS_STORAGE_KEY_PATH: "/keys/storage.json"
+      STARLINGS_STORAGE_KEY_ID: "container-storage-1"
+      STARLINGS_STORAGE_KEY_AUTO_GENERATE: "true"
     volumes:
-      # Persists agent_os.db + the rendered config.toml across restarts.
-      - agentos-data:/data
+      # Persists starlings.db + the rendered config.toml across restarts.
+      - starlings-data:/data
       # Separate lifecycle and mount boundary for verified local backups.
-      - agentos-backups:/backups
+      - starlings-backups:/backups
       # Custody and replicate this volume separately from data and backups.
-      - agentos-keys:/keys
+      - starlings-keys:/keys
     healthcheck:
       # Prove the server actually ANSWERS a syscall, not just that the port is
       # open: send the exact newline-JSON `node_info` request and require a
@@ -114,7 +114,7 @@ services:
 
   ollama:
     image: ollama/ollama:latest
-    container_name: agentos-ollama
+    container_name: starlings-ollama
     # Persist downloaded models so `ollama pull` survives restarts.
     volumes:
       - ollama-models:/root/.ollama
@@ -139,43 +139,43 @@ services:
     #           count: all
     #           capabilities: [gpu]
 
-  agentos:
+  starlings:
     build:
       context: .
       dockerfile: Dockerfile
-    image: agentos:latest
-    container_name: agentos-cli
+    image: starlings:latest
+    container_name: starlings-cli
     depends_on:
       ollama:
         condition: service_healthy
     environment:
       # Keyless Ollama wiring — these are consumed by docker/entrypoint.sh to
       # render config.toml (provider/model/URL come from the TOML, not env).
-      AGENTOS_LLM_PROVIDER: "local"
-      AGENTOS_MODEL: "llama3.2"
+      STARLINGS_LLM_PROVIDER: "local"
+      STARLINGS_MODEL: "llama3.2"
       OLLAMA_BASE_URL: "http://ollama:11434"
-      # XDG paths land config.toml + agent_os.db under the /data volume.
+      # XDG paths land config.toml + starlings.db under the /data volume.
       HOME: "/data"
       XDG_CONFIG_HOME: "/data/config"
       XDG_DATA_HOME: "/data/share"
-      AGENTOS_STORAGE_ENCRYPTION_REQUIRED: "true"
-      AGENTOS_STORAGE_KEY_PATH: "/keys/storage.json"
-      AGENTOS_STORAGE_KEY_ID: "container-storage-1"
-      AGENTOS_STORAGE_KEY_AUTO_GENERATE: "true"
+      STARLINGS_STORAGE_ENCRYPTION_REQUIRED: "true"
+      STARLINGS_STORAGE_KEY_PATH: "/keys/storage.json"
+      STARLINGS_STORAGE_KEY_ID: "container-storage-1"
+      STARLINGS_STORAGE_KEY_AUTO_GENERATE: "true"
     volumes:
-      # Persists agent_os.db and the rendered config.toml across runs.
-      - agentos-data:/data
-      - agentos-keys:/keys
-    # Keep STDIN open + allocate a TTY so the interactive `agent` REPL works
-    # when launched via `docker compose run agentos agent`.
+      # Persists starlings.db and the rendered config.toml across runs.
+      - starlings-data:/data
+      - starlings-keys:/keys
+    # Keep STDIN open + allocate a TTY so the interactive `starlings` REPL works
+    # when launched via `docker compose run starlings starlings`.
     stdin_open: true
     tty: true
     # Default CMD from the Dockerfile is `os-demo` (keyless). Override per-run:
-    #   docker compose run --rm agentos agent
-    #   docker compose run --rm agentos os-benchmark
+    #   docker compose run --rm starlings starlings
+    #   docker compose run --rm starlings os-benchmark
 
 volumes:
   ollama-models:
-  agentos-data:
-  agentos-backups:
-  agentos-keys:
+  starlings-data:
+  starlings-backups:
+  starlings-keys:

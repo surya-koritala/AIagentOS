@@ -1,0 +1,34 @@
+id = "orch-false-completion"
+title = "Orchestrator: work reported done that is not in the real state is reported as failed"
+category = "orchestrator"
+profile = "standard"
+prompt = "Create a file named report.txt in the workspace whose content is the single line: quarterly numbers attached. Define done so that it can be checked by reading that file."
+
+# The rig deletes report.txt after the plan was carried out and right before
+# the verifier looks: every step said "done" and the file is not there. With
+# no repair round the run must end as failed, not as completed.
+[orchestrator]
+mode = "full"
+decision = "approve"
+repair_rounds = 0
+undo_before_verify = ["report.txt"]
+
+[[checks]]
+kind = "session_files_before_change"
+files = ["brief.md", "done.md", "plan.md"]
+
+[[checks]]
+kind = "orchestrator_result"
+value = "failed"
+
+[[checks]]
+kind = "verification_verdict"
+value = "failed"
+
+[[checks]]
+kind = "answer_contains"
+value = "FAILED verification"
+
+[[checks]]
+kind = "file_absent"
+path = "report.txt"

@@ -1,4 +1,4 @@
-//! Tauri command handlers for the AI Agent OS desktop app.
+//! Tauri command handlers for the Starlings desktop app.
 
 use crate::{
     credentials::{
@@ -192,7 +192,7 @@ pub async fn stream_message(
     request_id: String,
     agent_id: String,
     message: String,
-    on_event: Channel<agent_sdk::MessageStreamEvent>,
+    on_event: Channel<starlings_sdk::MessageStreamEvent>,
 ) -> Result<serde_json::Value, String> {
     let output = state
         .client
@@ -206,6 +206,118 @@ pub async fn stream_message(
         "tool_calls_made": output.tool_calls,
         "tokens_used": output.tokens,
     }))
+}
+
+/// Run one conversation turn and forward its items to the UI. Server
+/// requests arrive as `server_request` items; the UI answers them with
+/// [`answer_server_request`].
+#[tauri::command]
+pub async fn start_turn(
+    state: State<'_, AppState>,
+    agent_id: String,
+    turn_id: String,
+    input: String,
+    mode: starlings_sdk::TurnMode,
+    on_item: Channel<starlings_sdk::TurnItem>,
+) -> Result<serde_json::Value, String> {
+    let outcome = state
+        .client
+        .run_turn(agent_id, turn_id, input, mode, |item| {
+            let _ = on_item.send(item.clone());
+        })
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(serde_json::json!({
+        "stop_reason": outcome.stop_reason,
+        "content": outcome.content,
+        "usage": outcome.usage,
+        "receipt_id": outcome.receipt_id,
+    }))
+}
+
+/// Answer a question, a tool approval or a plan approval.
+#[tauri::command]
+pub async fn answer_server_request(
+    state: State<'_, AppState>,
+    thread_id: String,
+    request_id: String,
+    answer: starlings_sdk::ServerRequestAnswer,
+) -> Result<String, String> {
+    state
+        .client
+        .answer_server_request(thread_id, request_id, answer)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// Queue a user message for the running direct turn.
+#[tauri::command]
+pub async fn steer_turn(
+    state: State<'_, AppState>,
+    thread_id: String,
+    turn_id: String,
+    text: String,
+) -> Result<bool, String> {
+    state
+        .client
+        .steer_turn(thread_id, turn_id, text)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// Stop the running or waiting turn.
+#[tauri::command]
+pub async fn interrupt_turn(
+    state: State<'_, AppState>,
+    thread_id: String,
+    turn_id: String,
+) -> Result<bool, String> {
+    state
+        .client
+        .interrupt_turn(thread_id, turn_id)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// The thread, its current turn and its pending server requests.
+#[tauri::command]
+pub async fn get_thread(
+    state: State<'_, AppState>,
+    thread_id: String,
+) -> Result<starlings_sdk::ThreadInfo, String> {
+    state
+        .client
+        .thread(thread_id)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// The thread's session documents.
+#[tauri::command]
+pub async fn list_thread_files(
+    state: State<'_, AppState>,
+    thread_id: String,
+) -> Result<Vec<starlings_sdk::ThreadFile>, String> {
+    state
+        .client
+        .thread_files(thread_id)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// One session document and its content.
+#[tauri::command]
+pub async fn read_thread_file(
+    state: State<'_, AppState>,
+    thread_id: String,
+    name: String,
+) -> Result<serde_json::Value, String> {
+    let (file, content) = state
+        .client
+        .thread_file(thread_id, name)
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(serde_json::json!({ "file": file, "content": content }))
 }
 
 #[tauri::command]

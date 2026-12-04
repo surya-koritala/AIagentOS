@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       providers:
-        description: Comma-separated provider IDs, or all; defaults to AGENTOS_LIVE_PROVIDER_SET
+        description: Comma-separated provider IDs, or all; defaults to STARLINGS_LIVE_PROVIDER_SET
         required: false
         default: ""
         type: string
@@ -26,7 +26,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
-  AGENTOS_LIVE_PROVIDER_SET: ${{ inputs.providers || vars.AGENTOS_LIVE_PROVIDER_SET }}
+  STARLINGS_LIVE_PROVIDER_SET: ${{ inputs.providers || vars.STARLINGS_LIVE_PROVIDER_SET }}
 
 jobs:
   qualification-plan:
@@ -44,7 +44,7 @@ jobs:
         run: |
           mkdir -p target/qualification
           python3 scripts/live_provider_qualification_plan.py \
-            --providers "$AGENTOS_LIVE_PROVIDER_SET" \
+            --providers "$STARLINGS_LIVE_PROVIDER_SET" \
             --commit "$GITHUB_SHA" \
             --output target/qualification/live-provider-plan.json \
             --github-output "$GITHUB_OUTPUT"
@@ -92,7 +92,7 @@ jobs:
           # Off the PR critical path; restore only, never consume cache budget.
           save-if: false
       - name: Run every adapter fixture and typed-error contract
-        run: cargo test -p adapters --all-features --locked
+        run: cargo test -p starlings-adapters --all-features --locked
 
   live-contract:
     name: Live contract (${{ matrix.provider }})
@@ -122,7 +122,7 @@ jobs:
           save-if: false
       - name: Execute one governed live turn
         run: >-
-          timeout 5m cargo run --locked -p adapters
+          timeout 5m cargo run --locked -p starlings-adapters
           --example live_provider_qualification
           > "provider-${QUALIFICATION_PROVIDER}.json"
       - name: Publish result in the job summary

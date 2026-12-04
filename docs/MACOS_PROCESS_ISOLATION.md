@@ -15,7 +15,7 @@ and [App Sandbox file access](https://developer.apple.com/documentation/security
 
 ## Actual hosted observations
 
-The [native ARM64 and Intel CI probe](https://github.com/surya-koritala/AIagentOS/actions/runs/37806264875)
+The [native ARM64 and Intel CI probe](https://github.com/surya-koritala/starlings/actions/runs/37806264875)
 ran clean source `bc9a7840f28350f63f944c0309978f0635fa1b77` on macOS 26.6.2
 ARM64 and macOS 26.6.1 Intel. It compiled a disposable fixture, checked positive
 unsandboxed controls, packaged an app bundle, applied only documented App

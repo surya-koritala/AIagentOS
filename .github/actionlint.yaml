@@ -1,10 +1,10 @@
 self-hosted-runner:
   labels:
-    - agentos-capacity
-    - agentos-destructive-storage
-    - agentos-external-data
-    - agentos-model
-    - agentos-review
+    - starlings-capacity
+    - starlings-destructive-storage
+    - starlings-external-data
+    - starlings-model
+    - starlings-review
 
 paths:
   .github/workflows/release.yml:

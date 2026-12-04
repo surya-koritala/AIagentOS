@@ -294,6 +294,7 @@ async fn load_package_scoped(
             created_at: now,
             last_accessed_at: now,
             embedding: None,
+            ..Fact::default()
         };
         if let Err(error) = kernel.context_manager.store_fact(handle.id, fact).await {
             kernel.rollback_created_agent(handle.id).await;

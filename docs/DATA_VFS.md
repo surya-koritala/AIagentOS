@@ -52,13 +52,13 @@ be reconciled explicitly.
 ## SDK and CLI
 
 ```bash
-agentctl vfs-data-open AGENT_ID /memory read,write,stat
-agentctl vfs-kv-open AGENT_ID /kv notes read,write,stat
-agentctl vfs-data-write AGENT_ID HANDLE '{"value":"saved result"}'
-agentctl vfs-data-read AGENT_ID HANDLE
-agentctl vfs-data-stat AGENT_ID HANDLE
-agentctl vfs-data-dup AGENT_ID HANDLE read
-agentctl vfs-close AGENT_ID HANDLE
+starlingsctl vfs-data-open AGENT_ID /memory read,write,stat
+starlingsctl vfs-kv-open AGENT_ID /kv notes read,write,stat
+starlingsctl vfs-data-write AGENT_ID HANDLE '{"value":"saved result"}'
+starlingsctl vfs-data-read AGENT_ID HANDLE
+starlingsctl vfs-data-stat AGENT_ID HANDLE
+starlingsctl vfs-data-dup AGENT_ID HANDLE read
+starlingsctl vfs-close AGENT_ID HANDLE
 ```
 
 Memory writes use `content` and optional `category`; queries use `query`.
@@ -67,6 +67,6 @@ agent identity stored in a reference. Data arguments are redacted from syscall
 Debug output, and SDK operations are not automatically replayed.
 
 This completes additional delivery work in
-[#392](https://github.com/surya-koritala/AIagentOS/issues/392); independent review
+[#392](https://github.com/surya-koritala/starlings/issues/392); independent review
 and full production qualification remain open. Cross-node IPC is tracked
 separately.

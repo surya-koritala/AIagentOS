@@ -4,10 +4,10 @@ Service files declare long-lived agents managed by the kernel supervisor.
 
 ## 1. Configure a directory
 
-Add the directory to the main AI Agent OS configuration:
+Add the directory to the main Starlings configuration:
 
 ```toml
-service_dir = "/etc/agent-os/services"
+service_dir = "/etc/starlings/services"
 
 [api_keys]
 openai = "configured-outside-the-service-file"
@@ -18,7 +18,7 @@ complete startup or reload.
 
 ## 2. Create a service
 
-Save this as `/etc/agent-os/services/researcher.toml`:
+Save this as `/etc/starlings/services/researcher.toml`:
 
 ```toml
 name = "researcher"
@@ -73,21 +73,21 @@ profiles, MAC policy, sandbox configuration, and resource budgets govern tools.
 
 ## 3. Start and inspect
 
-Start `agent-server`, which validates and boots configured services, then use
+Start `starlings-server`, which validates and boots configured services, then use
 the public operator CLI:
 
 ```bash
-cargo run --package agent-cli --bin agentctl -- services
-cargo run --package agent-cli --bin agentctl -- service-history researcher 50
+cargo run --package starlings-cli --bin starlingsctl -- services
+cargo run --package starlings-cli --bin starlingsctl -- service-history researcher 50
 ```
 
 Live management uses:
 
 ```bash
-cargo run --package agent-cli --bin agentctl -- service-start researcher
-cargo run --package agent-cli --bin agentctl -- service-stop researcher
-cargo run --package agent-cli --bin agentctl -- service-restart researcher
-cargo run --package agent-cli --bin agentctl -- service-reload
+cargo run --package starlings-cli --bin starlingsctl -- service-start researcher
+cargo run --package starlings-cli --bin starlingsctl -- service-stop researcher
+cargo run --package starlings-cli --bin starlingsctl -- service-restart researcher
+cargo run --package starlings-cli --bin starlingsctl -- service-reload
 ```
 
 Reload validates the full replacement first and rolls back to the old graph if

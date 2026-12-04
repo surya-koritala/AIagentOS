@@ -9,7 +9,7 @@
 
 <div class="dashboard">
   <header>
-    <h1>AI Agent OS</h1>
+    <h1>Starlings</h1>
     <p class="subtitle">Your autonomous AI workforce</p>
   </header>
 

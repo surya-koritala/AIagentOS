@@ -87,14 +87,17 @@ impl crate::streaming::NativeSseProtocol for OllamaStream {
                                 && !name.chars().any(char::is_control)
                         })
                         .ok_or_else(|| invalid("invalid native function name"))?;
-                    let arguments = match &raw["function"]["arguments"] {
-                        Value::String(text) => serde_json::from_str(text)
-                            .map_err(|_| invalid("malformed native arguments"))?,
-                        value => value.clone(),
+                    // Argument text is model output: when it is not a JSON
+                    // object the call is flagged so the executor can report the
+                    // error back to the model instead of failing the turn.
+                    let (arguments, malformed) = match &raw["function"]["arguments"] {
+                        Value::String(text) => {
+                            let call = ToolCall::from_raw_arguments("", "", text);
+                            (call.arguments, call.malformed)
+                        }
+                        value if value.is_object() => (value.clone(), None),
+                        _ => return Err(invalid("native arguments must be an object")),
                     };
-                    if !arguments.is_object() {
-                        return Err(invalid("native arguments must be an object"));
-                    }
                     let id = match raw.get("id") {
                         Some(value) => value
                             .as_str()
@@ -111,6 +114,7 @@ impl crate::streaming::NativeSseProtocol for OllamaStream {
                         id,
                         name: name.to_string(),
                         arguments,
+                        malformed,
                     };
                     if self
                         .calls

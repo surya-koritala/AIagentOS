@@ -86,7 +86,7 @@ pub async fn browse_url(url: &str, max_chars: usize) -> Result<BrowseResult, Str
 
 fn trusted_web_client() -> Result<Client, String> {
     Client::builder()
-        .user_agent("Mozilla/5.0 (compatible; AIAgentOS/1.0)")
+        .user_agent("Mozilla/5.0 (compatible; Starlings/1.0)")
         .timeout(REQUEST_TIMEOUT)
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())

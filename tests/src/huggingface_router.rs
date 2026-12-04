@@ -1,10 +1,10 @@
 //! Actual Hugging Face adapter through ordinary CLI registration and governance.
 
-use agent_cli::providers::register_providers;
 use kernel::connector::*;
 use kernel::observability::ObservabilityEngine;
 use kernel::sandbox::SandboxManager;
 use kernel::{AgentConfig, AgentKernelImpl, Priority};
+use starlings_cli::providers::register_providers;
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Arc,
@@ -14,14 +14,22 @@ use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
 struct LegacyResponder {
     calls: Arc<AtomicUsize>,
+    /// Whether the calling agent can ever call `write_file`. Tools an agent
+    /// can never call are not offered, so the shim prompt must not list it.
+    write_offered: bool,
 }
 impl Respond for LegacyResponder {
     fn respond(&self, request: &Request) -> ResponseTemplate {
         let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
         assert!(body.get("tools").is_none());
         let prompt = body["inputs"].as_str().unwrap();
-        assert!(prompt.contains("Available tools:") && prompt.contains("write_file"));
+        assert!(prompt.contains("Available tools:"));
         let call = self.calls.fetch_add(1, Ordering::SeqCst);
+        // Later prompts replay the model's own (possibly denied) request, so
+        // only the first prompt shows exactly what was offered.
+        if call == 0 {
+            assert_eq!(prompt.contains("write_file"), self.write_offered);
+        }
         let text = if call == 0 {
             serde_json::json!({"tool":"write_file","arguments":{"path":"hf-proof.txt","content":"governed"}}).to_string()
         } else {
@@ -60,6 +68,7 @@ async fn huggingface_router_legacy_governed_calls_are_estimated_and_audited_once
     Mock::given(method("POST"))
         .respond_with(LegacyResponder {
             calls: calls.clone(),
+            write_offered: true,
         })
         .expect(2)
         .mount(&server)
@@ -131,8 +140,11 @@ async fn huggingface_router_legacy_reject_has_zero_io_and_readonly_shim_cannot_w
         .connector
         .set_routing_policy(&"huggingface".into(), ProviderRoutingPolicy::default());
     Mock::given(method("POST"))
+        // A read-only agent lacks CAP_FILE_WRITE, so `write_file` is not
+        // offered. The model requests it anyway and the gate still refuses.
         .respond_with(LegacyResponder {
             calls: Arc::new(AtomicUsize::new(0)),
+            write_offered: false,
         })
         .expect(2)
         .mount(&server)

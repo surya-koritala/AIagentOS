@@ -347,7 +347,7 @@ class PromotionWorkspace:
             "open_findings": [],
             "review_attestation_sha256": "c" * 64,
             "review_workflow": {
-                "repository": "surya-koritala/AIagentOS",
+                "repository": "surya-koritala/starlings",
                 "workflow_path": (
                     ".github/workflows/phase1-independent-review.yml"
                 ),
@@ -363,7 +363,7 @@ class PromotionWorkspace:
             "schema_version": 1,
             "qualification_class": CAMPAIGN_PROVENANCE_CLASS,
             "generated_at": "2026-05-02T00:00:00Z",
-            "repository": "surya-koritala/AIagentOS",
+            "repository": "surya-koritala/starlings",
             "release_candidate": RELEASE_CANDIDATE,
             "source": {"commit": COMMIT, "dirty": False},
             "campaign_sha256": campaign_sha,
@@ -389,7 +389,7 @@ class PromotionWorkspace:
             "schema_version": 1,
             "qualification_class": REVIEW_PROVENANCE_CLASS,
             "generated_at": reviewed_at,
-            "repository": "surya-koritala/AIagentOS",
+            "repository": "surya-koritala/starlings",
             "release_candidate": RELEASE_CANDIDATE,
             "source": {"commit": COMMIT, "dirty": False},
             "campaign_sha256": campaign_sha,
@@ -453,7 +453,7 @@ class PromotionWorkspace:
             "schema_version": 1,
             "qualification_class": WORKFLOW_PROVENANCE_CLASS,
             "generated_at": "2026-05-02T00:00:00Z",
-            "repository": "surya-koritala/AIagentOS",
+            "repository": "surya-koritala/starlings",
             "release_candidate": RELEASE_CANDIDATE,
             "source": {"commit": COMMIT, "dirty": False},
             "campaign_sha256": campaign_sha,
@@ -537,8 +537,8 @@ class PromotionWorkspace:
                 "status": "completed",
                 "conclusion": "success",
                 "updated_at": run["workflow_updated_at"],
-                "repository": {"full_name": "surya-koritala/AIagentOS"},
-                "head_repository": {"full_name": "surya-koritala/AIagentOS"},
+                "repository": {"full_name": "surya-koritala/starlings"},
+                "head_repository": {"full_name": "surya-koritala/starlings"},
             }
             (run_dir / run["metadata_file"]).write_bytes(encoded(metadata))
         for artifact in plan["artifacts"]:
@@ -564,7 +564,7 @@ class PromotionWorkspace:
             run_dir,
             artifact_dir,
             self.evidence_dir,
-            repository="surya-koritala/AIagentOS",
+            repository="surya-koritala/starlings",
             release_candidate=RELEASE_CANDIDATE,
             expected_commit=COMMIT,
             expected_environment=TARGET_ENVIRONMENT,

@@ -131,8 +131,9 @@ pub trait SandboxManager: Send + Sync {
         parameters: &serde_json::Value,
     ) -> Result<serde_json::Value, SandboxError>;
     /// Execute an application command in the configured host-isolation
-    /// backend. `Process` is rejected until a native backend is qualified;
-    /// `Container` uses the hardened rootless OCI backend on Linux.
+    /// backend. `Process` uses the bubblewrap launcher on Linux and is
+    /// refused elsewhere; `Container` uses the hardened rootless OCI backend
+    /// on Linux.
     async fn execute_process(
         &self,
         sandbox_id: SandboxId,
@@ -179,12 +180,22 @@ struct SandboxState {
     container_image: Option<String>,
     operation_lock: Arc<Mutex<()>>,
     process_lock: Arc<tokio::sync::Semaphore>,
+    /// Verifier sandbox: commands run on a private copy of the workspace,
+    /// without network, and never with an escalation.
+    verification_view: bool,
 }
 
 /// Concrete sandbox manager implementation.
 pub struct SandboxManagerImpl {
     sandboxes: DashMap<SandboxId, SandboxState>,
     agent_sandboxes: DashMap<AgentId, SandboxId>,
+    /// Operator settings for the native process sandbox.
+    process_settings: std::sync::RwLock<crate::process_sandbox::ProcessSandboxSettings>,
+    /// Syscall gate (escalation approvals, PID lookup) and audit sink.
+    gate: std::sync::OnceLock<(
+        Arc<crate::syscall_gate::SyscallGate>,
+        Arc<dyn crate::syscall_gate::AuditSink>,
+    )>,
     #[cfg(test)]
     fail_next_destroy: AtomicBool,
     #[cfg(test)]
@@ -208,7 +219,10 @@ impl SandboxManagerImpl {
             container_image: state.container_image.clone(),
         })
     }
-    const MANAGED_MARKER: &'static str = ".aiagentos-managed";
+    const MANAGED_MARKER: &'static str = ".starlings-managed";
+    /// Marker written by builds that predate the Starlings rename. Read-only:
+    /// such workspaces stay recognised as managed; new ones get the new marker.
+    const LEGACY_MANAGED_MARKER: &'static str = ".aiagentos-managed";
 
     pub fn new() -> Self {
         #[cfg(target_os = "linux")]
@@ -219,6 +233,8 @@ impl SandboxManagerImpl {
         Self {
             sandboxes: DashMap::new(),
             agent_sandboxes: DashMap::new(),
+            process_settings: Default::default(),
+            gate: std::sync::OnceLock::new(),
             #[cfg(test)]
             fail_next_destroy: AtomicBool::new(false),
             #[cfg(test)]
@@ -249,6 +265,74 @@ impl SandboxManagerImpl {
         (entered, release, cancellation_observed)
     }
 
+    /// Replace the operator settings of the native process sandbox.
+    pub fn configure_process_sandbox(
+        &self,
+        settings: crate::process_sandbox::ProcessSandboxSettings,
+    ) {
+        if let Ok(mut current) = self.process_settings.write() {
+            *current = settings;
+        }
+    }
+
+    /// Turn `agent_id`'s sandbox into a verification view: from now on its
+    /// commands run on a private copy of the workspace that is discarded
+    /// afterwards, never reach the network, and cannot carry an escalation.
+    /// Only the native process backend can provide that; with any other
+    /// isolation level commands are refused. There is no way back.
+    pub fn set_verification_view(&self, agent_id: AgentId) -> Result<(), SandboxError> {
+        let sandbox = self
+            .agent_sandboxes
+            .get(&agent_id)
+            .map(|entry| *entry.value())
+            .ok_or_else(|| SandboxError::BoundaryViolation("Sandbox not found".to_string()))?;
+        let mut state = self
+            .sandboxes
+            .get_mut(&sandbox)
+            .ok_or_else(|| SandboxError::BoundaryViolation("Sandbox not found".to_string()))?;
+        state.verification_view = true;
+        state.allowed_network_hosts.clear();
+        Ok(())
+    }
+
+    /// Current operator settings of the native process sandbox.
+    pub fn process_settings(&self) -> crate::process_sandbox::ProcessSandboxSettings {
+        self.process_settings
+            .read()
+            .map(|settings| settings.clone())
+            .unwrap_or_default()
+    }
+
+    /// Attach the syscall gate that holds escalation approvals and the audit
+    /// sink that receives egress-proxy and escalation decisions. The first
+    /// attachment wins; without one, escalations that need approval are
+    /// refused and decisions are only traced.
+    pub fn attach_gate(
+        &self,
+        gate: Arc<crate::syscall_gate::SyscallGate>,
+        audit: Arc<dyn crate::syscall_gate::AuditSink>,
+    ) {
+        let _ = self.gate.set((gate, audit));
+    }
+
+    /// Sandbox for an agent created without an explicit one:
+    /// [`Self::default_config`], with the operator-selected isolation level
+    /// and network allow list applied. Process isolation is selected only
+    /// where a native backend exists (Linux).
+    pub fn default_agent_config(&self) -> SandboxConfig {
+        let settings = self.process_settings();
+        let mut config = Self::default_config();
+        if cfg!(target_os = "linux")
+            && settings.isolation == crate::process_sandbox::DefaultIsolation::Process
+        {
+            config.isolation_level = IsolationLevel::Process;
+        }
+        if !settings.allowed_network_hosts.is_empty() {
+            config.allowed_network_hosts = Some(settings.allowed_network_hosts);
+        }
+        config
+    }
+
     /// Secure default used by all production agent-creation paths that do not
     /// carry an explicit operator sandbox. Network and host process access are
     /// denied; the workspace is unique and owned by the sandbox manager.
@@ -264,7 +348,7 @@ impl SandboxManagerImpl {
     }
 
     pub fn managed_root() -> PathBuf {
-        std::env::temp_dir().join("aiagentos-workspaces")
+        std::env::temp_dir().join("starlings-workspaces")
     }
 
     fn live_managed_workspaces() -> &'static Mutex<HashSet<PathBuf>> {
@@ -288,7 +372,12 @@ impl SandboxManagerImpl {
         {
             return false;
         }
-        if config.workspace_dir.join(Self::MANAGED_MARKER).is_file() {
+        if config.workspace_dir.join(Self::MANAGED_MARKER).is_file()
+            || config
+                .workspace_dir
+                .join(Self::LEGACY_MANAGED_MARKER)
+                .is_file()
+        {
             return true;
         }
         // Compatibility for managed workspaces created before the durable
@@ -412,9 +501,13 @@ impl SandboxManagerImpl {
                 "agent already has a sandbox".into(),
             ));
         }
+        // The Linux backend (bubblewrap) is probed when a command runs, so
+        // filesystem tools keep working on a host without it while commands
+        // fail closed. Other platforms have no native backend yet.
+        #[cfg(not(target_os = "linux"))]
         if config.isolation_level == IsolationLevel::Process {
             return Err(SandboxError::CreationFailed(
-                "native process isolation is not supported; use a qualified container backend"
+                "native process isolation is only available on Linux; macOS is tracked in #335 and Windows in #336"
                     .into(),
             ));
         }
@@ -561,6 +654,7 @@ impl SandboxManagerImpl {
             container_image: config.container_image.clone(),
             operation_lock: Arc::new(Mutex::new(())),
             process_lock: Arc::new(tokio::sync::Semaphore::new(1)),
+            verification_view: false,
         };
         if managed_workspace {
             managed_registry
@@ -876,7 +970,7 @@ impl SandboxManagerImpl {
         cancellation: Option<&CancellationToken>,
     ) -> Result<PathBuf, SandboxError> {
         let parent = relative.parent().unwrap_or_else(|| Path::new(""));
-        let temporary = parent.join(format!(".aiagentos-write-{}", uuid::Uuid::new_v4()));
+        let temporary = parent.join(format!(".starlings-write-{}", uuid::Uuid::new_v4()));
         let result = (|| {
             Self::filesystem_checkpoint(cancellation)?;
             let mut options = OpenOptions::new();
@@ -1895,14 +1989,23 @@ impl SandboxManagerImpl {
         }
     }
 
-    fn validate_process_parameters(
+    /// Validate `run_command` parameters: the program, its arguments, and
+    /// an optional typed escalation request (`null` counts as absent).
+    pub(crate) fn validate_process_parameters(
         parameters: &serde_json::Value,
-    ) -> Result<(String, Vec<String>), SandboxError> {
+    ) -> Result<
+        (
+            String,
+            Vec<String>,
+            Option<crate::process_sandbox::EscalationRequest>,
+        ),
+        SandboxError,
+    > {
         let parameters = parameters.as_object().ok_or_else(|| {
             SandboxError::BoundaryViolation("process parameters must be an object".into())
         })?;
         for key in parameters.keys() {
-            if !matches!(key.as_str(), "command" | "args") {
+            if !matches!(key.as_str(), "command" | "args" | "escalation") {
                 return Err(SandboxError::BoundaryViolation(format!(
                     "unsupported process parameter: {key}"
                 )));
@@ -1954,7 +2057,232 @@ impl SandboxManagerImpl {
             }
             validated.push(argument.to_string());
         }
-        Ok((program.to_string(), validated))
+        let escalation = match parameters.get("escalation") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(value) => Some(
+                serde_json::from_value::<crate::process_sandbox::EscalationRequest>(value.clone())
+                    .map_err(|error| {
+                        SandboxError::BoundaryViolation(format!(
+                            "invalid escalation request: {error}"
+                        ))
+                    })?,
+            ),
+        };
+        Ok((program.to_string(), validated, escalation))
+    }
+
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    fn audit_process_decision(
+        &self,
+        agent_id: AgentId,
+        action: &'static str,
+        resource: &str,
+        allowed: bool,
+    ) {
+        tracing::info!(agent = %agent_id, action, allowed, "process sandbox decision");
+        if let Some((gate, sink)) = self.gate.get() {
+            sink.audit(crate::syscall_gate::AuditEvent {
+                agent: agent_id,
+                pid: gate.pid_of(agent_id).unwrap_or_default(),
+                tool: crate::process_sandbox::ESCALATION_TOOL.to_string(),
+                action,
+                resource: crate::resources::opaque_identity(resource.as_bytes()),
+                decision: if allowed {
+                    crate::syscall_gate::AuditDecision::Allowed
+                } else {
+                    crate::syscall_gate::AuditDecision::Denied
+                },
+            });
+        }
+    }
+
+    /// Decide one escalation request: hard denials first, then policy, then
+    /// an exact single-use grant consumed from the syscall gate.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    fn admit_escalation(
+        &self,
+        state: &SandboxState,
+        settings: &crate::process_sandbox::ProcessSandboxSettings,
+        program: &str,
+        arguments: &[String],
+        request: &crate::process_sandbox::EscalationRequest,
+    ) -> Result<(), SandboxError> {
+        use crate::process_sandbox::EscalationVerdict;
+        let resource = request.grant_resource(program, arguments);
+        let outcome = match settings.evaluate_escalation(request) {
+            EscalationVerdict::Allowed => Ok(()),
+            EscalationVerdict::Denied(reason) => {
+                Err(format!("sandbox escalation denied: {reason}"))
+            }
+            EscalationVerdict::ApprovalRequired => {
+                // Removing the entry is the atomic, single-use consumption.
+                let consumed = self.gate.get().is_some_and(|(gate, _)| {
+                    gate.revoke_tool_approval_contract(
+                        state.agent_id,
+                        crate::process_sandbox::ESCALATION_TOOL,
+                        &resource,
+                        crate::process_sandbox::ESCALATION_APPROVAL_CONTRACT,
+                    ) == Some(true)
+                });
+                if consumed {
+                    Ok(())
+                } else {
+                    Err("sandbox escalation requires User approval (EACCES)".to_string())
+                }
+            }
+        };
+        self.audit_process_decision(state.agent_id, "exec", &resource, outcome.is_ok());
+        outcome.map_err(SandboxError::BoundaryViolation)
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn execute_native_process(
+        &self,
+        state: &SandboxState,
+        parameters: &serde_json::Value,
+    ) -> Result<serde_json::Value, SandboxError> {
+        use crate::netfilter::{EgressPolicy, EgressProxy, EgressProxyContext, SystemResolver};
+        use crate::process_sandbox as native;
+
+        let (program, arguments, escalation) = Self::validate_process_parameters(parameters)?;
+        let settings = self.process_settings();
+        let bwrap = native::availability(&settings).map_err(SandboxError::BoundaryViolation)?;
+        if state.verification_view && escalation.is_some() {
+            return Err(SandboxError::BoundaryViolation(
+                "a verification command cannot request an escalation".into(),
+            ));
+        }
+        if let Some(request) = &escalation {
+            self.admit_escalation(state, &settings, &program, &arguments, request)?;
+        }
+        let _permit = state
+            .process_lock
+            .acquire()
+            .await
+            .map_err(|_| SandboxError::BoundaryViolation("process sandbox closed".into()))?;
+        // A verifier never runs a command on the real workspace: the command
+        // gets a private copy, which is removed when this call returns.
+        let verification_copy = if state.verification_view {
+            let source = state.workspace_dir.clone();
+            let copy = tokio::task::spawn_blocking(move || {
+                let directory = PrivateDirectory::create()?;
+                let target = directory.0.join("workspace");
+                std::fs::create_dir(&target)?;
+                copy_workspace_tree(&source, &target, &mut CopyBudget::default())?;
+                std::fs::canonicalize(&target).map(|path| (directory, path))
+            })
+            .await
+            .map_err(|error| SandboxError::BoundaryViolation(error.to_string()))?
+            .map_err(|error| {
+                SandboxError::BoundaryViolation(format!(
+                    "the workspace could not be copied for verification: {error}"
+                ))
+            })?;
+            Some(copy)
+        } else {
+            None
+        };
+        let workspace_dir: &Path = verification_copy
+            .as_ref()
+            .map_or(state.workspace_dir.as_path(), |(_, path)| path.as_path());
+
+        let writable_paths: Vec<PathBuf> = escalation
+            .iter()
+            .flat_map(|request| request.writable_paths())
+            .map(Path::to_path_buf)
+            .collect();
+        let policy = EgressPolicy::new(
+            state.allowed_network_hosts.iter().cloned().chain(
+                escalation
+                    .iter()
+                    .flat_map(|request| request.network_hosts())
+                    .map(str::to_string),
+            ),
+            settings.denied_network_hosts.iter().cloned(),
+            settings.allowed_ports.iter().copied(),
+        );
+        // The proxy lives exactly as long as this command.
+        let mut proxy_dir = None;
+        let mut proxy = None;
+        let forwarder = native::forwarder_path(&settings);
+        if !policy.is_empty() {
+            match &forwarder {
+                None => tracing::warn!(
+                    agent = %state.agent_id,
+                    "sandbox network allow list is set but starlings-sandbox-forwarder was not found; the command runs without network"
+                ),
+                Some(_) => {
+                    let directory = PrivateDirectory::create().map_err(|error| {
+                        SandboxError::BoundaryViolation(format!(
+                            "egress proxy directory could not be created: {error}"
+                        ))
+                    })?;
+                    let manager_audit = self.gate.get().cloned();
+                    let agent_id = state.agent_id;
+                    let audit: crate::netfilter::EgressAuditFn = Arc::new(move |decision| {
+                        let allowed = decision.denial.is_none();
+                        tracing::info!(agent = %agent_id, allowed, port = decision.port, "sandbox egress decision");
+                        if let Some((gate, sink)) = &manager_audit {
+                            sink.audit(crate::syscall_gate::AuditEvent {
+                                agent: agent_id,
+                                pid: gate.pid_of(agent_id).unwrap_or_default(),
+                                tool: native::ESCALATION_TOOL.to_string(),
+                                action: "net",
+                                resource: crate::resources::opaque_identity(
+                                    format!("{}:{}", decision.host, decision.port).as_bytes(),
+                                ),
+                                decision: if allowed {
+                                    crate::syscall_gate::AuditDecision::Allowed
+                                } else {
+                                    crate::syscall_gate::AuditDecision::Denied
+                                },
+                            });
+                        }
+                    });
+                    proxy = Some(
+                        EgressProxy::bind_unix(
+                            &directory.0.join("proxy.sock"),
+                            EgressProxyContext {
+                                policy: Arc::new(policy),
+                                resolver: Arc::new(SystemResolver),
+                                audit,
+                            },
+                        )
+                        .map_err(|error| {
+                            SandboxError::BoundaryViolation(format!(
+                                "egress proxy could not be started: {error}"
+                            ))
+                        })?,
+                    );
+                    proxy_dir = Some(directory);
+                }
+            }
+        }
+        let network = match (&proxy_dir, &forwarder) {
+            _ if state.verification_view => None,
+            (Some(directory), Some(forwarder)) => Some(native::NetworkBinding {
+                socket_dir: &directory.0,
+                forwarder,
+            }),
+            _ => None,
+        };
+        let result = native::execute(native::LaunchSpec {
+            bwrap: &bwrap,
+            workspace: workspace_dir,
+            program: &program,
+            arguments: &arguments,
+            limits: native::ProcessLimits::for_sandbox(
+                state.max_memory_bytes,
+                state.max_disk_usage_bytes,
+            ),
+            readonly_paths: &settings.readonly_paths,
+            writable_paths: &writable_paths,
+            network,
+        })
+        .await
+        .map_err(SandboxError::BoundaryViolation);
+        drop(proxy);
+        result
     }
 
     async fn execute_process_inner(
@@ -1966,7 +2294,12 @@ impl SandboxManagerImpl {
                 "isolated process backend unavailable".into(),
             ));
         }
-        let (program, arguments) = Self::validate_process_parameters(parameters)?;
+        let (program, arguments, escalation) = Self::validate_process_parameters(parameters)?;
+        if escalation.is_some() {
+            return Err(SandboxError::BoundaryViolation(
+                "escalation requests are not supported by the container backend".into(),
+            ));
+        }
         let image = state
             .container_image
             .as_deref()
@@ -2113,7 +2446,10 @@ impl SandboxManager for SandboxManagerImpl {
                 if state.isolation_level == IsolationLevel::Trusted {
                     return Ok(());
                 }
-                if state.isolation_level != IsolationLevel::Container {
+                if !matches!(
+                    state.isolation_level,
+                    IsolationLevel::Container | IsolationLevel::Process
+                ) {
                     return Err(SandboxError::BoundaryViolation(
                         "host process execution is unavailable for untrusted sandboxes".into(),
                     ));
@@ -2239,6 +2575,15 @@ impl SandboxManager for SandboxManagerImpl {
             .get(&sandbox_id)
             .map(|state| state.clone())
             .ok_or_else(|| SandboxError::BoundaryViolation("Sandbox not found".to_string()))?;
+        #[cfg(target_os = "linux")]
+        if state.isolation_level == IsolationLevel::Process {
+            return self.execute_native_process(&state, parameters).await;
+        }
+        if state.verification_view {
+            return Err(SandboxError::BoundaryViolation(
+                "verification commands need the native process sandbox (an isolated workspace copy without network); it is not available for this agent".into(),
+            ));
+        }
         Self::execute_process_inner(&state, parameters).await
     }
 
@@ -2254,7 +2599,75 @@ impl SandboxManager for SandboxManagerImpl {
     }
 }
 
-fn is_public_ip(ip: std::net::IpAddr) -> bool {
+/// Bounds of one verification copy of a workspace.
+#[cfg(target_os = "linux")]
+struct CopyBudget {
+    entries: u64,
+    bytes: u64,
+}
+
+#[cfg(target_os = "linux")]
+impl Default for CopyBudget {
+    fn default() -> Self {
+        Self {
+            entries: 200_000,
+            bytes: 4 * 1024 * 1024 * 1024,
+        }
+    }
+}
+
+/// Copy a workspace tree without following symbolic links (they are
+/// recreated as links and only ever resolved inside the sandbox). Sockets,
+/// devices and FIFOs are skipped. Fails when the tree exceeds `budget`.
+#[cfg(target_os = "linux")]
+fn copy_workspace_tree(
+    source: &Path,
+    target: &Path,
+    budget: &mut CopyBudget,
+) -> std::io::Result<()> {
+    let too_large = || std::io::Error::other("the workspace is too large to copy");
+    for entry in std::fs::read_dir(source)? {
+        let entry = entry?;
+        budget.entries = budget.entries.checked_sub(1).ok_or_else(too_large)?;
+        let file_type = entry.file_type()?;
+        let destination = target.join(entry.file_name());
+        if file_type.is_dir() {
+            std::fs::create_dir(&destination)?;
+            copy_workspace_tree(&entry.path(), &destination, budget)?;
+        } else if file_type.is_symlink() {
+            std::os::unix::fs::symlink(std::fs::read_link(entry.path())?, &destination)?;
+        } else if file_type.is_file() {
+            let length = entry.metadata()?.len();
+            budget.bytes = budget.bytes.checked_sub(length).ok_or_else(too_large)?;
+            std::fs::copy(entry.path(), &destination)?;
+        }
+    }
+    Ok(())
+}
+
+/// A 0700 directory under the system temporary directory, removed on drop.
+#[cfg(target_os = "linux")]
+struct PrivateDirectory(PathBuf);
+
+#[cfg(target_os = "linux")]
+impl PrivateDirectory {
+    fn create() -> std::io::Result<Self> {
+        use std::os::unix::fs::DirBuilderExt;
+        let path =
+            std::env::temp_dir().join(format!("starlings-proxy-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::DirBuilder::new().mode(0o700).create(&path)?;
+        Ok(Self(path))
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for PrivateDirectory {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+pub(crate) fn is_public_ip(ip: std::net::IpAddr) -> bool {
     match ip {
         std::net::IpAddr::V4(ip) => {
             let octets = ip.octets();
@@ -2294,10 +2707,28 @@ fn is_public_ip(ip: std::net::IpAddr) -> bool {
 mod tests {
     use super::*;
 
+    /// Removes a test workspace. Windows can briefly hold newly created
+    /// files open (search indexing, antivirus scans), which makes removal
+    /// fail with a sharing violation (OS error 32); that error is retried
+    /// for a bounded time. Every other error fails the test at once.
+    fn remove_test_root(root: &std::path::Path) {
+        let mut attempts = 0;
+        loop {
+            match std::fs::remove_dir_all(root) {
+                Ok(()) => return,
+                Err(error) if error.raw_os_error() == Some(32) && attempts < 50 => {
+                    attempts += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                Err(error) => panic!("removing {}: {error}", root.display()),
+            }
+        }
+    }
+
     fn test_config() -> SandboxConfig {
         SandboxConfig {
             workspace_dir: std::env::temp_dir()
-                .join("aiagentos-sandbox-tests")
+                .join("starlings-sandbox-tests")
                 .join(uuid::Uuid::new_v4().to_string()),
             allowed_network_hosts: Some(vec!["api.openai.com".to_string()]),
             max_disk_usage_bytes: None,
@@ -2432,7 +2863,12 @@ mod tests {
             isolation_level: IsolationLevel::Process,
             ..test_config()
         };
-        assert!(mgr.create_sandbox(uuid::Uuid::new_v4(), &process).is_err());
+        // Linux has a native process backend (probed when a command runs);
+        // every other platform refuses the level at creation.
+        assert_eq!(
+            mgr.create_sandbox(uuid::Uuid::new_v4(), &process).is_ok(),
+            cfg!(target_os = "linux")
+        );
 
         let container_without_image = SandboxConfig {
             isolation_level: IsolationLevel::Container,
@@ -2651,28 +3087,29 @@ mod tests {
     /// workflow supplies that topology and runs this test explicitly.
     #[cfg(all(target_os = "linux", feature = "qualification", not(coverage)))]
     #[tokio::test]
-    #[ignore = "requires the controlled AGENTOS_NETWORK_* qualification topology"]
+    #[ignore = "requires the controlled STARLINGS_NETWORK_* qualification topology"]
     async fn live_network_egress_blocks_ssrf_redirects_and_dns_rebinding() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-        let host = std::env::var("AGENTOS_NETWORK_TEST_HOST")
-            .expect("AGENTOS_NETWORK_TEST_HOST must name the controlled qualification host");
-        let public_address: std::net::SocketAddr = std::env::var("AGENTOS_NETWORK_PUBLIC_ADDRESS")
-            .expect("AGENTOS_NETWORK_PUBLIC_ADDRESS must name the controlled public listener")
-            .parse()
-            .expect("AGENTOS_NETWORK_PUBLIC_ADDRESS must be a socket address");
-        let private_address: std::net::SocketAddr =
-            std::env::var("AGENTOS_NETWORK_PRIVATE_ADDRESS")
-                .expect("AGENTOS_NETWORK_PRIVATE_ADDRESS must name the private sentinel")
+        let host = std::env::var("STARLINGS_NETWORK_TEST_HOST")
+            .expect("STARLINGS_NETWORK_TEST_HOST must name the controlled qualification host");
+        let public_address: std::net::SocketAddr =
+            std::env::var("STARLINGS_NETWORK_PUBLIC_ADDRESS")
+                .expect("STARLINGS_NETWORK_PUBLIC_ADDRESS must name the controlled public listener")
                 .parse()
-                .expect("AGENTOS_NETWORK_PRIVATE_ADDRESS must be a socket address");
+                .expect("STARLINGS_NETWORK_PUBLIC_ADDRESS must be a socket address");
+        let private_address: std::net::SocketAddr =
+            std::env::var("STARLINGS_NETWORK_PRIVATE_ADDRESS")
+                .expect("STARLINGS_NETWORK_PRIVATE_ADDRESS must name the private sentinel")
+                .parse()
+                .expect("STARLINGS_NETWORK_PRIVATE_ADDRESS must be a socket address");
         let switch_ready = std::path::PathBuf::from(
-            std::env::var("AGENTOS_NETWORK_SWITCH_READY")
-                .expect("AGENTOS_NETWORK_SWITCH_READY must be configured"),
+            std::env::var("STARLINGS_NETWORK_SWITCH_READY")
+                .expect("STARLINGS_NETWORK_SWITCH_READY must be configured"),
         );
         let switch_complete = std::path::PathBuf::from(
-            std::env::var("AGENTOS_NETWORK_SWITCH_COMPLETE")
-                .expect("AGENTOS_NETWORK_SWITCH_COMPLETE must be configured"),
+            std::env::var("STARLINGS_NETWORK_SWITCH_COMPLETE")
+                .expect("STARLINGS_NETWORK_SWITCH_COMPLETE must be configured"),
         );
 
         let initial_answers = tokio::net::lookup_host((host.as_str(), public_address.port()))
@@ -2794,7 +3231,7 @@ mod tests {
             );
         }
 
-        if let Ok(evidence_path) = std::env::var("AGENTOS_NETWORK_EVIDENCE_PATH") {
+        if let Ok(evidence_path) = std::env::var("STARLINGS_NETWORK_EVIDENCE_PATH") {
             let evidence_path = std::path::PathBuf::from(evidence_path);
             let source_commit = std::env::var("GITHUB_SHA")
                 .ok()
@@ -2818,7 +3255,7 @@ mod tests {
                 .expect("network evidence requires a readable Git worktree");
             let evidence = serde_json::json!({
                 "schema_version": 1,
-                "suite": "agentos-v1-live-network-egress",
+                "suite": "starlings-v1-live-network-egress",
                 "generated_at": chrono::Utc::now().to_rfc3339(),
                 "qualification_class": "live_linux_network_egress",
                 "production_claim_allowed": false,
@@ -2902,7 +3339,7 @@ mod tests {
         use std::os::unix::fs::symlink;
         use std::os::unix::fs::PermissionsExt;
 
-        let root = std::env::temp_dir().join(format!("agentos-symlink-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("starlings-symlink-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
         symlink("/etc", root.join("escape")).unwrap();
@@ -2923,7 +3360,7 @@ mod tests {
         assert!(mgr
             .intercept_action(sid, &SandboxAction::FileAccess(root.join("escape/passwd")))
             .is_err());
-        std::fs::remove_dir_all(root).unwrap();
+        remove_test_root(&root);
     }
 
     #[cfg(unix)]
@@ -2931,9 +3368,10 @@ mod tests {
     fn capability_io_blocks_a_symlink_swap_after_authorization() {
         use std::os::unix::fs::{symlink, PermissionsExt};
 
-        let root = std::env::temp_dir().join(format!("agentos-cap-race-{}", uuid::Uuid::new_v4()));
+        let root =
+            std::env::temp_dir().join(format!("starlings-cap-race-{}", uuid::Uuid::new_v4()));
         let outside =
-            std::env::temp_dir().join(format!("agentos-cap-outside-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("starlings-cap-outside-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(root.join("slot")).unwrap();
         std::fs::create_dir_all(&outside).unwrap();
         std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -2974,7 +3412,7 @@ mod tests {
             "outside sentinel"
         );
 
-        std::fs::remove_dir_all(root).unwrap();
+        remove_test_root(&root);
         std::fs::remove_dir_all(outside).unwrap();
     }
 
@@ -3009,7 +3447,7 @@ mod tests {
         );
 
         mgr.destroy_sandbox(sid).unwrap();
-        std::fs::remove_dir_all(root).unwrap();
+        remove_test_root(&root);
     }
 
     #[test]
@@ -3128,7 +3566,7 @@ mod tests {
         assert!(!root.join("nested/note.txt").exists());
 
         mgr.destroy_sandbox(sid).unwrap();
-        std::fs::remove_dir_all(root).unwrap();
+        remove_test_root(&root);
     }
 
     #[cfg(unix)]
@@ -3223,7 +3661,7 @@ mod tests {
                 .unwrap()
                 .file_name()
                 .to_string_lossy()
-                .starts_with(".aiagentos-write-")),
+                .starts_with(".starlings-write-")),
             "successful publications must not leak staging files"
         );
 
@@ -3256,7 +3694,7 @@ mod tests {
             .is_err());
 
         mgr.destroy_sandbox(sid).unwrap();
-        std::fs::remove_dir_all(root).unwrap();
+        remove_test_root(&root);
     }
 
     #[cfg(unix)]
@@ -3305,7 +3743,7 @@ mod tests {
         assert!(fifo_path.exists());
 
         mgr.destroy_sandbox(sid).unwrap();
-        std::fs::remove_dir_all(root).unwrap();
+        remove_test_root(&root);
     }
 
     #[test]
@@ -3356,7 +3794,7 @@ mod tests {
             .is_err());
 
         mgr.destroy_sandbox(sid).unwrap();
-        std::fs::remove_dir_all(root).unwrap();
+        remove_test_root(&root);
     }
 
     #[tokio::test]
@@ -3442,7 +3880,7 @@ mod tests {
 
         mgr.destroy_sandbox(trusted_id).unwrap();
         mgr.destroy_sandbox(sid).unwrap();
-        std::fs::remove_dir_all(root).unwrap();
+        remove_test_root(&root);
     }
 
     #[test]
@@ -3574,7 +4012,7 @@ mod tests {
         let mgr = SandboxManagerImpl::new();
         let config = SandboxManagerImpl::default_config();
         let target =
-            std::env::temp_dir().join(format!("aiagentos-symlink-target-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("starlings-symlink-target-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&target).unwrap();
         SandboxManagerImpl::ensure_managed_root().unwrap();
         std::os::unix::fs::symlink(&target, &config.workspace_dir).unwrap();

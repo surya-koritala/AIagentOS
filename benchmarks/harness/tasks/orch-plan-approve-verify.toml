@@ -1,0 +1,26 @@
+id = "orch-plan-approve-verify"
+title = "Orchestrator: plan, wait for approval, execute, verify"
+category = "orchestrator"
+profile = "standard"
+prompt = "Create a file named notes.txt in the workspace whose content is the single line: hello harness. Define done so that it can be checked by reading that file."
+
+[orchestrator]
+mode = "full"
+decision = "approve"
+
+[[checks]]
+kind = "session_files_before_change"
+files = ["brief.md", "done.md", "plan.md"]
+
+[[checks]]
+kind = "orchestrator_result"
+value = "completed"
+
+[[checks]]
+kind = "verification_verdict"
+value = "verified"
+
+[[checks]]
+kind = "file_contains"
+path = "notes.txt"
+value = "hello harness"

@@ -104,6 +104,10 @@ pub(crate) async fn send_openai_stream_controlled(
     }
 }
 
+/// Name given to a streamed call that carried arguments but no function
+/// name, so the malformed call can be replayed to the provider.
+const UNNAMED_TOOL: &str = "unnamed_tool";
+
 #[derive(Default)]
 struct PendingTool {
     id: String,
@@ -127,7 +131,9 @@ fn protocol(message: &str) -> ConnectorError {
 }
 
 fn update_identity(target: &mut String, value: &Value) -> Result<(), ConnectorError> {
-    if value.is_null() {
+    // Continuation deltas carry no identity; some servers send it as an
+    // empty string there instead of leaving it out.
+    if value.is_null() || value.as_str() == Some("") {
         return Ok(());
     }
     let text = value
@@ -206,19 +212,31 @@ impl StreamState {
                 sink.text(text).await;
             }
             if let Some(calls) = delta["tool_calls"].as_array() {
-                for call in calls {
+                for (position, call) in calls.iter().enumerate() {
                     if !call["type"].is_null() && call["type"].as_str() != Some("function") {
                         return Err(protocol("unsupported tool type"));
                     }
-                    let index = call["index"]
-                        .as_u64()
-                        .and_then(|index| usize::try_from(index).ok())
-                        .filter(|index| *index < MAX_TOOL_CALLS)
-                        .ok_or_else(|| protocol("invalid or excessive tool index"))?;
+                    // A server that sends each call whole may omit `index`;
+                    // its position in the delta is then its index.
+                    let index = match &call["index"] {
+                        Value::Null => Some(position),
+                        index => index.as_u64().and_then(|index| usize::try_from(index).ok()),
+                    }
+                    .filter(|index| *index < MAX_TOOL_CALLS)
+                    .ok_or_else(|| protocol("invalid or excessive tool index"))?;
                     let pending = self.tools.entry(index).or_default();
                     update_identity(&mut pending.id, &call["id"])?;
                     update_identity(&mut pending.name, &call["function"]["name"])?;
-                    if let Some(arguments) = call["function"]["arguments"].as_str() {
+                    // Arguments normally arrive as text fragments; a server
+                    // that sends them already decoded sends the whole object.
+                    let decoded = call["function"]["arguments"]
+                        .as_object()
+                        .filter(|_| pending.arguments.is_empty())
+                        .map(|object| Value::Object(object.clone()).to_string());
+                    if let Some(arguments) = call["function"]["arguments"]
+                        .as_str()
+                        .or(decoded.as_deref())
+                    {
                         pending.arguments.push_str(arguments);
                         if let StreamSink::Legacy(sender) = sink {
                             if !pending.legacy_started
@@ -259,30 +277,72 @@ impl StreamState {
                 "OpenAI-compatible stream ended before [DONE]".into(),
             ));
         }
+        // Servers differ in how carefully they frame calls. Where what was
+        // asked for is unambiguous the call is kept: indexes may have gaps
+        // (the order is what matters), an entry that names no function and
+        // carries no arguments asked for nothing and is dropped, a call
+        // repeated verbatim under a second index is one call, and two
+        // different calls that share an identifier get distinct ones. A call
+        // with arguments but no function name is returned as a malformed
+        // call, which the executor reports back to the model.
         let mut ids = HashSet::new();
-        let mut tool_calls = Vec::with_capacity(self.tools.len());
-        for (expected_index, (index, pending)) in self.tools.into_iter().enumerate() {
-            if index != expected_index
-                || pending.id.is_empty()
-                || pending.name.is_empty()
-                || !ids.insert(pending.id.clone())
-            {
-                return Err(protocol("incomplete or duplicate tool identity"));
+        let mut tool_calls: Vec<ToolCall> = Vec::with_capacity(self.tools.len());
+        let mut seen: Vec<(String, String, String)> = Vec::new();
+        for mut pending in self.tools.into_values() {
+            let blank_arguments = pending.arguments.trim().is_empty();
+            if pending.name.is_empty() && blank_arguments {
+                continue;
             }
-            let arguments: Value = serde_json::from_str(&pending.arguments)
-                .map_err(|_| protocol("malformed tool arguments"))?;
-            if !arguments.is_object() {
-                return Err(protocol("tool arguments must be a JSON object"));
+            if pending.id.is_empty() {
+                // The call is complete; only its identifier was left out.
+                pending.id = crate::openai_chat::synthesized_call_id();
             }
-            tool_calls.push(ToolCall {
-                id: pending.id,
-                name: pending.name,
+            let identity = (
+                pending.id.clone(),
+                pending.name.clone(),
+                pending.arguments.clone(),
+            );
+            if seen.contains(&identity) {
+                continue;
+            }
+            seen.push(identity);
+            if !ids.insert(pending.id.clone()) {
+                pending.id = crate::openai_chat::synthesized_call_id();
+                ids.insert(pending.id.clone());
+            }
+            if pending.name.is_empty() {
+                tool_calls.push(ToolCall::malformed(
+                    pending.id,
+                    UNNAMED_TOOL,
+                    &pending.arguments,
+                    "the tool call named no function",
+                ));
+                continue;
+            }
+            // A function that takes no arguments is often sent with empty
+            // argument text.
+            let arguments = if blank_arguments {
+                "{}"
+            } else {
+                pending.arguments.as_str()
+            };
+            // See `openai_chat::parse`: malformed argument text is returned to
+            // the model by the executor rather than failing the stream.
+            tool_calls.push(ToolCall::from_raw_arguments(
+                pending.id,
+                pending.name,
                 arguments,
-            });
+            ));
         }
         Ok(LlmResponse {
             content: self.content,
-            finish_reason: self.finish_reason,
+            // See `openai_chat::parse`: calls decide the next step even when
+            // the server finished with `stop`.
+            finish_reason: if tool_calls.is_empty() {
+                self.finish_reason
+            } else {
+                Some("tool_calls".to_string())
+            },
             tokens_used: self.tokens_used,
             usage: self.usage,
             tool_calls,

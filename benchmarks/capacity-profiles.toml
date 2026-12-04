@@ -1,5 +1,5 @@
 schema_version = 1
-suite = "agentos-v1-capacity"
+suite = "starlings-v1-capacity"
 
 [[profiles]]
 name = "idle"

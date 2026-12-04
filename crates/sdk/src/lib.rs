@@ -1,4 +1,4 @@
-//! # agent-sdk — embeddable Rust SDK for the AI Agent OS kernel
+//! # starlings-sdk — embeddable Rust SDK for the Starlings kernel
 //!
 //! This crate is the ergonomic, **Rust-only** face of the kernel's syscall
 //! server ([`kernel::syscall_server`]). A developer building an agent connects
@@ -20,9 +20,9 @@
 //! ## Example
 //!
 //! ```no_run
-//! use agent_sdk::Agent;
+//! use starlings_sdk::Agent;
 //!
-//! # async fn run() -> Result<(), agent_sdk::SdkError> {
+//! # async fn run() -> Result<(), starlings_sdk::SdkError> {
 //! let mut agent = Agent::builder()
 //!     .name("alpha")
 //!     .task("summarize the docs")
@@ -42,6 +42,9 @@ use tokio::net::ToSocketAddrs;
 
 // Re-export the kernel wire types that appear in this crate's public API, so
 // SDK consumers can name them without depending on the kernel directly.
+pub use conversation::{
+    ThreadClient, ThreadStartOptions, TurnEvent, TurnOptions, TurnOutcome, TurnStream,
+};
 pub use kernel::auth::{ApiKeyDescriptor, IssuedApiKey, Role, Tenant, User};
 pub use kernel::cloning::CloneResult;
 pub use kernel::cluster_control::{
@@ -52,6 +55,10 @@ pub use kernel::cluster_control::{
     NodeAvailability, NodeControlAudit, NodeControlStatus, NodeIdentity, NodeProfile,
 };
 pub use kernel::context::{ContextPressureStats, DeletionReceipt};
+pub use kernel::conversation::{
+    ClientCapabilities, ServerRequest, ServerRequestAnswer, ServerRequestBody, StopReason,
+    ThreadFile, ThreadInfo, TimeoutPolicy, TurnItem, TurnMode, TurnState, TurnStatus, TurnUsage,
+};
 pub use kernel::data_inventory::{DataInventoryEntry, StorageDataInventory};
 pub use kernel::init_system::{ServiceHistoryEntry, ServiceRuntimeInfo};
 pub use kernel::operator_control::{OperatorTunable, OperatorTunableAudit};
@@ -60,6 +67,10 @@ pub use kernel::package::{
     PackageFileKind, PackageLock, PackageManifest, PackagePayload, PackageSbom, PackageSigningKey,
     PackageSummary, PackageTrustInput, PackageTrustKey, SbomComponent, VerifiedPackage,
 };
+pub use kernel::receipt::{
+    summarize_receipt, verify_receipt, verify_receipt_chain, ReceiptError, ReceiptListEntry,
+    RunReceipt, TrustedReceiptKey, VerifiedReceipt,
+};
 pub use kernel::storage::{
     BackupAuthenticity, BackupMaintenanceStatus, BackupManifest, BackupRecoveryAnchor,
     BackupRetentionEntry, BackupRetentionIssue, BackupRetentionPolicy, BackupRetentionReport,
@@ -67,7 +78,8 @@ pub use kernel::storage::{
 };
 pub use kernel::syscall_server::AgentMutationFenceProof;
 pub use kernel::syscall_server::{
-    AgentSummary, FactSummary, GenerationCheckpointSummary, MessageStreamEvent,
+    AgentSummary, FactSummary, GenerationCheckpointSummary, MemoryDeleteOptions,
+    MemoryQueryOptions, MemoryStoreOptions, MemoryUpdateOptions, MessageStreamEvent,
     OperatorAgentSnapshot, OperatorCgroupSnapshot, OperatorNamespaceSnapshot,
     OperatorPackageSnapshot, OperatorServiceSnapshot, OperatorSnapshot, ProviderSummary,
     WireErrorCode,
@@ -126,6 +138,8 @@ pub struct ReservedAgentIdentity {
 }
 
 pub mod cluster;
+pub mod conversation;
+pub mod parity;
 pub mod patterns;
 
 pub use cluster::{
@@ -295,39 +309,39 @@ impl ConnectionProfile {
 
     /// Load the common first-party profile from environment variables.
     ///
-    /// `AGENTOS_TLS_CA` enables verified TLS and requires
-    /// `AGENTOS_TLS_SERVER_NAME`. Authentication remains separate in
-    /// `AGENT_SERVER_TOKEN`, preventing accidental token rendering.
+    /// `STARLINGS_TLS_CA` enables verified TLS and requires
+    /// `STARLINGS_TLS_SERVER_NAME`. Authentication remains separate in
+    /// `STARLINGS_SERVER_TOKEN`, preventing accidental token rendering.
     pub fn from_env() -> Result<Self, SdkError> {
         let address =
-            std::env::var("AGENTOS_ADDR").unwrap_or_else(|_| Self::DEFAULT_ADDRESS.to_string());
-        let connect_timeout = match std::env::var("AGENTOS_CONNECT_TIMEOUT_MS") {
+            std::env::var("STARLINGS_ADDR").unwrap_or_else(|_| Self::DEFAULT_ADDRESS.to_string());
+        let connect_timeout = match std::env::var("STARLINGS_CONNECT_TIMEOUT_MS") {
             Ok(raw) => {
                 let millis = raw.parse::<u64>().map_err(|_| {
                     SdkError::Configuration(
-                        "AGENTOS_CONNECT_TIMEOUT_MS must be a positive integer".into(),
+                        "STARLINGS_CONNECT_TIMEOUT_MS must be a positive integer".into(),
                     )
                 })?;
                 let timeout = Duration::from_millis(millis);
                 if timeout.is_zero() || timeout > Self::MAX_CONNECT_TIMEOUT {
                     return Err(SdkError::Configuration(
-                        "AGENTOS_CONNECT_TIMEOUT_MS must be between 1 and 60000".into(),
+                        "STARLINGS_CONNECT_TIMEOUT_MS must be between 1 and 60000".into(),
                     ));
                 }
                 timeout
             }
             Err(_) => Self::DEFAULT_CONNECT_TIMEOUT,
         };
-        let transport = match std::env::var("AGENTOS_TLS_CA") {
+        let transport = match std::env::var("STARLINGS_TLS_CA") {
             Ok(path) if !path.trim().is_empty() => {
-                let server_name = std::env::var("AGENTOS_TLS_SERVER_NAME").map_err(|_| {
+                let server_name = std::env::var("STARLINGS_TLS_SERVER_NAME").map_err(|_| {
                     SdkError::Configuration(
-                        "AGENTOS_TLS_SERVER_NAME is required when AGENTOS_TLS_CA is set".into(),
+                        "STARLINGS_TLS_SERVER_NAME is required when STARLINGS_TLS_CA is set".into(),
                     )
                 })?;
                 if server_name.trim().is_empty() {
                     return Err(SdkError::Configuration(
-                        "AGENTOS_TLS_SERVER_NAME cannot be empty".into(),
+                        "STARLINGS_TLS_SERVER_NAME cannot be empty".into(),
                     ));
                 }
                 ConnectionTransport::Tls {
@@ -336,9 +350,9 @@ impl ConnectionProfile {
                 }
             }
             _ => {
-                if std::env::var_os("AGENTOS_TLS_SERVER_NAME").is_some() {
+                if std::env::var_os("STARLINGS_TLS_SERVER_NAME").is_some() {
                     return Err(SdkError::Configuration(
-                        "AGENTOS_TLS_CA is required when AGENTOS_TLS_SERVER_NAME is set".into(),
+                        "STARLINGS_TLS_CA is required when STARLINGS_TLS_SERVER_NAME is set".into(),
                     ));
                 }
                 ConnectionTransport::Plaintext
@@ -506,6 +520,21 @@ pub struct NodeIdentityProof {
     pub fingerprint: String,
     pub public_key: String,
     pub signature_hex: String,
+}
+
+/// Optional arguments of [`KernelClient::memory_consolidate`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MemoryConsolidateRequest {
+    /// `run`: report the plan without changing anything.
+    pub dry_run: bool,
+    /// `run`: limit the pass to `global`, `agent` or `project:KEY`.
+    pub scope: Option<String>,
+    /// `apply` / `reject`: the proposal id.
+    pub proposal_id: Option<String>,
+    /// `apply`: the entry to keep when the proposal needs a choice.
+    pub keep: Option<String>,
+    /// `revert`: the applied change to undo.
+    pub change_id: Option<String>,
 }
 
 /// The server's wire-protocol support window (reply to `hello`).
@@ -954,6 +983,78 @@ impl KernelClient {
             })
             .await?
             .state)
+    }
+
+    /// List the signed run receipts of one agent, oldest first. `since` and
+    /// `until` are optional RFC 3339 bounds on the end of the run.
+    pub async fn list_receipts(
+        &mut self,
+        agent_id: impl Into<String>,
+        since: Option<String>,
+        until: Option<String>,
+        limit: Option<u32>,
+    ) -> Result<Vec<ReceiptListEntry>, SdkError> {
+        match self
+            .call(Syscall::ListReceipts {
+                agent_id: agent_id.into(),
+                since,
+                until,
+                limit,
+            })
+            .await?
+        {
+            SyscallReply::Receipts { receipts } => Ok(receipts),
+            other => Err(unexpected("Receipts", &other)),
+        }
+    }
+
+    /// Export one signed run receipt by receipt id. The returned bytes are the
+    /// canonical signed JSON; verify them with [`verify_receipt`].
+    pub async fn export_receipt(
+        &mut self,
+        agent_id: impl Into<String>,
+        receipt_id: impl Into<String>,
+    ) -> Result<Vec<u8>, SdkError> {
+        self.export_receipt_by(agent_id.into(), Some(receipt_id.into()), None)
+            .await
+    }
+
+    /// Export the most recent signed run receipt for one request id.
+    pub async fn receipt_for_request(
+        &mut self,
+        agent_id: impl Into<String>,
+        request_id: impl Into<String>,
+    ) -> Result<Vec<u8>, SdkError> {
+        self.export_receipt_by(agent_id.into(), None, Some(request_id.into()))
+            .await
+    }
+
+    async fn export_receipt_by(
+        &mut self,
+        agent_id: String,
+        receipt_id: Option<String>,
+        request_id: Option<String>,
+    ) -> Result<Vec<u8>, SdkError> {
+        match self
+            .call(Syscall::ExportReceipt {
+                agent_id,
+                receipt_id,
+                request_id,
+            })
+            .await?
+        {
+            SyscallReply::Receipt { envelope } => Ok(envelope.into_bytes()),
+            other => Err(unexpected("Receipt", &other)),
+        }
+    }
+
+    /// The installation's receipt-signing public key, as its JSON key file.
+    /// Parse it with [`TrustedReceiptKey::from_json`].
+    pub async fn receipt_public_key(&mut self) -> Result<Vec<u8>, SdkError> {
+        match self.call(Syscall::ReceiptPublicKey).await? {
+            SyscallReply::ReceiptPublicKey { public_key } => Ok(public_key.into_bytes()),
+            other => Err(unexpected("ReceiptPublicKey", &other)),
+        }
     }
 
     pub async fn list_generation_checkpoints(
@@ -2626,11 +2727,55 @@ impl KernelClient {
             agent_id: agent_id.into(),
             content: content.into(),
             category,
+            options: MemoryStoreOptions::default(),
         };
         match self.call(call).await? {
             SyscallReply::MemoryStored { id } => Ok(id),
             other => Err(unexpected("MemoryStored", &other)),
         }
+    }
+
+    /// Store a memory entry with explicit scope, confidence or user
+    /// attribution (see [`MemoryStoreOptions`]). Returns the entry's id.
+    pub async fn memory_store_with(
+        &mut self,
+        agent_id: impl Into<String>,
+        content: impl Into<String>,
+        category: Option<String>,
+        options: MemoryStoreOptions,
+    ) -> Result<String, SdkError> {
+        let call = Syscall::MemoryStore {
+            agent_id: agent_id.into(),
+            content: content.into(),
+            category,
+            options,
+        };
+        match self.call(call).await? {
+            SyscallReply::MemoryStored { id } => Ok(id),
+            other => Err(unexpected("MemoryStored", &other)),
+        }
+    }
+
+    /// Import one exported memory entry (a JSON object as produced by
+    /// [`KernelClient::memory_list`]'s `entry` field). It is stored with
+    /// source `import`, untrusted unless `trusted` is set.
+    pub async fn memory_import(
+        &mut self,
+        agent_id: impl Into<String>,
+        entry: serde_json::Value,
+        trusted: bool,
+    ) -> Result<String, SdkError> {
+        self.memory_store_with(
+            agent_id,
+            String::new(),
+            None,
+            MemoryStoreOptions {
+                import_entry: Some(entry),
+                trusted: Some(trusted),
+                ..MemoryStoreOptions::default()
+            },
+        )
+        .await
     }
 
     /// Query an agent's long-term memory using the configured semantic index.
@@ -2642,11 +2787,73 @@ impl KernelClient {
         let call = Syscall::MemoryQuery {
             agent_id: agent_id.into(),
             query: query.into(),
+            options: MemoryQueryOptions::default(),
         };
         match self.call(call).await? {
             SyscallReply::Memory { facts } => Ok(facts),
             other => Err(unexpected("Memory", &other)),
         }
+    }
+
+    /// Query the memory visible to an agent with kind, scope, confidence and
+    /// trust filters (see [`MemoryQueryOptions`]). Results carry the full
+    /// entry with its provenance and a rank score.
+    pub async fn memory_query_with(
+        &mut self,
+        agent_id: impl Into<String>,
+        query: impl Into<String>,
+        options: MemoryQueryOptions,
+    ) -> Result<Vec<FactSummary>, SdkError> {
+        let call = Syscall::MemoryQuery {
+            agent_id: agent_id.into(),
+            query: query.into(),
+            options,
+        };
+        match self.call(call).await? {
+            SyscallReply::Memory { facts } => Ok(facts),
+            other => Err(unexpected("Memory", &other)),
+        }
+    }
+
+    /// List the memory entries visible to an agent, newest first, optionally
+    /// limited to kinds and scopes.
+    pub async fn memory_list(
+        &mut self,
+        agent_id: impl Into<String>,
+        kinds: Option<Vec<String>>,
+        scopes: Option<Vec<String>>,
+    ) -> Result<Vec<FactSummary>, SdkError> {
+        self.memory_query_with(
+            agent_id,
+            String::new(),
+            MemoryQueryOptions {
+                kinds,
+                scopes,
+                list: Some(true),
+                ..MemoryQueryOptions::default()
+            },
+        )
+        .await
+    }
+
+    /// Read one memory entry with its archived versions; `None` when it is
+    /// not visible to the agent.
+    pub async fn memory_show(
+        &mut self,
+        agent_id: impl Into<String>,
+        fact_id: impl Into<String>,
+    ) -> Result<Option<FactSummary>, SdkError> {
+        let mut facts = self
+            .memory_query_with(
+                agent_id,
+                String::new(),
+                MemoryQueryOptions {
+                    fact_id: Some(fact_id.into()),
+                    ..MemoryQueryOptions::default()
+                },
+            )
+            .await?;
+        Ok(facts.pop())
     }
 
     /// Replace one agent-owned fact and regenerate its embedding.
@@ -2660,11 +2867,52 @@ impl KernelClient {
             agent_id: agent_id.into(),
             fact_id: fact_id.into(),
             content: content.into(),
+            options: MemoryUpdateOptions::default(),
         };
         match self.call(call).await? {
             SyscallReply::MemoryUpdated { updated } => Ok(updated),
             other => Err(unexpected("MemoryUpdated", &other)),
         }
+    }
+
+    /// Update a memory entry with options: change its confidence, confirm it
+    /// as the user, restore an archived version or attribute the edit to the
+    /// user (see [`MemoryUpdateOptions`]). An empty `content` keeps the text.
+    pub async fn memory_update_with(
+        &mut self,
+        agent_id: impl Into<String>,
+        fact_id: impl Into<String>,
+        content: impl Into<String>,
+        options: MemoryUpdateOptions,
+    ) -> Result<bool, SdkError> {
+        let call = Syscall::MemoryUpdate {
+            agent_id: agent_id.into(),
+            fact_id: fact_id.into(),
+            content: content.into(),
+            options,
+        };
+        match self.call(call).await? {
+            SyscallReply::MemoryUpdated { updated } => Ok(updated),
+            other => Err(unexpected("MemoryUpdated", &other)),
+        }
+    }
+
+    /// Mark a memory entry confirmed by the user, which makes it trusted.
+    pub async fn memory_confirm(
+        &mut self,
+        agent_id: impl Into<String>,
+        fact_id: impl Into<String>,
+    ) -> Result<bool, SdkError> {
+        self.memory_update_with(
+            agent_id,
+            fact_id,
+            String::new(),
+            MemoryUpdateOptions {
+                confirm: Some(true),
+                ..MemoryUpdateOptions::default()
+            },
+        )
+        .await
     }
 
     /// Delete one agent-owned fact.
@@ -2676,10 +2924,90 @@ impl KernelClient {
         let call = Syscall::MemoryDelete {
             agent_id: agent_id.into(),
             fact_id: fact_id.into(),
+            options: MemoryDeleteOptions::default(),
         };
         match self.call(call).await? {
             SyscallReply::MemoryDeleted { deleted } => Ok(deleted),
             other => Err(unexpected("MemoryDeleted", &other)),
+        }
+    }
+
+    /// Retract a memory entry with a reason. The entry stops being returned
+    /// but stays recoverable from its history.
+    pub async fn memory_retract(
+        &mut self,
+        agent_id: impl Into<String>,
+        fact_id: impl Into<String>,
+        reason: impl Into<String>,
+    ) -> Result<bool, SdkError> {
+        self.memory_delete_with(
+            agent_id,
+            fact_id,
+            MemoryDeleteOptions {
+                reason: Some(reason.into()),
+                erase: None,
+            },
+        )
+        .await
+    }
+
+    /// Irreversibly erase one agent-owned memory entry and its history. The
+    /// kernel records a deletion receipt.
+    pub async fn memory_erase(
+        &mut self,
+        agent_id: impl Into<String>,
+        fact_id: impl Into<String>,
+    ) -> Result<bool, SdkError> {
+        self.memory_delete_with(
+            agent_id,
+            fact_id,
+            MemoryDeleteOptions {
+                reason: None,
+                erase: Some(true),
+            },
+        )
+        .await
+    }
+
+    async fn memory_delete_with(
+        &mut self,
+        agent_id: impl Into<String>,
+        fact_id: impl Into<String>,
+        options: MemoryDeleteOptions,
+    ) -> Result<bool, SdkError> {
+        let call = Syscall::MemoryDelete {
+            agent_id: agent_id.into(),
+            fact_id: fact_id.into(),
+            options,
+        };
+        match self.call(call).await? {
+            SyscallReply::MemoryDeleted { deleted } => Ok(deleted),
+            other => Err(unexpected("MemoryDeleted", &other)),
+        }
+    }
+
+    /// Run a memory consolidation action for an agent. `action` is `run`,
+    /// `proposals`, `apply`, `reject`, `revert` or `summaries`; the result is
+    /// the action's JSON document (a report, a proposal list, an applied
+    /// change or stored summaries).
+    pub async fn memory_consolidate(
+        &mut self,
+        agent_id: impl Into<String>,
+        action: impl Into<String>,
+        request: MemoryConsolidateRequest,
+    ) -> Result<serde_json::Value, SdkError> {
+        let call = Syscall::MemoryConsolidate {
+            agent_id: agent_id.into(),
+            action: Some(action.into()),
+            dry_run: request.dry_run.then_some(true),
+            scope: request.scope,
+            proposal_id: request.proposal_id,
+            keep: request.keep,
+            change_id: request.change_id,
+        };
+        match self.call(call).await? {
+            SyscallReply::MemoryConsolidation { result } => Ok(result),
+            other => Err(unexpected("MemoryConsolidation", &other)),
         }
     }
 
@@ -3624,9 +3952,17 @@ fn safe_to_replay_after_reconnect(call: &Syscall) -> bool {
     matches!(
         call,
         Syscall::ListAgents
+            | Syscall::ThreadResume { .. }
+            | Syscall::ThreadList
+            | Syscall::TurnStatus { .. }
+            | Syscall::ThreadFilesList { .. }
+            | Syscall::ThreadFilesRead { .. }
             | Syscall::GetAgentStatus { .. }
             | Syscall::WaitAgent { .. }
             | Syscall::ListGenerationCheckpoints { .. }
+            | Syscall::ListReceipts { .. }
+            | Syscall::ExportReceipt { .. }
+            | Syscall::ReceiptPublicKey
             | Syscall::GateStats
             | Syscall::AgentInfo { .. }
             | Syscall::ListProviders
@@ -4445,7 +4781,7 @@ mod protocol_tests {
 
         let kernel = Arc::new(AgentKernelImpl::new().expect("kernel new"));
         let directory =
-            std::env::temp_dir().join(format!("agentos-sdk-service-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("starlings-sdk-service-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&directory).unwrap();
         let definition_path = directory.join("public-service.toml");
         std::fs::write(
@@ -4696,7 +5032,7 @@ mod tls_tests {
         tokio::spawn(server.serve());
 
         let directory =
-            std::env::temp_dir().join(format!("agentos-profile-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("starlings-profile-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&directory).expect("profile fixture directory");
         let ca = directory.join("ca.pem");
         std::fs::write(&ca, cert.cert.pem()).expect("write CA");

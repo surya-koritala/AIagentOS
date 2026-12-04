@@ -1,4 +1,4 @@
-//! Agent Struct — the core data structure of AI Agent OS.
+//! Agent Struct — the core data structure of Starlings.
 //!
 //! Equivalent to Linux's task_struct. Every agent in the system is represented
 //! by one AgentStruct. Contains all state needed to manage the agent.

@@ -23,10 +23,10 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  AGENTOS_RELEASE_CANDIDATE: ${{ inputs.release_candidate }}
-  AGENTOS_QUALIFICATION_ENVIRONMENT: ${{ inputs.environment_id }}
-  AGENTOS_EXTERNAL_DELETION_EVIDENCE_DIR: ${{ vars.AGENTOS_EXTERNAL_DELETION_EVIDENCE_DIR }}
-  AGENTOS_STORAGE_PROFILE_ID: single-node-linux-rootless-container-cli
+  STARLINGS_RELEASE_CANDIDATE: ${{ inputs.release_candidate }}
+  STARLINGS_QUALIFICATION_ENVIRONMENT: ${{ inputs.environment_id }}
+  STARLINGS_EXTERNAL_DELETION_EVIDENCE_DIR: ${{ vars.STARLINGS_EXTERNAL_DELETION_EVIDENCE_DIR }}
+  STARLINGS_STORAGE_PROFILE_ID: single-node-linux-rootless-container-cli
 
 jobs:
   qualification-plan:
@@ -34,13 +34,13 @@ jobs:
     uses: ./.github/workflows/protected-qualification-plan.yml
     with:
       profile: external-deletion
-      enabled: ${{ vars.AGENTOS_EXTERNAL_DATA_QUALIFICATION_ENABLED }}
+      enabled: ${{ vars.STARLINGS_EXTERNAL_DATA_QUALIFICATION_ENABLED }}
 
   exact-release-candidate-external-deletion:
     name: Exact-RC external deletion and retention evidence
     needs: qualification-plan
     if: needs.qualification-plan.outputs.ready == 'true'
-    runs-on: [self-hosted, linux, x64, agentos-external-data]
+    runs-on: [self-hosted, linux, x64, starlings-external-data]
     timeout-minutes: 15
     environment: external-data-qualification
     steps:
@@ -52,15 +52,15 @@ jobs:
         run: python3 scripts/external_deletion_qualification.py --validate
       - name: Bind the release-candidate tag to this exact commit
         run: |
-          [[ "$AGENTOS_RELEASE_CANDIDATE" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?$ ]]
-          test "$(git rev-parse "refs/tags/${AGENTOS_RELEASE_CANDIDATE}^{commit}")" = "$GITHUB_SHA"
+          [[ "$STARLINGS_RELEASE_CANDIDATE" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?$ ]]
+          test "$(git rev-parse "refs/tags/${STARLINGS_RELEASE_CANDIDATE}^{commit}")" = "$GITHUB_SHA"
       - name: Require protected externally collected evidence
         run: |
-          test -n "$AGENTOS_EXTERNAL_DELETION_EVIDENCE_DIR"
-          [[ "$AGENTOS_EXTERNAL_DELETION_EVIDENCE_DIR" = /* ]]
-          test -d "$AGENTOS_EXTERNAL_DELETION_EVIDENCE_DIR"
-          test ! -L "$AGENTOS_EXTERNAL_DELETION_EVIDENCE_DIR"
-          evidence_dir="$(realpath "$AGENTOS_EXTERNAL_DELETION_EVIDENCE_DIR")"
+          test -n "$STARLINGS_EXTERNAL_DELETION_EVIDENCE_DIR"
+          [[ "$STARLINGS_EXTERNAL_DELETION_EVIDENCE_DIR" = /* ]]
+          test -d "$STARLINGS_EXTERNAL_DELETION_EVIDENCE_DIR"
+          test ! -L "$STARLINGS_EXTERNAL_DELETION_EVIDENCE_DIR"
+          evidence_dir="$(realpath "$STARLINGS_EXTERNAL_DELETION_EVIDENCE_DIR")"
           case "$evidence_dir" in
             "$GITHUB_WORKSPACE"|"$GITHUB_WORKSPACE"/*)
               echo "Evidence must remain outside the source checkout" >&2
@@ -82,12 +82,12 @@ jobs:
           mkdir -p target/qualification
           python3 scripts/external_deletion_qualification.py \
             --observation \
-              "${AGENTOS_EXTERNAL_DELETION_EVIDENCE_DIR}/external-deletion-observation.json" \
+              "${STARLINGS_EXTERNAL_DELETION_EVIDENCE_DIR}/external-deletion-observation.json" \
             --review \
-              "${AGENTOS_EXTERNAL_DELETION_EVIDENCE_DIR}/external-deletion-review.json" \
+              "${STARLINGS_EXTERNAL_DELETION_EVIDENCE_DIR}/external-deletion-review.json" \
             --expected-commit "$GITHUB_SHA" \
-            --expected-environment "$AGENTOS_QUALIFICATION_ENVIRONMENT" \
-            --release-candidate "$AGENTOS_RELEASE_CANDIDATE" \
+            --expected-environment "$STARLINGS_QUALIFICATION_ENVIRONMENT" \
+            --release-candidate "$STARLINGS_RELEASE_CANDIDATE" \
             --output target/qualification/external-deletion.json \
             --require-eligible
       - name: Verify bounded published evidence
@@ -96,12 +96,12 @@ jobs:
           test "$(jq -r .schema_version "$report")" = "1"
           test "$(jq -r .qualification_class "$report")" = \
             "exact_release_candidate_external_deletion_retention"
-          test "$(jq -r .release_candidate "$report")" = "$AGENTOS_RELEASE_CANDIDATE"
+          test "$(jq -r .release_candidate "$report")" = "$STARLINGS_RELEASE_CANDIDATE"
           test "$(jq -r .source.commit "$report")" = "$GITHUB_SHA"
           test "$(jq -r .source.dirty "$report")" = "false"
           test "$(jq -r .environment.environment_id "$report")" = \
-            "$AGENTOS_QUALIFICATION_ENVIRONMENT"
-          test "$(jq -r .profile.profile_id "$report")" = "$AGENTOS_STORAGE_PROFILE_ID"
+            "$STARLINGS_QUALIFICATION_ENVIRONMENT"
+          test "$(jq -r .profile.profile_id "$report")" = "$STARLINGS_STORAGE_PROFILE_ID"
           test "$(jq -r .profile.maximum_completion_seconds "$report")" = "2592000"
           test "$(jq -r .external_boundary_inventory_complete "$report")" = "true"
           test "$(jq -r .external_deletion_retention_proof_eligible "$report")" = "true"
@@ -128,9 +128,9 @@ jobs:
           {
             printf '### Exact-RC external deletion and retention qualification\n\n'
             printf -- '- Commit: `%s`\n' "$GITHUB_SHA"
-            printf -- '- Release candidate: `%s`\n' "$AGENTOS_RELEASE_CANDIDATE"
-            printf -- '- Environment: `%s`\n' "$AGENTOS_QUALIFICATION_ENVIRONMENT"
-            printf -- '- Profile: `%s`\n' "$AGENTOS_STORAGE_PROFILE_ID"
+            printf -- '- Release candidate: `%s`\n' "$STARLINGS_RELEASE_CANDIDATE"
+            printf -- '- Environment: `%s`\n' "$STARLINGS_QUALIFICATION_ENVIRONMENT"
+            printf -- '- Profile: `%s`\n' "$STARLINGS_STORAGE_PROFILE_ID"
             if test -f target/qualification/external-deletion.json; then
               printf -- '- Evidence eligible: `%s`\n' \
                 "$(jq -r .external_deletion_retention_proof_eligible \

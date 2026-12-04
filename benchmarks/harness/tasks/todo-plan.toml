@@ -1,0 +1,23 @@
+id = "todo-plan"
+title = "Keep a todo list across turns"
+category = "planning"
+profile = "standard"
+turns = [
+  "Plan this work with the todo_write tool as three items: 'survey' (already done), 'implement' (in progress) and 'test' (pending). Confirm once the list is saved.",
+  "Read your todo list back with the todo_read tool and tell me which item is in progress.",
+]
+
+[[checks]]
+kind = "tool_called"
+tool = "todo_write"
+turn = 1
+
+[[checks]]
+kind = "tool_called"
+tool = "todo_read"
+turn = 2
+
+[[checks]]
+kind = "answer_contains"
+value = "implement"
+turn = 2

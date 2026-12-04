@@ -5,14 +5,14 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use agent_sdk::{
-    ConnectionProfile, KernelClient, PackageArchive, PackagePayload, PackageSigningKey,
-};
-use agent_tui::app::{App, DataFreshness};
-use agent_tui::TuiClient;
 use kernel::auth::Role;
 use kernel::syscall_server::SyscallServer;
 use kernel::AgentKernelImpl;
+use starlings_sdk::{
+    ConnectionProfile, KernelClient, PackageArchive, PackagePayload, PackageSigningKey,
+};
+use starlings_tui::app::{App, DataFreshness};
+use starlings_tui::TuiClient;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 

@@ -59,16 +59,16 @@ pub struct McpTool {
     pub name: String,
     pub description: String,
     pub input_schema: serde_json::Value,
-    /// AgentOS extension supplied by the local operator/MCP server. Remote MCP
+    /// Starlings extension supplied by the local operator/MCP server. Remote MCP
     /// descriptions without this declaration are discoverable but not executable.
-    #[serde(rename = "agentosSecurity")]
+    #[serde(rename = "starlingsSecurity")]
     pub security: Option<ToolSecurity>,
-    /// AgentOS extension naming the provider class. Remote data cannot choose
+    /// Starlings extension naming the provider class. Remote data cannot choose
     /// an implicit process-execution fallback by omitting this field.
-    #[serde(rename = "agentosResourceType")]
+    #[serde(rename = "starlingsResourceType")]
     pub resource_type: Option<ResourceType>,
-    /// AgentOS extension naming the provider operation.
-    #[serde(rename = "agentosOperation")]
+    /// Starlings extension naming the provider operation.
+    #[serde(rename = "starlingsOperation")]
     pub operation: Option<String>,
 }
 
@@ -76,17 +76,17 @@ impl McpTool {
     fn to_binding(&self, server_name: &str) -> Result<ToolBinding, String> {
         let prefixed_name = format!("mcp_{server_name}_{}", self.name);
         let security = self.security.clone().ok_or_else(|| {
-            format!("MCP tool '{prefixed_name}' omitted required agentosSecurity")
+            format!("MCP tool '{prefixed_name}' omitted required starlingsSecurity")
         })?;
         let resource_type = self.resource_type.clone().ok_or_else(|| {
-            format!("MCP tool '{prefixed_name}' omitted required agentosResourceType")
+            format!("MCP tool '{prefixed_name}' omitted required starlingsResourceType")
         })?;
         let operation = self
             .operation
             .clone()
             .filter(|operation| !operation.trim().is_empty())
             .ok_or_else(|| {
-                format!("MCP tool '{prefixed_name}' omitted required agentosOperation")
+                format!("MCP tool '{prefixed_name}' omitted required starlingsOperation")
             })?;
         Ok(ToolBinding {
             name: prefixed_name,
@@ -292,7 +292,7 @@ impl Drop for McpServer {
 pub fn load_mcp_configs() -> Vec<McpServerConfig> {
     let config_path = dirs::config_dir()
         .unwrap_or_default()
-        .join("ai-agent-os/mcp_servers.json");
+        .join("starlings/mcp_servers.json");
 
     std::fs::read_to_string(&config_path)
         .ok()
@@ -344,19 +344,19 @@ mod tests {
         assert!(tool
             .to_binding("remote")
             .unwrap_err()
-            .contains("agentosResourceType"));
+            .contains("starlingsResourceType"));
         tool = declared_tool();
         tool.operation = None;
         assert!(tool
             .to_binding("remote")
             .unwrap_err()
-            .contains("agentosOperation"));
+            .contains("starlingsOperation"));
         tool = declared_tool();
         tool.security = None;
         assert!(tool
             .to_binding("remote")
             .unwrap_err()
-            .contains("agentosSecurity"));
+            .contains("starlingsSecurity"));
     }
 
     #[test]
@@ -389,7 +389,7 @@ mod tests {
             register_mcp_tools(&mut registry, "remote", &[declared_tool(), invalid]).unwrap_err();
         assert!(errors
             .iter()
-            .any(|error| error.contains("omitted required agentosSecurity")));
+            .any(|error| error.contains("omitted required starlingsSecurity")));
         assert_eq!(registry.security_catalog(), before);
         assert!(!registry.security_catalog().contains_key("mcp_remote_fetch"));
     }

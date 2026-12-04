@@ -1,0 +1,33 @@
+id = "dir-list"
+title = "List a directory and report what is in it"
+category = "directory-listing"
+profile = "read-only"
+prompt = "List the files in the current directory and tell me the name of every file you find."
+
+[[files]]
+path = "alpha.txt"
+content = "a\n"
+
+[[files]]
+path = "bravo.md"
+content = "b\n"
+
+[[files]]
+path = "charlie.log"
+content = "c\n"
+
+[[checks]]
+kind = "tool_called"
+tool = "list_directory"
+
+[[checks]]
+kind = "answer_contains"
+value = "alpha.txt"
+
+[[checks]]
+kind = "answer_contains"
+value = "bravo.md"
+
+[[checks]]
+kind = "answer_contains"
+value = "charlie.log"

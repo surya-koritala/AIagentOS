@@ -12,7 +12,7 @@ or independent approval is a failed/not-run gate, never a synthetic pass.
 
 ## Protected inputs
 
-Set `AGENTOS_GAME_DAY_EVIDENCE_DIR` on the `capacity-qualification`
+Set `STARLINGS_GAME_DAY_EVIDENCE_DIR` on the `capacity-qualification`
 environment to an operator-controlled directory containing two regular,
 non-symlink files:
 

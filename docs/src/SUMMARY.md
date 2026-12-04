@@ -5,6 +5,7 @@
 # Guide
 
 - [Getting Started](./getting-started.md)
+- [Quickstart: Three Commands on Linux](./quickstart.md)
 - [Restricted Linux CLI Release Candidate](./linux-cli-rc.md)
 - [Supported Platforms and Installation Evidence](./supported-platforms.md)
 - [Concepts](./concepts.md)
@@ -32,6 +33,7 @@
   - [Agent Service Supervisor](./services.md)
   - [Secondary Capability Disposition](./secondary-capabilities.md)
   - [Sandbox Qualification](./sandbox-qualification.md)
+  - [Command Sandbox](./sandbox.md)
   - [Resource Provider Matrix](./provider-matrix.md)
   - [LLM Provider Support](./providers.md)
   - [The Syscall Gate](./syscall-gate.md)

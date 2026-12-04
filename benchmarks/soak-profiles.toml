@@ -1,5 +1,5 @@
 schema_version = 1
-suite = "agentos-v1-resource-soak"
+suite = "starlings-v1-resource-soak"
 minimum_proof_duration_seconds = 86400
 duration_seconds = 86400
 warmup_seconds = 3600

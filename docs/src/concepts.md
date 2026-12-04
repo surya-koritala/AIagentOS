@@ -1,6 +1,6 @@
 # Concepts
 
-AI Agent OS is organized around one idea: an AI agent runtime should be built
+Starlings is organized around one idea: an AI agent runtime should be built
 like an operating system. This section collects the conceptual references.
 
 ## The Linux mapping
@@ -17,7 +17,7 @@ semantics are deliberately the same so the OS framing stays load-bearing.
 | `tool_descriptors`, `mount_table` | Experimental VFS analogy, excluded from v1 |
 | `ipc` | Inter-agent messaging + delegation, broker-routed; discovery via the agent directory |
 | `mac`, `permissions`, `namespaces`, `sandbox`, `cgroups` | Security: SELinux-style MAC, capabilities, isolation |
-| `init_system`, `agentps`, SDK-backed `agentctl` binary | service supervision + operator control |
+| `init_system`, `agentps`, SDK-backed `starlingsctl` binary | service supervision + operator control |
 | `syscall_server` | Canonical versioned JSON public ABI |
 | `syscall_interface` | Experimental numbered-syscall prototype; unsupported calls return ENOSYS |
 | `procfs`, `observability`, `event_loop` | `/proc` filesystem + audit logging |
@@ -46,7 +46,7 @@ reflect real execution; concurrent execution is bounded by the rate limiter.
 
 ## The pages in this section
 
-- **[Architecture](./architecture.md)** — the Linux → Agent OS mapping and a
+- **[Architecture](./architecture.md)** — the Linux → Starlings mapping and a
   subsystem-by-subsystem blueprint.
 - **[The Syscall Gate](./syscall-gate.md)** — the chokepoint that makes
   capabilities, MAC, cgroups, and namespaces load-bearing.

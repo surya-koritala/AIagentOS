@@ -1,22 +1,22 @@
 {
-  "name": "ai-agent-os",
-  "displayName": "AI Agent OS",
-  "description": "AI Agent OS integration for VS Code — autonomous agents with tool use",
+  "name": "starlings",
+  "displayName": "Starlings",
+  "description": "Starlings integration for VS Code — autonomous agents with tool use",
   "version": "0.1.0",
   "publisher": "surya-koritala",
-  "repository": "https://github.com/surya-koritala/AIagentOS",
+  "repository": "https://github.com/surya-koritala/starlings",
   "engines": { "vscode": "^1.85.0" },
   "categories": ["AI", "Other"],
-  "activationEvents": ["onCommand:aiAgentOS.chat"],
+  "activationEvents": ["onCommand:starlings.chat"],
   "main": "./out/extension.js",
   "contributes": {
     "commands": [
-      { "command": "aiAgentOS.chat", "title": "AI Agent OS: Chat" },
-      { "command": "aiAgentOS.plan", "title": "AI Agent OS: Plan Task" },
-      { "command": "aiAgentOS.explain", "title": "AI Agent OS: Explain Selection" }
+      { "command": "starlings.chat", "title": "Starlings: Chat" },
+      { "command": "starlings.plan", "title": "Starlings: Plan Task" },
+      { "command": "starlings.explain", "title": "Starlings: Explain Selection" }
     ],
     "keybindings": [
-      { "command": "aiAgentOS.chat", "key": "ctrl+shift+a", "mac": "cmd+shift+a" }
+      { "command": "starlings.chat", "key": "ctrl+shift+a", "mac": "cmd+shift+a" }
     ]
   },
   "scripts": {

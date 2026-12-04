@@ -97,7 +97,7 @@ def validate_contract(root: Path) -> list[str]:
         "pull_request_target",
         "self-hosted",
         "continue-on-error: true",
-        "AGENT_SERVER_ALLOW_INSECURE_REMOTE",
+        "STARLINGS_SERVER_ALLOW_INSECURE_REMOTE",
         "gh release create",
     ]
     for value in forbidden:
@@ -113,7 +113,7 @@ def validate_contract(root: Path) -> list[str]:
         "phase1_review_run_id:",
         "environment_id:",
         "profile: phase1-promotion",
-        "runs-on: [self-hosted, linux, x64, agentos-capacity]",
+        "runs-on: [self-hosted, linux, x64, starlings-capacity]",
         "environment: capacity-qualification",
         "PHASE1_CAMPAIGN_RUN_ID",
         "scripts/phase1_campaign_provenance.py",
@@ -156,9 +156,9 @@ def validate_contract(root: Path) -> list[str]:
     review_required = [
         "workflow_dispatch:",
         "profile: phase1-independent-review",
-        "runs-on: [self-hosted, linux, x64, agentos-review]",
+        "runs-on: [self-hosted, linux, x64, starlings-review]",
         "environment: phase1-review",
-        "AGENTOS_PHASE1_REVIEW_DIR",
+        "STARLINGS_PHASE1_REVIEW_DIR",
         "phase1_campaign_run_id:",
         "scripts/phase1_campaign_provenance.py",
         "--campaign-provenance",

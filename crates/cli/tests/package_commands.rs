@@ -2,19 +2,20 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::Arc;
 
-use agent_sdk::{
-    PackageArchive, PackageFile, PackageFileKind, PackageManifest, PackagePayload, PackageSbom,
-    PackageSigningKey, SbomComponent,
-};
 use kernel::agent_package::AgentManifest;
 use kernel::auth::Role;
 use kernel::AgentKernelImpl;
+use starlings_sdk::{
+    PackageArchive, PackageFile, PackageFileKind, PackageManifest, PackagePayload, PackageSbom,
+    PackageSigningKey, SbomComponent,
+};
 
 struct TempDirectory(PathBuf);
 
 impl TempDirectory {
     fn new() -> Self {
-        let path = std::env::temp_dir().join(format!("agentctl-packages-{}", uuid::Uuid::new_v4()));
+        let path =
+            std::env::temp_dir().join(format!("starlingsctl-packages-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&path).expect("create package command temp directory");
         Self(path)
     }
@@ -45,7 +46,7 @@ fn package(name: &str, version: &str, publisher: &str) -> PackagePayload {
         },
         agent: AgentManifest {
             name: name.into(),
-            description: "agentctl package command regression".into(),
+            description: "starlingsctl package command regression".into(),
             task: format!("run the signed {name} {version} task"),
             entry: None,
             provider: "stub".into(),
@@ -64,7 +65,7 @@ fn package(name: &str, version: &str, publisher: &str) -> PackagePayload {
         sbom: PackageSbom {
             format: "SPDX-2.3".into(),
             components: vec![SbomComponent {
-                name: "agentos-kernel-api".into(),
+                name: "starlings-kernel-api".into(),
                 version: "1".into(),
                 license: Some("AGPL-3.0-only".into()),
                 checksum_sha256: None,
@@ -73,12 +74,12 @@ fn package(name: &str, version: &str, publisher: &str) -> PackagePayload {
     }
 }
 
-fn agentctl(address: &str, token: &str, arguments: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_agentctl"))
+fn starlingsctl(address: &str, token: &str, arguments: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_starlingsctl"))
         .args(["--addr", address, "--token", token])
         .args(arguments)
         .output()
-        .expect("run agentctl")
+        .expect("run starlingsctl")
 }
 
 fn assert_success(output: &Output, command: &str) {
@@ -104,7 +105,7 @@ fn path(path: &Path) -> &str {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn canonical_agentctl_manages_signed_packages_end_to_end() {
+async fn canonical_starlingsctl_manages_signed_packages_end_to_end() {
     let root = TempDirectory::new();
     let public_key_file = root.join("publisher.ed25519.pub");
     let archive_v1_file = root.join("cli-package-1.0.0.agent");
@@ -113,7 +114,7 @@ async fn canonical_agentctl_manages_signed_packages_end_to_end() {
 
     let kernel = Arc::new(AgentKernelImpl::new().expect("kernel"));
     let tenant = kernel
-        .create_tenant("agentctl-packages")
+        .create_tenant("starlingsctl-packages")
         .await
         .expect("tenant");
     let admin = kernel
@@ -126,7 +127,7 @@ async fn canonical_agentctl_manages_signed_packages_end_to_end() {
         .await
         .expect("package admin");
     let token = kernel
-        .issue_api_key(&admin, "agentctl-packages")
+        .issue_api_key(&admin, "starlingsctl-packages")
         .await
         .expect("admin API key");
     let reader = kernel
@@ -139,11 +140,11 @@ async fn canonical_agentctl_manages_signed_packages_end_to_end() {
         .await
         .expect("package reader");
     let reader_token = kernel
-        .issue_api_key(&reader, "agentctl-package-reader")
+        .issue_api_key(&reader, "starlingsctl-package-reader")
         .await
         .expect("reader API key");
     let other_tenant = kernel
-        .create_tenant("agentctl-packages-other")
+        .create_tenant("starlingsctl-packages-other")
         .await
         .expect("other tenant");
     let other_admin = kernel
@@ -156,7 +157,7 @@ async fn canonical_agentctl_manages_signed_packages_end_to_end() {
         .await
         .expect("other package admin");
     let other_token = kernel
-        .issue_api_key(&other_admin, "agentctl-packages-other")
+        .issue_api_key(&other_admin, "starlingsctl-packages-other")
         .await
         .expect("other admin API key");
 
@@ -177,7 +178,7 @@ async fn canonical_agentctl_manages_signed_packages_end_to_end() {
     std::fs::write(&archive_v1_file, &archive_v1).expect("write v1 archive");
     std::fs::write(&archive_v2_file, &archive_v2).expect("write v2 archive");
 
-    let trusted = agentctl(
+    let trusted = starlingsctl(
         &address,
         &token,
         &[
@@ -191,7 +192,7 @@ async fn canonical_agentctl_manages_signed_packages_end_to_end() {
     assert_success(&trusted, "package-trust-key");
     assert_eq!(json(&trusted)["status"], "trusted");
 
-    let published_v1 = agentctl(
+    let published_v1 = starlingsctl(
         &address,
         &token,
         &["package-publish", path(&archive_v1_file)],
@@ -199,23 +200,23 @@ async fn canonical_agentctl_manages_signed_packages_end_to_end() {
     assert_success(&published_v1, "package-publish v1");
     assert_eq!(json(&published_v1)["version"], "1.0.0");
 
-    let search = agentctl(&address, &token, &["package-search", "cli-package"]);
+    let search = starlingsctl(&address, &token, &["package-search", "cli-package"]);
     assert_success(&search, "package-search");
     assert_eq!(json(&search).as_array().expect("search array").len(), 1);
-    let reader_search = agentctl(&address, &reader_token, &["package-search", "cli-package"]);
+    let reader_search = starlingsctl(&address, &reader_token, &["package-search", "cli-package"]);
     assert_success(&reader_search, "read-only package-search");
-    let reader_install = agentctl(
+    let reader_install = starlingsctl(
         &address,
         &reader_token,
         &["package-install", "cli-package", "=1.0.0"],
     );
     assert!(!reader_install.status.success());
     assert!(String::from_utf8_lossy(&reader_install.stderr).contains("AuthorizationDenied"));
-    let isolated_search = agentctl(&address, &other_token, &["package-search", "cli-package"]);
+    let isolated_search = starlingsctl(&address, &other_token, &["package-search", "cli-package"]);
     assert_success(&isolated_search, "tenant-isolated package-search");
     assert_eq!(json(&isolated_search), serde_json::json!([]));
 
-    let fetched = agentctl(
+    let fetched = starlingsctl(
         &address,
         &token,
         &["package-fetch", "cli-package", "1.0.0", path(&fetched_file)],
@@ -225,7 +226,7 @@ async fn canonical_agentctl_manages_signed_packages_end_to_end() {
         std::fs::read(&fetched_file).expect("read fetched archive"),
         archive_v1
     );
-    let overwrite_refused = agentctl(
+    let overwrite_refused = starlingsctl(
         &address,
         &token,
         &["package-fetch", "cli-package", "1.0.0", path(&fetched_file)],
@@ -234,18 +235,18 @@ async fn canonical_agentctl_manages_signed_packages_end_to_end() {
     assert!(String::from_utf8_lossy(&overwrite_refused.stderr)
         .contains("without overwriting an existing file"));
 
-    let installed_v1 = agentctl(
+    let installed_v1 = starlingsctl(
         &address,
         &token,
         &["package-install", "cli-package", "=1.0.0"],
     );
     assert_success(&installed_v1, "package-install v1");
     assert_eq!(json(&installed_v1)["version"], "1.0.0");
-    let listed = agentctl(&address, &token, &["packages"]);
+    let listed = starlingsctl(&address, &token, &["packages"]);
     assert_success(&listed, "packages");
     assert_eq!(json(&listed)[0]["name"], "cli-package");
 
-    let run = agentctl(&address, &token, &["package-run", "cli-package"]);
+    let run = starlingsctl(&address, &token, &["package-run", "cli-package"]);
     assert_success(&run, "package-run");
     let agent_id = json(&run)["agent_id"]
         .as_str()
@@ -260,13 +261,13 @@ async fn canonical_agentctl_manages_signed_packages_end_to_end() {
         Some(tenant.clone())
     );
 
-    let published_v2 = agentctl(
+    let published_v2 = starlingsctl(
         &address,
         &token,
         &["package-publish", path(&archive_v2_file)],
     );
     assert_success(&published_v2, "package-publish v2");
-    let installed_v2 = agentctl(
+    let installed_v2 = starlingsctl(
         &address,
         &token,
         &["package-install", "cli-package", "=2.0.0"],
@@ -274,9 +275,9 @@ async fn canonical_agentctl_manages_signed_packages_end_to_end() {
     assert_success(&installed_v2, "package-install v2");
     assert_eq!(json(&installed_v2)["version"], "2.0.0");
 
-    let unconfirmed_rollback = agentctl(&address, &token, &["package-rollback", "cli-package"]);
+    let unconfirmed_rollback = starlingsctl(&address, &token, &["package-rollback", "cli-package"]);
     assert_eq!(unconfirmed_rollback.status.code(), Some(2));
-    let rolled_back = agentctl(
+    let rolled_back = starlingsctl(
         &address,
         &token,
         &[
@@ -289,7 +290,7 @@ async fn canonical_agentctl_manages_signed_packages_end_to_end() {
     assert_success(&rolled_back, "package-rollback");
     assert_eq!(json(&rolled_back)["version"], "1.0.0");
 
-    let mismatched_yank = agentctl(
+    let mismatched_yank = starlingsctl(
         &address,
         &token,
         &[
@@ -301,7 +302,7 @@ async fn canonical_agentctl_manages_signed_packages_end_to_end() {
         ],
     );
     assert_eq!(mismatched_yank.status.code(), Some(2));
-    let yanked = agentctl(
+    let yanked = starlingsctl(
         &address,
         &token,
         &[
@@ -315,22 +316,23 @@ async fn canonical_agentctl_manages_signed_packages_end_to_end() {
     assert_success(&yanked, "package-yank");
     assert_eq!(json(&yanked)["yanked"], true);
 
-    let unconfirmed_remove = agentctl(&address, &token, &["package-remove", "cli-package"]);
+    let unconfirmed_remove = starlingsctl(&address, &token, &["package-remove", "cli-package"]);
     assert_eq!(unconfirmed_remove.status.code(), Some(2));
-    let removed = agentctl(
+    let removed = starlingsctl(
         &address,
         &token,
         &["package-remove", "cli-package", "--confirm", "cli-package"],
     );
     assert_success(&removed, "package-remove");
     assert_eq!(json(&removed)["removed"], true);
-    let listed_after_remove = agentctl(&address, &token, &["packages"]);
+    let listed_after_remove = starlingsctl(&address, &token, &["packages"]);
     assert_success(&listed_after_remove, "packages after remove");
     assert_eq!(json(&listed_after_remove), serde_json::json!([]));
 
-    let unconfirmed_revoke = agentctl(&address, &token, &["package-revoke-key", signer.key_id()]);
+    let unconfirmed_revoke =
+        starlingsctl(&address, &token, &["package-revoke-key", signer.key_id()]);
     assert_eq!(unconfirmed_revoke.status.code(), Some(2));
-    let revoked = agentctl(
+    let revoked = starlingsctl(
         &address,
         &token,
         &[

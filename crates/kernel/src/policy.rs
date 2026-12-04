@@ -230,7 +230,7 @@ impl PolicyDocument {
     }
 
     /// Soft authoring lints — things that are legal but probably mistakes.
-    /// Returns an empty vec for a clean policy. Surfaced by `agent policy
+    /// Returns an empty vec for a clean policy. Surfaced by `starlings policy
     /// validate` so operators get feedback before deploying a policy.
     pub fn lint(&self) -> Vec<Lint> {
         let mut lints = Vec::new();
@@ -419,6 +419,7 @@ fn canonical_resource_label(resource_type: &crate::resources::ResourceType) -> &
         ResourceType::Network => "network",
         ResourceType::Application => "application",
         ResourceType::Browser => "browser",
+        ResourceType::Desktop => "desktop",
         ResourceType::Peripheral => "peripheral",
         ResourceType::Ipc => "ipc",
         ResourceType::Memory => "memory",
@@ -433,14 +434,15 @@ fn representative_resource(binding: &crate::tools::ToolBinding) -> String {
     }
     use crate::resources::ResourceType;
     match &binding.resource_type {
-        ResourceType::Filesystem => "/__agentos_policy_probe__".to_string(),
+        ResourceType::Filesystem => "/__starlings_policy_probe__".to_string(),
         ResourceType::Network | ResourceType::Browser => {
             "https://policy-probe.invalid/".to_string()
         }
-        ResourceType::Application => "__agentos_policy_probe_command__".to_string(),
-        ResourceType::Peripheral => "__agentos_policy_probe_device__".to_string(),
-        ResourceType::Ipc => "__agentos_policy_probe_agent__".to_string(),
-        ResourceType::Memory => "__agentos_policy_probe_key__".to_string(),
+        ResourceType::Application => "__starlings_policy_probe_command__".to_string(),
+        ResourceType::Peripheral => "__starlings_policy_probe_device__".to_string(),
+        ResourceType::Desktop => "desktop:seat".to_string(),
+        ResourceType::Ipc => "__starlings_policy_probe_agent__".to_string(),
+        ResourceType::Memory => "__starlings_policy_probe_key__".to_string(),
     }
 }
 

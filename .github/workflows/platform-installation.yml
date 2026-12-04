@@ -82,10 +82,10 @@ jobs:
       - name: Build twice at the same stable path and compare every binary
         shell: bash
         run: |
-          CARGO_TARGET_DIR=target-repro cargo build --release --locked --target "${{ matrix.target }}" -p agent-cli --bins -p agent-tui -p coding-agent --bin agent-code
+          CARGO_TARGET_DIR=target-repro cargo build --release --locked --target "${{ matrix.target }}" -p starlings-cli --bins -p starlings-tui -p coding-agent --bin starlings-code
           mv target-repro target-a
-          CARGO_TARGET_DIR=target-repro cargo build --release --locked --target "${{ matrix.target }}" -p agent-cli --bins -p agent-tui -p coding-agent --bin agent-code
-          for binary in agent agent-server agentctl agent-tui agent-code; do
+          CARGO_TARGET_DIR=target-repro cargo build --release --locked --target "${{ matrix.target }}" -p starlings-cli --bins -p starlings-tui -p coding-agent --bin starlings-code
+          for binary in starlings starlings-server starlingsctl starlings-tui starlings-code; do
             cmp "target-a/${{ matrix.target }}/release/$binary" "target-repro/${{ matrix.target }}/release/$binary"
             file "target-a/${{ matrix.target }}/release/$binary"
             if [[ "${{ matrix.target }}" == aarch64-apple-darwin ]]; then
@@ -100,17 +100,17 @@ jobs:
           mkdir -p dist
           python3 scripts/build_cli_archive.py \
             --source "target-a/${{ matrix.target }}/release" \
-            --output "dist/agentos-ci-${INSTALLATION_SOURCE_SHA}-${{ matrix.target }}.zip"
+            --output "dist/starlings-ci-${INSTALLATION_SOURCE_SHA}-${{ matrix.target }}.zip"
           printf '%s\n' "$INSTALLATION_SOURCE_SHA" > dist/source-commit.txt
       - uses: anchore/sbom-action/download-syft@3ad7283483fc7af8ff2b4ea19663c2d5ca935e26 # v0.24.2
       - name: Bind exact installed binaries to a CycloneDX SBOM and checksums
         shell: bash
         run: |
           mkdir -p sbom-stage
-          for binary in agent agent-server agentctl agent-tui agent-code; do
+          for binary in starlings starlings-server starlingsctl starlings-tui starlings-code; do
             cp "target-a/${{ matrix.target }}/release/$binary" sbom-stage/
           done
-          syft dir:sbom-stage -o "cyclonedx-json=dist/agentos-ci-${INSTALLATION_SOURCE_SHA}-${{ matrix.target }}.cdx.json"
+          syft dir:sbom-stage -o "cyclonedx-json=dist/starlings-ci-${INSTALLATION_SOURCE_SHA}-${{ matrix.target }}.cdx.json"
           cd dist
           shasum -a 256 *.zip *.cdx.json > SHA256SUMS
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -148,7 +148,7 @@ jobs:
           test "$source_commit" = "$(git rev-parse HEAD)"
           python3 scripts/platform_archive_installation.py \
             --dist dist \
-            --archive "dist/agentos-ci-${source_commit}-${{ matrix.target }}.zip" \
+            --archive "dist/starlings-ci-${source_commit}-${{ matrix.target }}.zip" \
             --target "${{ matrix.target }}" --commit "$source_commit" \
             --output "reports/${{ matrix.target }}.json"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

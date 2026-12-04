@@ -76,6 +76,8 @@ pub enum ConfigLoadError {
     ClusterRaft { path: PathBuf, message: String },
     #[error("invalid embedding configuration in {path}: {message}")]
     Embeddings { path: PathBuf, message: String },
+    #[error("invalid provider configuration in {path}: {message}")]
+    Provider { path: PathBuf, message: String },
 }
 
 /// Whole-database encryption policy for the kernel-owned SQLite store.
@@ -355,7 +357,7 @@ impl Default for ClusterRaftConfig {
             authority_genesis_members: Vec::new(),
             authority_members: Vec::new(),
             listen_addr: "127.0.0.1:8788".into(),
-            cluster_name: "ai-agent-os".into(),
+            cluster_name: "starlings".into(),
             voter_ids: Vec::new(),
             voter_set_generation: 0,
             transport_trust_generation: 0,
@@ -970,6 +972,123 @@ pub enum HuggingFaceApiMode {
     ChatCompletions,
 }
 
+/// Default soft limit on tool definitions offered to a model per request.
+pub const DEFAULT_MAX_OFFERED_TOOLS: usize = 25;
+
+fn default_max_offered_tools() -> usize {
+    DEFAULT_MAX_OFFERED_TOOLS
+}
+
+fn default_context_bytes_per_token() -> u32 {
+    crate::connector::DEFAULT_CONTEXT_BYTES_PER_TOKEN
+}
+
+fn default_core_tools() -> Vec<String> {
+    [
+        "read_file",
+        "write_file",
+        "edit_file",
+        "list_directory",
+        "search_files",
+        "create_directory",
+        "run_command",
+        "git_status",
+        "git_diff",
+        "http_get",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect()
+}
+
+/// Settings for the provider selected by `llm_provider` (the `[provider]`
+/// table). Every key is optional.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ProviderSettings {
+    /// Base URL of an OpenAI-compatible endpoint, including any `/v1`
+    /// suffix. Required for `llm_provider = "openai-compatible"`; replaces
+    /// the default address of the `glyd`, `openrouter`, `llamacpp` and
+    /// `vllm` presets.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+    /// Name of the environment variable that holds the API key. The key
+    /// itself is never stored here.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub api_key_env: Option<String>,
+    /// How tools reach the model: `auto`, `native`, `json-schema` or
+    /// `prompt`.
+    pub tool_mode: crate::connector::ToolMode,
+    /// Soft limit on tool definitions sent per request. When more tools are
+    /// available, `core_tools` are kept and the rest are listed by name
+    /// only. 0 disables the limit.
+    #[serde(default = "default_max_offered_tools")]
+    pub max_offered_tools: usize,
+    /// Tools kept first when `max_offered_tools` applies.
+    #[serde(default = "default_core_tools")]
+    pub core_tools: Vec<String>,
+    /// Assumed average bytes per token (1 to 8) when a model's context
+    /// window is converted into the context budget, which is measured in
+    /// serialized bytes. 1 can never overrun the window; larger values use
+    /// more of it at the risk of the server truncating dense text.
+    #[serde(default = "default_context_bytes_per_token")]
+    pub context_bytes_per_token: u32,
+    /// Explicit capability values for the configured model. They always win
+    /// over discovered and default values.
+    pub capabilities: crate::connector::CapabilityOverrides,
+}
+
+impl Default for ProviderSettings {
+    fn default() -> Self {
+        Self {
+            base_url: None,
+            api_key_env: None,
+            tool_mode: crate::connector::ToolMode::default(),
+            max_offered_tools: default_max_offered_tools(),
+            core_tools: default_core_tools(),
+            context_bytes_per_token: default_context_bytes_per_token(),
+            capabilities: crate::connector::CapabilityOverrides::default(),
+        }
+    }
+}
+
+impl ProviderSettings {
+    /// Validate operator-supplied values.
+    pub fn validate(&self) -> Result<(), String> {
+        if let Some(base_url) = &self.base_url {
+            if !(base_url.starts_with("http://") || base_url.starts_with("https://")) {
+                return Err("base_url must start with http:// or https://".into());
+            }
+        }
+        if let Some(name) = &self.api_key_env {
+            if name.is_empty()
+                || !name
+                    .chars()
+                    .all(|character| character.is_ascii_alphanumeric() || character == '_')
+            {
+                return Err(
+                    "api_key_env must name an environment variable (letters, digits, underscore)"
+                        .into(),
+                );
+            }
+        }
+        if !(1..=8).contains(&self.context_bytes_per_token) {
+            return Err("context_bytes_per_token must be between 1 and 8".into());
+        }
+        self.capabilities.validate()
+    }
+
+    /// The connector's tool-offering settings for this configuration.
+    pub fn tool_settings(&self) -> crate::connector::ProviderToolSettings {
+        crate::connector::ProviderToolSettings {
+            tool_mode: self.tool_mode,
+            max_offered_tools: self.max_offered_tools,
+            core_tools: self.core_tools.clone(),
+            context_bytes_per_token: self.context_bytes_per_token,
+        }
+    }
+}
+
 /// Application configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
@@ -984,6 +1103,10 @@ pub struct Config {
     pub huggingface_api_mode: HuggingFaceApiMode,
     #[serde(default)]
     pub huggingface_base_url: Option<String>,
+    /// Endpoint, tool-calling and capability settings for the configured
+    /// provider. See `docs/PROVIDERS.md`.
+    #[serde(default)]
+    pub provider: ProviderSettings,
     pub api_keys: HashMap<ProviderId, String>,
     pub data_dir: PathBuf,
     #[serde(default)]
@@ -998,6 +1121,22 @@ pub struct Config {
     /// Max characters to return from browse_url (default 16000).
     #[serde(default = "default_max_browse_chars")]
     pub max_browse_chars: usize,
+    /// Search endpoint for the `web_search` tool: any SearXNG-compatible JSON
+    /// API (`GET <url>?q=<query>&format=json`), or a URL template containing
+    /// `{query}`. Unset (the default) leaves `web_search` unconfigured; no
+    /// search vendor is built in. The endpoint's host must also be in the
+    /// agent's sandbox network allowlist.
+    #[serde(default)]
+    pub web_search_url: Option<String>,
+    /// Browser use (`browser_*` tools): off unless enabled here, with the
+    /// executable path and the domain policy. See `docs/COMPUTER_CONTROL.md`.
+    #[serde(default)]
+    pub browser: crate::browser::BrowserSettings,
+    /// Desktop control (`ui_*` tools): off unless enabled here, with the
+    /// application allow-list, the session mode and the vision grounding
+    /// provider. See `docs/COMPUTER_CONTROL.md`.
+    #[serde(default)]
+    pub desktop: crate::desktop::DesktopSettings,
     /// Permission profile assigned to agents created by the CLI. Drives both
     /// the syscall-gate capability set (`caps_for_profile`) and the resource
     /// broker's MAC-style access rules. Defaults to "standard" (read/write/
@@ -1008,6 +1147,14 @@ pub struct Config {
     /// Resource budgets (cgroup token quotas + rate limiter) applied to agents.
     #[serde(default)]
     pub budgets: BudgetConfig,
+    /// Long-term memory: the prompt's memory block and whether responses are
+    /// stored automatically (off by default). See `docs/MEMORY.md`.
+    #[serde(default)]
+    pub memory: crate::context::MemoryConfig,
+    /// Skills: the prompt's skill list and whether loading a skill restricts
+    /// the turn to the tools it declared. See `docs/SKILLS.md`.
+    #[serde(default)]
+    pub skills: crate::skills::SkillConfig,
     /// Mandatory Access Control: when true (the production default), the
     /// syscall gate's MAC stage enforces `mac_rules` (default-deny on no match).
     /// Setting this false is an explicit local-operator escape hatch and emits
@@ -1044,6 +1191,13 @@ pub struct Config {
     /// Disabled-by-default automatic local backup and retention policy.
     #[serde(default)]
     pub backup: BackupScheduleConfig,
+    /// Signed run receipts. See `docs/OBSERVABILITY.md`.
+    #[serde(default)]
+    pub receipts: ReceiptConfig,
+    /// OpenTelemetry GenAI span export. Off by default. See
+    /// `docs/OBSERVABILITY.md`.
+    #[serde(default)]
+    pub otel: OtelConfig,
     /// Optional whole-database SQLCipher encryption. Production profiles set
     /// `required = true` so missing key custody fails startup closed.
     #[serde(default)]
@@ -1051,6 +1205,64 @@ pub struct Config {
     /// Disabled-by-default authenticated OpenRaft peer runtime.
     #[serde(default)]
     pub cluster_raft: ClusterRaftConfig,
+    /// Native process sandbox: default isolation for agents (`filesystem`
+    /// or `process`), network allow and deny lists, and escalation policy.
+    /// See `docs/SANDBOX.md`.
+    #[serde(default)]
+    pub sandbox: crate::process_sandbox::ProcessSandboxSettings,
+    /// Settings for the user-space orchestrator (the `harness` crate). The
+    /// kernel only carries them; it enforces the approval boundary whatever
+    /// they say. See `docs/HARNESS.md`.
+    #[serde(default)]
+    pub orchestrator: OrchestratorSettings,
+}
+
+/// `[orchestrator]`: how the user-space orchestrator behaves. Every field is
+/// optional; an absent section leaves the orchestrator off.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct OrchestratorSettings {
+    /// Route first-party surfaces through the orchestrator by default.
+    pub enabled: bool,
+    /// `auto` (triage each request), `direct`, `light` or `full`.
+    pub mode: Option<String>,
+    /// `never` (default), `read_only_plans` or `always`.
+    pub auto_approve: Option<String>,
+    /// How deep sub-agents may nest.
+    pub max_depth: Option<u32>,
+    /// Sub-agents one agent may run at a time.
+    pub max_fan_out: Option<u32>,
+    /// Repair rounds after a failed verification (default 2; 0 disables
+    /// repairs).
+    pub max_repair_rounds: Option<u32>,
+    /// Longest the orchestrator waits for a rate-limit window before it
+    /// gives up, in seconds (default 120; 0 never waits).
+    pub max_rate_limit_wait_secs: Option<u64>,
+    /// `[orchestrator.verifier]`: the independent verifier.
+    pub verifier: VerifierSettings,
+}
+
+/// `[orchestrator.verifier]`: the agent that checks the done-contract.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct VerifierSettings {
+    /// Provider the verifier runs on; the worker's when unset.
+    pub provider: Option<String>,
+    /// Model the verifier must be served by. A provider serves one
+    /// configured model, so this is checked against the provider, not
+    /// selected: a mismatch leaves the model-judged checks not verified.
+    pub model: Option<String>,
+    /// Let the verifier run the commands the done-contract declares
+    /// (`command_succeeds`, `tests_pass`). Off by default. Even when on, a
+    /// command runs only if the contract was part of the approved plan, on a
+    /// private copy of the workspace, without network.
+    pub allow_commands: bool,
+    /// Model rounds the verifier may take.
+    pub max_steps: Option<u32>,
+    /// Provider tokens the verifier may use.
+    pub max_tokens: Option<u32>,
+    /// Wall-clock seconds the verifier may take.
+    pub wall_time_secs: Option<u64>,
 }
 
 /// Resource budgets applied at agent creation and to the shared rate limiter.
@@ -1076,6 +1288,26 @@ pub struct BudgetConfig {
     /// turn. `0` means unlimited.
     #[serde(default)]
     pub max_tool_calls: u32,
+    /// Maximum model rounds ("steps") in one agent turn. Each step is one
+    /// model call plus the tool calls it requests. Must be greater than zero.
+    #[serde(default = "default_max_steps")]
+    pub max_steps: u32,
+    /// Wall-clock budget for one whole agent turn, in seconds. It is checked
+    /// before each model round and before each tool call, so a step already in
+    /// flight finishes first. `0` means unlimited.
+    #[serde(default)]
+    pub max_turn_seconds: u64,
+    /// Malformed tool calls (arguments that are not a JSON object) answered
+    /// with an explanatory tool result in one turn. The next one ends the turn
+    /// with an error. `0` fails the turn on the first malformed call.
+    #[serde(default = "default_max_malformed_tool_calls")]
+    pub max_malformed_tool_calls: u32,
+    /// When a turn stops at `max_steps`, `max_tool_calls`, or
+    /// `max_turn_seconds`, make one final model call with no tools offered to
+    /// summarise what was done and what remains. Set to `false` to return a
+    /// fixed message without the extra call.
+    #[serde(default = "default_summarize_on_budget_stop")]
+    pub summarize_on_budget_stop: bool,
     /// Maximum tool calls that may execute concurrently for one agent's
     /// cgroup. This is independent from the cumulative per-turn limit above;
     /// `0` means unlimited.
@@ -1162,6 +1394,10 @@ impl Default for BudgetConfig {
             agent_tokens_per_min: default_agent_tokens_per_min(),
             tenant_tokens_per_min: 0,
             max_tool_calls: 0,
+            max_steps: default_max_steps(),
+            max_turn_seconds: 0,
+            max_malformed_tool_calls: default_max_malformed_tool_calls(),
+            summarize_on_budget_stop: true,
             max_concurrent_tool_calls: 0,
             max_context_tokens: default_max_context_tokens(),
             tenant_max_context_tokens: default_tenant_max_context_tokens(),
@@ -1195,6 +1431,9 @@ impl BudgetConfig {
     /// configured USD ceiling. Low-level legacy constructors retain their
     /// historical clamping behavior, but config-backed startup never does.
     pub fn validate(&self) -> Result<(), String> {
+        if self.max_steps == 0 {
+            return Err("max_steps must be greater than zero".into());
+        }
         if self.max_output_tokens_per_request == 0 {
             return Err(
                 "max_output_tokens_per_request must be greater than zero so bounded token quotas can reserve a provider-enforced completion allowance"
@@ -1266,6 +1505,7 @@ impl Default for Config {
             provider_routing: HashMap::new(),
             huggingface_api_mode: HuggingFaceApiMode::default(),
             huggingface_base_url: None,
+            provider: ProviderSettings::default(),
             api_keys: HashMap::new(),
             data_dir: default_data_dir(),
             setup_complete: false,
@@ -1273,15 +1513,75 @@ impl Default for Config {
             azure_deployment: None,
             azure_api_version: None,
             max_browse_chars: default_max_browse_chars(),
+            web_search_url: None,
+            browser: crate::browser::BrowserSettings::default(),
+            desktop: crate::desktop::DesktopSettings::default(),
             permission_profile: default_permission_profile(),
             budgets: BudgetConfig::default(),
+            memory: crate::context::MemoryConfig::default(),
+            skills: crate::skills::SkillConfig::default(),
             mac_enforcing: default_mac_enforcing(),
             mac_rules: default_mac_rules(),
             policy_file: None,
             service_dir: None,
             backup: BackupScheduleConfig::default(),
+            receipts: ReceiptConfig::default(),
+            otel: OtelConfig::default(),
             storage_encryption: StorageEncryptionConfig::default(),
             cluster_raft: ClusterRaftConfig::default(),
+            sandbox: crate::process_sandbox::ProcessSandboxSettings::default(),
+            orchestrator: OrchestratorSettings::default(),
+        }
+    }
+}
+
+/// Signed run-receipt settings (`[receipts]`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ReceiptConfig {
+    /// Embed short redacted previews of the user message, tool arguments,
+    /// tool results and final output in each receipt. Off by default: a
+    /// receipt then carries digests only. Previews are sensitive.
+    pub include_content: bool,
+}
+
+/// OpenTelemetry span export settings (`[otel]`).
+///
+/// Export is off unless `enabled` is true. The standard environment variables
+/// override the file: `OTEL_EXPORTER_OTLP_ENDPOINT` (which also enables
+/// export when set), `OTEL_EXPORTER_OTLP_HEADERS` and `OTEL_SERVICE_NAME`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct OtelConfig {
+    /// Export spans.
+    pub enabled: bool,
+    /// OTLP/HTTP base endpoint, for example `http://localhost:4318`. Spans
+    /// are posted to `<endpoint>/v1/traces`.
+    pub endpoint: Option<String>,
+    /// Extra request headers (for example collector credentials). Prefer
+    /// `OTEL_EXPORTER_OTLP_HEADERS` so secrets stay out of the config file.
+    pub headers: std::collections::BTreeMap<String, String>,
+    /// `service.name` resource attribute. Defaults to `starlings`.
+    pub service_name: Option<String>,
+    /// Record prompts, completions, tool arguments and tool results on spans.
+    /// Off by default; this sends conversation content to the collector.
+    pub capture_content: bool,
+    /// Spans buffered for export; further spans are dropped while full.
+    pub max_queue_size: usize,
+    /// Per-export HTTP timeout.
+    pub export_timeout_seconds: u64,
+}
+
+impl Default for OtelConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            endpoint: None,
+            headers: std::collections::BTreeMap::new(),
+            service_name: None,
+            capture_content: false,
+            max_queue_size: 2048,
+            export_timeout_seconds: 10,
         }
     }
 }
@@ -1337,6 +1637,18 @@ fn default_mac_rules() -> Vec<crate::mac::PolicyRule> {
         decision: "allow".into(),
     });
     rules
+}
+
+fn default_summarize_on_budget_stop() -> bool {
+    true
+}
+
+fn default_max_steps() -> u32 {
+    crate::execution::DEFAULT_MAX_STEPS
+}
+
+fn default_max_malformed_tool_calls() -> u32 {
+    crate::execution::DEFAULT_MAX_MALFORMED_TOOL_CALLS
 }
 
 fn default_agent_tokens_per_min() -> u64 {
@@ -1480,6 +1792,13 @@ impl Config {
             .backup
             .validate()
             .map_err(|message| ConfigLoadError::Backup {
+                path: path.to_path_buf(),
+                message,
+            })?;
+        config
+            .provider
+            .validate()
+            .map_err(|message| ConfigLoadError::Provider {
                 path: path.to_path_buf(),
                 message,
             })?;
@@ -1629,7 +1948,10 @@ pub fn write_owner_only_atomic(path: &Path, contents: &[u8]) -> Result<(), std::
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => return Err(error),
     };
-    let stage = parent.join(format!(".agentos-operator-{}.stage", uuid::Uuid::new_v4()));
+    let stage = parent.join(format!(
+        ".starlings-operator-{}.stage",
+        uuid::Uuid::new_v4()
+    ));
     let result = (|| {
         let mut output = std::fs::OpenOptions::new()
             .write(true)
@@ -1703,14 +2025,52 @@ fn set_owner_only_directory(_path: &Path) -> Result<(), std::io::Error> {
 
 /// Get the platform-appropriate config directory.
 pub fn config_dir() -> PathBuf {
-    dirs::config_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("ai-agent-os")
+    renamed_app_dir(dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")))
 }
 
-/// Get the config file path.
+/// Directory name used under the platform config/data roots.
+const APP_DIR_NAME: &str = "starlings";
+/// Directory name used by releases up to v0.3.0 (published as AI Agent OS).
+const LEGACY_APP_DIR_NAME: &str = "ai-agent-os";
+
+/// Resolve the application directory under `base`. An installation that
+/// already has only the pre-rename directory keeps using it, so existing
+/// configuration and data are found without a migration step.
+fn renamed_app_dir(base: PathBuf) -> PathBuf {
+    let current = base.join(APP_DIR_NAME);
+    let legacy = base.join(LEGACY_APP_DIR_NAME);
+    if !current.exists() && legacy.is_dir() {
+        legacy
+    } else {
+        current
+    }
+}
+
+/// Environment variable naming the configuration file to use instead of
+/// `config.toml` in [`config_dir`]. Only an absolute path is honoured; see
+/// [`explicit_config_path`].
+pub const CONFIG_PATH_ENV: &str = "STARLINGS_CONFIG";
+
+/// The configuration file named by [`CONFIG_PATH_ENV`], if it is set.
+///
+/// `Some(Err(path))` means the variable holds a relative path, which entry
+/// points must refuse: what it names would depend on the working directory.
+pub fn explicit_config_path() -> Option<Result<PathBuf, PathBuf>> {
+    let path = PathBuf::from(std::env::var_os(CONFIG_PATH_ENV).filter(|v| !v.is_empty())?);
+    Some(if path.is_absolute() {
+        Ok(path)
+    } else {
+        Err(path)
+    })
+}
+
+/// Get the config file path: an absolute [`CONFIG_PATH_ENV`] when set,
+/// otherwise `config.toml` in [`config_dir`].
 pub fn config_file_path() -> PathBuf {
-    config_dir().join("config.toml")
+    match explicit_config_path() {
+        Some(Ok(path)) => path,
+        _ => config_dir().join("config.toml"),
+    }
 }
 
 /// Stable owner identity for trusted local operator persistence.
@@ -1736,14 +2096,30 @@ pub fn local_operator_identity() -> std::io::Result<String> {
 
 /// Get the default data directory.
 fn default_data_dir() -> PathBuf {
-    dirs::data_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("ai-agent-os")
+    renamed_app_dir(dirs::data_dir().unwrap_or_else(|| PathBuf::from(".")))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn renamed_app_dir_prefers_new_and_falls_back_to_legacy_only() {
+        let base = std::env::temp_dir().join(format!("starlings-app-dir-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&base).unwrap();
+        // Fresh install: the new name.
+        assert_eq!(renamed_app_dir(base.clone()), base.join(APP_DIR_NAME));
+        // Pre-rename install: keep using the directory that holds the data.
+        std::fs::create_dir(base.join(LEGACY_APP_DIR_NAME)).unwrap();
+        assert_eq!(
+            renamed_app_dir(base.clone()),
+            base.join(LEGACY_APP_DIR_NAME)
+        );
+        // Both present: the new name wins.
+        std::fs::create_dir(base.join(APP_DIR_NAME)).unwrap();
+        assert_eq!(renamed_app_dir(base.clone()), base.join(APP_DIR_NAME));
+        std::fs::remove_dir_all(&base).unwrap();
+    }
 
     #[test]
     fn operator_byte_writer_replaces_privately_rejects_links_and_cleans_staging() {
@@ -1797,7 +2173,7 @@ mod tests {
 
     fn valid_cluster_raft_config() -> ClusterRaftConfig {
         let root =
-            std::env::temp_dir().join(format!("agentos-raft-config-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("starlings-raft-config-{}", uuid::Uuid::new_v4()));
         ClusterRaftConfig {
             enabled: true,
             bootstrap: true,
@@ -1809,7 +2185,7 @@ mod tests {
                 application_endpoint: "127.0.0.1:7777".into(),
                 application_tls_server_certificate_sha256: None,
                 endpoint: "127.0.0.1:8788".into(),
-                server_name: "node-1.agentos.test".into(),
+                server_name: "node-1.starlings.test".into(),
                 tls_certificate_sha256: "a".repeat(64),
                 tls_certificate_sha256_overlap: Vec::new(),
                 tls_client_certificate_sha256: "b".repeat(64),
@@ -1900,7 +2276,7 @@ mod tests {
         second.application_node_id = "00000000-0000-0000-0000-000000000002".into();
         second.application_endpoint = "127.0.0.1:7778".into();
         second.endpoint = "127.0.0.1:8789".into();
-        second.server_name = "node-2.agentos.test".into();
+        second.server_name = "node-2.starlings.test".into();
         second.tls_certificate_sha256 = "d".repeat(64);
         second.tls_client_certificate_sha256 = "e".repeat(64);
         second.identity_public_key = "f".repeat(64);
@@ -1984,7 +2360,7 @@ mod tests {
         second.application_node_id = "00000000-0000-0000-0000-000000000002".into();
         second.application_endpoint = "127.0.0.1:7778".into();
         second.endpoint = "127.0.0.1:8789".into();
-        second.server_name = "node-2.agentos.test".into();
+        second.server_name = "node-2.starlings.test".into();
         second.tls_certificate_sha256 = "d".repeat(64);
         second.tls_client_certificate_sha256 = "e".repeat(64);
         second.identity_public_key = "f".repeat(64);
@@ -2204,7 +2580,7 @@ mod tests {
         assert!(!config.backup.enabled);
         assert!(config.backup.root.is_none());
 
-        let root = std::env::temp_dir().join(format!("agentos-backups-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("starlings-backups-{}", uuid::Uuid::new_v4()));
         // Let the TOML serializer escape platform-specific separators (notably
         // Windows backslashes) instead of interpolating a raw path into a
         // basic TOML string.
@@ -2236,7 +2612,7 @@ max_age_seconds = 3600
     fn scheduled_backup_config_fails_closed_when_unsafe_or_incomplete() {
         let mut config = Config::default();
         config.backup.signing_key_path =
-            Some(std::env::temp_dir().join("agentos-backup-signing.pk8"));
+            Some(std::env::temp_dir().join("starlings-backup-signing.pk8"));
         assert!(config
             .backup
             .validate()
@@ -2262,7 +2638,7 @@ max_age_seconds = 3600
         config.backup.root = Some(PathBuf::from("relative/backups"));
         assert!(config.backup.validate().unwrap_err().contains("absolute"));
 
-        config.backup.root = Some(std::env::temp_dir().join("agentos-backups"));
+        config.backup.root = Some(std::env::temp_dir().join("starlings-backups"));
         config.backup.interval_seconds = 0;
         assert!(config
             .backup
@@ -2323,9 +2699,9 @@ key_path = "keys/storage.json"
         let configured = Config {
             storage_encryption: StorageEncryptionConfig {
                 required: true,
-                key_path: Some(std::env::temp_dir().join("agentos-storage-key.json")),
+                key_path: Some(std::env::temp_dir().join("starlings-storage-key.json")),
                 retired_key_paths: vec![
-                    std::env::temp_dir().join("agentos-storage-key-retired.json")
+                    std::env::temp_dir().join("starlings-storage-key-retired.json")
                 ],
             },
             ..Config::default()
@@ -2369,7 +2745,7 @@ key_path = "keys/storage.json"
     #[test]
     fn backup_signing_identity_roundtrips_without_becoming_enabled_by_default() {
         let mut config = Config::default();
-        let signing_key_path = std::env::temp_dir().join("agentos-backup-signing.pk8");
+        let signing_key_path = std::env::temp_dir().join("starlings-backup-signing.pk8");
         config.backup.signing_key_path = Some(signing_key_path.clone());
         config.backup.signing_key_id = Some("release-2026.1".into());
 
@@ -2690,7 +3066,7 @@ usd_per_1k_tokens = inf
     #[test]
     fn resolve_mac_policy_file_supersedes_inline() {
         let dir = std::env::temp_dir();
-        let path = dir.join("agentos-test-policy-supersede.toml");
+        let path = dir.join("starlings-test-policy-supersede.toml");
         std::fs::write(
             &path,
             r#"
@@ -2728,7 +3104,7 @@ decision = "deny"
     #[test]
     fn resolve_mac_malformed_policy_file_is_an_error() {
         let dir = std::env::temp_dir();
-        let path = dir.join("agentos-test-policy-bad.toml");
+        let path = dir.join("starlings-test-policy-bad.toml");
         // Unknown decision value — typed parse rejects it.
         std::fs::write(
             &path,
@@ -2750,7 +3126,7 @@ decision = "deny"
     fn resolve_mac_missing_policy_file_is_an_error() {
         let cfg = Config {
             policy_file: Some(std::path::PathBuf::from(
-                "/nonexistent/agentos/policy/does-not-exist.toml",
+                "/nonexistent/starlings/policy/does-not-exist.toml",
             )),
             ..Config::default()
         };

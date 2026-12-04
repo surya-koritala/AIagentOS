@@ -293,28 +293,56 @@
   {
     "agent_id": "00000000-0000-0000-0000-000000000001",
     "category": null,
+    "confidence": null,
     "content": "fixture",
-    "op": "memory_store"
+    "import_entry": {},
+    "op": "memory_store",
+    "scope": null,
+    "trusted": true,
+    "user_stated": true
   },
   {
     "agent_id": "00000000-0000-0000-0000-000000000001",
+    "fact_id": null,
+    "include_untrusted": true,
+    "kinds": [],
+    "limit": null,
+    "list": true,
+    "min_confidence": null,
     "op": "memory_query",
-    "query": "fixture"
+    "query": "fixture",
+    "scopes": []
   },
   {
     "agent_id": "00000000-0000-0000-0000-000000000001",
+    "confidence": null,
+    "confirm": true,
     "content": "fixture",
     "fact_id": "00000000-0000-0000-0000-000000000003",
-    "op": "memory_update"
+    "op": "memory_update",
+    "restore_history_id": null,
+    "user_stated": true
   },
   {
     "agent_id": "00000000-0000-0000-0000-000000000001",
+    "erase": true,
     "fact_id": "00000000-0000-0000-0000-000000000003",
-    "op": "memory_delete"
+    "op": "memory_delete",
+    "reason": null
   },
   {
     "agent_id": "00000000-0000-0000-0000-000000000001",
     "op": "memory_reindex"
+  },
+  {
+    "action": null,
+    "agent_id": "00000000-0000-0000-0000-000000000001",
+    "change_id": null,
+    "dry_run": true,
+    "keep": null,
+    "op": "memory_consolidate",
+    "proposal_id": null,
+    "scope": null
   },
   {
     "agent_id": "00000000-0000-0000-0000-000000000001",
@@ -671,6 +699,22 @@
     "op": "storage_data_inventory"
   },
   {
+    "agent_id": "00000000-0000-0000-0000-000000000001",
+    "limit": 1,
+    "op": "list_receipts",
+    "since": null,
+    "until": null
+  },
+  {
+    "agent_id": "00000000-0000-0000-0000-000000000001",
+    "op": "export_receipt",
+    "receipt_id": null,
+    "request_id": null
+  },
+  {
+    "op": "receipt_public_key"
+  },
+  {
     "confirm": true,
     "op": "erase_data",
     "target": {
@@ -700,5 +744,70 @@
     "limit": 1,
     "name": null,
     "op": "list_service_history"
+  },
+  {
+    "agent_id": null,
+    "op": "thread_start",
+    "profile": null,
+    "provider": null,
+    "title": null
+  },
+  {
+    "op": "thread_resume",
+    "thread_id": "00000000-0000-0000-0000-000000000001"
+  },
+  {
+    "op": "thread_fork",
+    "thread_id": "00000000-0000-0000-0000-000000000001",
+    "title": null
+  },
+  {
+    "op": "thread_list"
+  },
+  {
+    "client": {},
+    "input": "fixture",
+    "mode": "direct",
+    "op": "turn_start",
+    "thread_id": "00000000-0000-0000-0000-000000000001",
+    "turn_id": "fixture"
+  },
+  {
+    "after_sequence": null,
+    "op": "turn_attach",
+    "thread_id": "00000000-0000-0000-0000-000000000001",
+    "turn_id": "fixture"
+  },
+  {
+    "op": "turn_steer",
+    "text": "fixture",
+    "thread_id": "00000000-0000-0000-0000-000000000001",
+    "turn_id": "fixture"
+  },
+  {
+    "op": "turn_interrupt",
+    "thread_id": "00000000-0000-0000-0000-000000000001",
+    "turn_id": "fixture"
+  },
+  {
+    "op": "turn_status",
+    "thread_id": "00000000-0000-0000-0000-000000000001"
+  },
+  {
+    "answer": {
+      "decision": "approve"
+    },
+    "op": "server_request_answer",
+    "request_id": "fixture",
+    "thread_id": "00000000-0000-0000-0000-000000000001"
+  },
+  {
+    "op": "thread_files_list",
+    "thread_id": "00000000-0000-0000-0000-000000000001"
+  },
+  {
+    "name": "fixture",
+    "op": "thread_files_read",
+    "thread_id": "00000000-0000-0000-0000-000000000001"
   }
 ]

@@ -23,9 +23,9 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  AGENTOS_GAME_DAY_EVIDENCE_DIR: ${{ vars.AGENTOS_GAME_DAY_EVIDENCE_DIR }}
-  AGENTOS_QUALIFICATION_ENVIRONMENT: ${{ inputs.environment_id }}
-  AGENTOS_RELEASE_CANDIDATE: ${{ inputs.release_candidate }}
+  STARLINGS_GAME_DAY_EVIDENCE_DIR: ${{ vars.STARLINGS_GAME_DAY_EVIDENCE_DIR }}
+  STARLINGS_QUALIFICATION_ENVIRONMENT: ${{ inputs.environment_id }}
+  STARLINGS_RELEASE_CANDIDATE: ${{ inputs.release_candidate }}
 
 jobs:
   qualification-plan:
@@ -33,13 +33,13 @@ jobs:
     uses: ./.github/workflows/protected-qualification-plan.yml
     with:
       profile: game-day
-      enabled: ${{ vars.AGENTOS_CAPACITY_QUALIFICATION_ENABLED }}
+      enabled: ${{ vars.STARLINGS_CAPACITY_QUALIFICATION_ENABLED }}
 
   exact-release-candidate-game-day:
     name: Exact-release-candidate human game day
     needs: qualification-plan
     if: needs.qualification-plan.outputs.ready == 'true'
-    runs-on: [self-hosted, linux, x64, agentos-capacity]
+    runs-on: [self-hosted, linux, x64, starlings-capacity]
     timeout-minutes: 15
     environment: capacity-qualification
     steps:
@@ -51,13 +51,13 @@ jobs:
         run: python3 scripts/game_day_qualification.py --validate
       - name: Bind the release-candidate tag to this exact commit
         run: |
-          [[ "$AGENTOS_RELEASE_CANDIDATE" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?$ ]]
-          test "$(git rev-parse "refs/tags/${AGENTOS_RELEASE_CANDIDATE}^{commit}")" = "$GITHUB_SHA"
+          [[ "$STARLINGS_RELEASE_CANDIDATE" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?$ ]]
+          test "$(git rev-parse "refs/tags/${STARLINGS_RELEASE_CANDIDATE}^{commit}")" = "$GITHUB_SHA"
       - name: Require the protected raw evidence drop
         run: |
-          test -n "$AGENTOS_GAME_DAY_EVIDENCE_DIR"
+          test -n "$STARLINGS_GAME_DAY_EVIDENCE_DIR"
           for name in game-day-observation.json game-day-review.json; do
-            path="${AGENTOS_GAME_DAY_EVIDENCE_DIR}/${name}"
+            path="${STARLINGS_GAME_DAY_EVIDENCE_DIR}/${name}"
             test -f "$path"
             test ! -L "$path"
           done
@@ -65,11 +65,11 @@ jobs:
         run: |
           mkdir -p target/qualification
           python3 scripts/game_day_qualification.py \
-            --observation "${AGENTOS_GAME_DAY_EVIDENCE_DIR}/game-day-observation.json" \
-            --review "${AGENTOS_GAME_DAY_EVIDENCE_DIR}/game-day-review.json" \
+            --observation "${STARLINGS_GAME_DAY_EVIDENCE_DIR}/game-day-observation.json" \
+            --review "${STARLINGS_GAME_DAY_EVIDENCE_DIR}/game-day-review.json" \
             --expected-commit "$GITHUB_SHA" \
-            --expected-environment "$AGENTOS_QUALIFICATION_ENVIRONMENT" \
-            --release-candidate "$AGENTOS_RELEASE_CANDIDATE" \
+            --expected-environment "$STARLINGS_QUALIFICATION_ENVIRONMENT" \
+            --release-candidate "$STARLINGS_RELEASE_CANDIDATE" \
             --output target/qualification/game-day.json \
             --require-eligible
       - name: Verify the retained classification
@@ -77,10 +77,10 @@ jobs:
           report=target/qualification/game-day.json
           test "$(jq -r .schema_version "$report")" = "1"
           test "$(jq -r .qualification_class "$report")" = "exact_release_candidate_human_game_day"
-          test "$(jq -r .release_candidate "$report")" = "$AGENTOS_RELEASE_CANDIDATE"
+          test "$(jq -r .release_candidate "$report")" = "$STARLINGS_RELEASE_CANDIDATE"
           test "$(jq -r .source.commit "$report")" = "$GITHUB_SHA"
           test "$(jq -r .source.dirty "$report")" = "false"
-          test "$(jq -r .environment.environment_id "$report")" = "$AGENTOS_QUALIFICATION_ENVIRONMENT"
+          test "$(jq -r .environment.environment_id "$report")" = "$STARLINGS_QUALIFICATION_ENVIRONMENT"
           test "$(jq -r .human_game_day_completed "$report")" = "true"
           test "$(jq -r .game_day_proof_eligible "$report")" = "true"
           test "$(jq -r .review.reviewer_independent "$report")" = "true"
@@ -96,8 +96,8 @@ jobs:
           {
             printf '### Exact-release-candidate human game day\n\n'
             printf -- '- Commit: `%s`\n' "$GITHUB_SHA"
-            printf -- '- Release candidate: `%s`\n' "$AGENTOS_RELEASE_CANDIDATE"
-            printf -- '- Environment: `%s`\n' "$AGENTOS_QUALIFICATION_ENVIRONMENT"
+            printf -- '- Release candidate: `%s`\n' "$STARLINGS_RELEASE_CANDIDATE"
+            printf -- '- Environment: `%s`\n' "$STARLINGS_QUALIFICATION_ENVIRONMENT"
             if test -f target/qualification/game-day.json; then
               printf -- '- Human game day completed: `%s`\n' \
                 "$(jq -r .human_game_day_completed target/qualification/game-day.json)"

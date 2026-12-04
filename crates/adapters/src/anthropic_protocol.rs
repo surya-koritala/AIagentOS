@@ -41,6 +41,7 @@ fn parse_blocks(blocks: &[Value]) -> Result<(String, Vec<ToolCall>), ConnectorEr
                     id: id.to_string(),
                     name: name.to_string(),
                     arguments: block["input"].clone(),
+                    malformed: None,
                 });
             }
             Some("thinking") => {
@@ -62,6 +63,22 @@ fn parse_blocks(blocks: &[Value]) -> Result<(String, Vec<ToolCall>), ConnectorEr
         }
     }
     Ok((content, calls))
+}
+
+/// Image blocks for the attachments of `message` whose bytes the connector
+/// resolved (it does so only for models that report vision).
+fn image_blocks(message: &StandardMessage) -> Vec<Value> {
+    message
+        .attachments
+        .iter()
+        .filter_map(|part| {
+            let data = part.data.as_deref()?;
+            Some(json!({
+                "type": "image",
+                "source": {"type": "base64", "media_type": part.media_type, "data": data}
+            }))
+        })
+        .collect()
 }
 
 pub(super) fn request(
@@ -103,7 +120,14 @@ pub(super) fn request(
                 system.push(json!({"type": "text", "text": message.content}))
             }
             "user" if message.provider_metadata.is_none() => {
-                output.push(json!({"role": "user", "content": message.content}))
+                let images = image_blocks(message);
+                if images.is_empty() {
+                    output.push(json!({"role": "user", "content": message.content}))
+                } else {
+                    let mut blocks = vec![json!({"type": "text", "text": message.content})];
+                    blocks.extend(images);
+                    output.push(json!({"role": "user", "content": blocks}))
+                }
             }
             "assistant" => {
                 let blocks = if let Some(metadata) = &message.provider_metadata {
@@ -141,9 +165,16 @@ pub(super) fn request(
                 if !pending.remove(id) {
                     return Err(invalid("orphan or duplicate tool result"));
                 }
-                results.push(
-                    json!({"type": "tool_result", "tool_use_id": id, "content": message.content}),
-                );
+                let images = image_blocks(message);
+                if images.is_empty() {
+                    results.push(json!({"type": "tool_result", "tool_use_id": id, "content": message.content}));
+                } else {
+                    // A tool result may hold image blocks beside its text.
+                    let mut blocks = vec![json!({"type": "text", "text": message.content})];
+                    blocks.extend(images);
+                    results
+                        .push(json!({"type": "tool_result", "tool_use_id": id, "content": blocks}));
+                }
             }
             _ => return Err(invalid("unsupported standard message role")),
         }
@@ -171,6 +202,7 @@ struct Block {
     value: Value,
     arguments: String,
     closed: bool,
+    malformed: Option<MalformedToolArguments>,
 }
 
 pub(super) struct AnthropicStream {
@@ -264,6 +296,7 @@ impl crate::streaming::NativeSseProtocol for AnthropicStream {
                             value,
                             arguments: String::new(),
                             closed: false,
+                            malformed: None,
                         },
                     );
                 } else {
@@ -274,12 +307,13 @@ impl crate::streaming::NativeSseProtocol for AnthropicStream {
                         .ok_or_else(|| invalid("delta or stop has no open block"))?;
                     if kind == "content_block_stop" {
                         if block.value["type"] == "tool_use" && !block.arguments.is_empty() {
-                            let args: Value = serde_json::from_str(&block.arguments)
-                                .map_err(|_| invalid("malformed streamed tool arguments"))?;
-                            if !args.is_object() {
-                                return Err(invalid("tool arguments must be an object"));
-                            }
-                            block.value["input"] = args;
+                            // Streamed argument text is model output. Text
+                            // that is not a JSON object is flagged on the call
+                            // (with an empty, replayable input) so the executor
+                            // can report it back to the model.
+                            let decoded = ToolCall::from_raw_arguments("", "", &block.arguments);
+                            block.value["input"] = decoded.arguments;
+                            block.malformed = decoded.malformed;
                         }
                         parse_blocks(std::slice::from_ref(&block.value))?;
                         block.closed = true;
@@ -376,13 +410,20 @@ impl crate::streaming::NativeSseProtocol for AnthropicStream {
             ));
         }
         let mut values = Vec::with_capacity(self.blocks.len());
+        let mut malformed_calls = std::collections::HashMap::new();
         for (expected, (index, block)) in self.blocks.into_iter().enumerate() {
             if expected != index {
                 return Err(invalid("content block indexes are sparse"));
             }
+            if let (Some(malformed), Some(id)) = (block.malformed, block.value["id"].as_str()) {
+                malformed_calls.insert(id.to_string(), malformed);
+            }
             values.push(block.value);
         }
-        let (content, tool_calls) = parse_blocks(&values)?;
+        let (content, mut tool_calls) = parse_blocks(&values)?;
+        for call in &mut tool_calls {
+            call.malformed = malformed_calls.remove(&call.id);
+        }
         let usage = if self.usage.is_object() {
             LlmUsage::reported(
                 crate::json_usage_u32(&self.usage["input_tokens"]),

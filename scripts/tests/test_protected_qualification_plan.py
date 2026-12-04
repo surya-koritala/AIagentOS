@@ -23,52 +23,52 @@ COMMIT = "b" * 40
 WORKFLOW_PROFILES = {
     "capacity-qualification.yml": (
         "capacity-baseline",
-        "AGENTOS_CAPACITY_QUALIFICATION_ENABLED",
+        "STARLINGS_CAPACITY_QUALIFICATION_ENABLED",
         "deterministic-baseline",
     ),
     "resource-soak-qualification.yml": (
         "resource-soak",
-        "AGENTOS_CAPACITY_QUALIFICATION_ENABLED",
+        "STARLINGS_CAPACITY_QUALIFICATION_ENABLED",
         "target-resource-soak",
     ),
     "target-remote-backup-qualification.yml": (
         "target-remote-backup",
-        "AGENTOS_CAPACITY_QUALIFICATION_ENABLED",
+        "STARLINGS_CAPACITY_QUALIFICATION_ENABLED",
         "exact-release-candidate-target-recovery",
     ),
     "release-slo-qualification.yml": (
         "release-slo",
-        "AGENTOS_CAPACITY_QUALIFICATION_ENABLED",
+        "STARLINGS_CAPACITY_QUALIFICATION_ENABLED",
         "exact-release-candidate-slo",
     ),
     "game-day-qualification.yml": (
         "game-day",
-        "AGENTOS_CAPACITY_QUALIFICATION_ENABLED",
+        "STARLINGS_CAPACITY_QUALIFICATION_ENABLED",
         "exact-release-candidate-game-day",
     ),
     "phase1-promotion-qualification.yml": (
         "phase1-promotion",
-        "AGENTOS_CAPACITY_QUALIFICATION_ENABLED",
+        "STARLINGS_CAPACITY_QUALIFICATION_ENABLED",
         "exact-release-candidate-promotion",
     ),
     "phase1-independent-review.yml": (
         "phase1-independent-review",
-        "AGENTOS_PHASE1_REVIEW_ENABLED",
+        "STARLINGS_PHASE1_REVIEW_ENABLED",
         "authenticated-independent-review",
     ),
     "on-device-qualification.yml": (
         "on-device",
-        "AGENTOS_MODEL_QUALIFICATION_ENABLED",
+        "STARLINGS_MODEL_QUALIFICATION_ENABLED",
         "exact-release-candidate",
     ),
     "storage-profile-qualification.yml": (
         "storage-profile",
-        "AGENTOS_DESTRUCTIVE_STORAGE_QUALIFICATION_ENABLED",
+        "STARLINGS_DESTRUCTIVE_STORAGE_QUALIFICATION_ENABLED",
         "exact-release-candidate-destructive-storage",
     ),
     "external-deletion-qualification.yml": (
         "external-deletion",
-        "AGENTOS_EXTERNAL_DATA_QUALIFICATION_ENABLED",
+        "STARLINGS_EXTERNAL_DATA_QUALIFICATION_ENABLED",
         "exact-release-candidate-external-deletion",
     ),
 }
@@ -93,7 +93,7 @@ class ProtectedQualificationPlanTests(unittest.TestCase):
         self.assertTrue(report["configuration"]["enable_value_valid"])
         self.assertFalse(report["infrastructure_verified"])
         self.assertFalse(report["production_claim_allowed"])
-        self.assertIn("AGENTOS_CAPACITY_QUALIFICATION_ENABLED", report["reason"])
+        self.assertIn("STARLINGS_CAPACITY_QUALIFICATION_ENABLED", report["reason"])
 
     def test_enabled_profile_is_only_dispatch_ready(self):
         report = build_plan("on-device", "true", COMMIT)
@@ -103,8 +103,8 @@ class ProtectedQualificationPlanTests(unittest.TestCase):
         self.assertFalse(report["infrastructure_verified"])
         self.assertFalse(report["production_claim_allowed"])
         self.assertEqual(report["required_environment"], "model-qualification")
-        self.assertIn("agentos-model", report["required_runner_labels"])
-        self.assertIn("AGENTOS_GGUF_MODEL", report["required_variables"])
+        self.assertIn("starlings-model", report["required_runner_labels"])
+        self.assertIn("STARLINGS_GGUF_MODEL", report["required_variables"])
         self.assertIn("must still prove", report["reason"])
 
     def test_enablement_is_exact_and_fail_closed(self):
@@ -189,7 +189,7 @@ class ProtectedQualificationPlanTests(unittest.TestCase):
             "  exact-release-candidate-target-recovery:", 1
         )[1]
         self.assertIn(
-            "AWS_ACCESS_KEY_ID: ${{ secrets.AGENTOS_TARGET_REMOTE_ACCESS_KEY_ID }}",
+            "AWS_ACCESS_KEY_ID: ${{ secrets.STARLINGS_TARGET_REMOTE_ACCESS_KEY_ID }}",
             protected_job,
         )
 

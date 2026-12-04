@@ -22,7 +22,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
-  AGENTOS_QUALIFICATION_ENVIRONMENT: ${{ inputs.environment_id }}
+  STARLINGS_QUALIFICATION_ENVIRONMENT: ${{ inputs.environment_id }}
 
 jobs:
   qualification-plan:
@@ -30,13 +30,13 @@ jobs:
     uses: ./.github/workflows/protected-qualification-plan.yml
     with:
       profile: capacity-baseline
-      enabled: ${{ vars.AGENTOS_CAPACITY_QUALIFICATION_ENABLED }}
+      enabled: ${{ vars.STARLINGS_CAPACITY_QUALIFICATION_ENABLED }}
 
   deterministic-baseline:
     name: Exact-commit release workload baseline
     needs: qualification-plan
     if: needs.qualification-plan.outputs.ready == 'true'
-    runs-on: [self-hosted, linux, x64, agentos-capacity]
+    runs-on: [self-hosted, linux, x64, starlings-capacity]
     timeout-minutes: 120
     environment: capacity-qualification
     steps:
@@ -112,7 +112,7 @@ jobs:
           {
             printf '### Deterministic capacity baseline\n\n'
             printf -- '- Commit: `%s`\n' "$GITHUB_SHA"
-            printf -- '- Environment: `%s`\n' "$AGENTOS_QUALIFICATION_ENVIRONMENT"
+            printf -- '- Environment: `%s`\n' "$STARLINGS_QUALIFICATION_ENVIRONMENT"
             if test -f target/qualification/capacity-baseline.json; then
               printf -- '- Passed: `%s`\n' \
                 "$(jq -r .passed target/qualification/capacity-baseline.json)"

@@ -1,4 +1,4 @@
-//! Backend client for the AI Agent OS desktop application.
+//! Backend client for the Starlings desktop application.
 //!
 //! The desktop UI is a client of the public syscall service. Even though the
 //! packaged application hosts its kernel in the same process, it reaches that
@@ -10,7 +10,9 @@ use std::sync::Arc;
 #[cfg(feature = "desktop-shell")]
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use agent_sdk::{
+use kernel::{syscall_gate::GateStats, syscall_server::SyscallServer, AgentKernelImpl};
+use serde::Serialize;
+use starlings_sdk::{
     AgentEnforcementInfo, ClusterCertificateRolloutAudit, ClusterMembershipAudit,
     ConnectionProfile, GenerationCheckpointSummary, InstalledPackage, KernelClient,
     LifecycleResult, MessageResult, MessageStreamEvent, NodeControlAudit, OperatorAgentSnapshot,
@@ -18,8 +20,6 @@ use agent_sdk::{
     OperatorTunable, OperatorTunableAudit, ProviderSummary, SdkError, ServiceHistoryEntry,
     ServiceRuntimeInfo,
 };
-use kernel::{syscall_gate::GateStats, syscall_server::SyscallServer, AgentKernelImpl};
-use serde::Serialize;
 use tokio::sync::Mutex;
 
 #[cfg(feature = "desktop-shell")]
@@ -612,6 +612,123 @@ impl DesktopClient {
             .await
     }
 
+    /// Run one conversation turn on the dedicated stream connection and
+    /// forward every item, server requests included (as `server_request`
+    /// items). The thread is started on the agent first (idempotent) over
+    /// the control connection. The desktop declares that it answers
+    /// questions, tool approvals and plan approvals; answers go through
+    /// [`answer_server_request`](Self::answer_server_request).
+    pub async fn run_turn<F>(
+        &self,
+        agent_id: impl Into<String>,
+        turn_id: impl Into<String>,
+        input: impl Into<String>,
+        mode: starlings_sdk::TurnMode,
+        mut on_item: F,
+    ) -> Result<starlings_sdk::TurnOutcome, SdkError>
+    where
+        F: FnMut(&starlings_sdk::TurnItem),
+    {
+        let agent_id = agent_id.into();
+        self.cancellation
+            .lock()
+            .await
+            .thread_start(starlings_sdk::ThreadStartOptions {
+                agent_id: Some(agent_id.clone()),
+                ..starlings_sdk::ThreadStartOptions::default()
+            })
+            .await?;
+        let options = starlings_sdk::TurnOptions::interactive()
+            .with_mode(mode)
+            .with_turn_id(turn_id);
+        self.stream
+            .lock()
+            .await
+            .run_turn(agent_id, input, options, move |_, event| match event {
+                starlings_sdk::TurnEvent::Item(item) => on_item(item),
+                starlings_sdk::TurnEvent::Request(request) => {
+                    on_item(&starlings_sdk::TurnItem::ServerRequest {
+                        request: request.clone(),
+                    })
+                }
+            })
+            .await
+    }
+
+    /// Answer a server request of a running turn. Returns how it resolved.
+    pub async fn answer_server_request(
+        &self,
+        thread_id: impl Into<String>,
+        request_id: impl Into<String>,
+        answer: starlings_sdk::ServerRequestAnswer,
+    ) -> Result<String, SdkError> {
+        self.cancellation
+            .lock()
+            .await
+            .answer_server_request(thread_id, request_id, answer)
+            .await
+    }
+
+    /// Queue a user message for the running direct turn.
+    pub async fn steer_turn(
+        &self,
+        thread_id: impl Into<String>,
+        turn_id: impl Into<String>,
+        text: impl Into<String>,
+    ) -> Result<bool, SdkError> {
+        self.cancellation
+            .lock()
+            .await
+            .turn_steer(thread_id, turn_id, text)
+            .await
+    }
+
+    /// Stop the running or waiting turn.
+    pub async fn interrupt_turn(
+        &self,
+        thread_id: impl Into<String>,
+        turn_id: impl Into<String>,
+    ) -> Result<bool, SdkError> {
+        self.cancellation
+            .lock()
+            .await
+            .turn_interrupt(thread_id, turn_id)
+            .await
+    }
+
+    /// The thread, its current turn and its pending server requests.
+    pub async fn thread(
+        &self,
+        thread_id: impl Into<String>,
+    ) -> Result<starlings_sdk::ThreadInfo, SdkError> {
+        self.cancellation
+            .lock()
+            .await
+            .thread_resume(thread_id)
+            .await
+    }
+
+    /// The thread's session documents (brief, plan, findings, …).
+    pub async fn thread_files(
+        &self,
+        thread_id: impl Into<String>,
+    ) -> Result<Vec<starlings_sdk::ThreadFile>, SdkError> {
+        self.cancellation.lock().await.thread_files(thread_id).await
+    }
+
+    /// One session document.
+    pub async fn thread_file(
+        &self,
+        thread_id: impl Into<String>,
+        name: impl Into<String>,
+    ) -> Result<(starlings_sdk::ThreadFile, String), SdkError> {
+        self.cancellation
+            .lock()
+            .await
+            .thread_file(thread_id, name)
+            .await
+    }
+
     pub async fn pause_agent(&self, agent_id: impl Into<String>) -> Result<(), SdkError> {
         self.inner
             .lock()
@@ -932,10 +1049,39 @@ impl Drop for DesktopUpdateInstallGuard<'_> {
     }
 }
 
+/// What the desktop app can do, for the parity matrix (`docs/PARITY.md`).
+pub fn surface_capabilities() -> starlings_sdk::parity::SurfaceCapabilities {
+    use starlings_sdk::parity::{Feature, Support, SurfaceCapabilities, UnbuiltReasons};
+    const NOT_WIRED: &str = "the Rust commands and event forwarding exist, but the desktop shell was not compiled where they were written and the Svelte UI does not call them yet";
+    SurfaceCapabilities::new(
+        "desktop",
+        "tauri-app",
+        "the Tauri app; only `DesktopClient` (the library half) is compiled and tested in the default workspace run",
+    )
+    .with(Feature::Streaming, Support::Partial(NOT_WIRED))
+    .with(Feature::Interrupt, Support::Partial(NOT_WIRED))
+    .with(Feature::Steering, Support::Partial(NOT_WIRED))
+    .with(Feature::UserQuestions, Support::Partial(NOT_WIRED))
+    .with(Feature::ToolApprovals, Support::Partial(NOT_WIRED))
+    .with(Feature::PlanMode, Support::Partial(NOT_WIRED))
+    .with(
+        Feature::SubagentVisibility,
+        Support::Partial("sub-agent items are forwarded as turn events; no view renders them yet"),
+    )
+    .with(
+        Feature::MemoryCommands,
+        Support::Pending("no memory commands in the desktop backend"),
+    )
+    .with(
+        Feature::Receipts,
+        Support::Partial("a turn's receipt id is returned to the UI; there is no list or verify view"),
+    )
+    .with_unbuilt(UnbuiltReasons::WAITING_ON_PROTOCOL)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use agent_sdk::{PackageArchive, PackagePayload, PackageSigningKey};
     use kernel::auth::Role;
     use kernel::connector::{
         LlmProviderAdapter, LlmRequestOptions, LlmResponse, LlmSession, ProviderCapabilities,
@@ -946,6 +1092,7 @@ mod tests {
         ServiceDef, ServicePolicyConfig, ServiceType,
     };
     use kernel::{ConnectorError, ProviderId};
+    use starlings_sdk::{PackageArchive, PackagePayload, PackageSigningKey};
 
     struct BlockingStreamAdapter {
         id: ProviderId,
@@ -1163,7 +1310,7 @@ mod tests {
             .generation;
         control
             .set_node_availability(
-                agent_sdk::NodeAvailability::Draining,
+                starlings_sdk::NodeAvailability::Draining,
                 generation,
                 "desktop system-audit regression",
             )
@@ -1182,7 +1329,7 @@ mod tests {
             .await
             .expect("bounded system audit over public wire");
         assert!(view.node_control.iter().any(|entry| {
-            entry.current == agent_sdk::NodeAvailability::Draining
+            entry.current == starlings_sdk::NodeAvailability::Draining
                 && entry.reason == "desktop system-audit regression"
         }));
         assert!(view.cluster_membership.is_some());
@@ -1205,7 +1352,7 @@ mod tests {
             .expect_err("tenant admin cannot read global system audit");
         assert_eq!(
             denied.wire_code(),
-            Some(agent_sdk::WireErrorCode::AuthorizationDenied)
+            Some(starlings_sdk::WireErrorCode::AuthorizationDenied)
         );
         server_task.abort();
     }
@@ -1276,7 +1423,10 @@ mod tests {
             .expect("stream cancellation timeout")
             .expect("stream task")
             .expect_err("cancelled stream must fail");
-        assert_eq!(error.wire_code(), Some(agent_sdk::WireErrorCode::Cancelled));
+        assert_eq!(
+            error.wire_code(),
+            Some(starlings_sdk::WireErrorCode::Cancelled)
+        );
         assert!(!client
             .cancel_request("desktop-request", &agent_id)
             .await
@@ -1328,7 +1478,7 @@ mod tests {
             .expect_err("tenant admin cannot control system services");
         assert_eq!(
             denied.wire_code(),
-            Some(agent_sdk::WireErrorCode::AuthorizationDenied)
+            Some(starlings_sdk::WireErrorCode::AuthorizationDenied)
         );
 
         let started = client
@@ -1413,7 +1563,7 @@ mod tests {
             .expect_err("tenant admin cannot mutate system tunables");
         assert_eq!(
             denied.wire_code(),
-            Some(agent_sdk::WireErrorCode::AuthorizationDenied)
+            Some(starlings_sdk::WireErrorCode::AuthorizationDenied)
         );
 
         let changed = client

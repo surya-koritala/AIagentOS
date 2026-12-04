@@ -1,6 +1,6 @@
 # Policy authoring
 
-AI Agent OS governs what an agent may do through a Mandatory Access Control
+Starlings governs what an agent may do through a Mandatory Access Control
 (MAC) layer in the syscall gate — the same load-bearing chokepoint every tool
 call passes through (see [ARCHITECTURE.md](ARCHITECTURE.md) and the syscall-gate
 section of the project [CLAUDE.md](../CLAUDE.md)). This document describes the
@@ -9,11 +9,11 @@ that policy without editing Rust.
 
 The Linux analogue is SELinux: you author a policy module, a tool validates it
 (`checkpolicy`), and another explains decisions (`sesearch` / `audit2why`). Here
-the policy is a TOML document, `agentctl policy-validate` checks it, and
-`agentctl policy-explain` answers "would this be allowed, and which rule
+the policy is a TOML document, `starlingsctl policy-validate` checks it, and
+`starlingsctl policy-explain` answers "would this be allowed, and which rule
 decides?". Both commands are bounded, offline, and emit JSON for automation.
-The embedded `agent` developer shell retains human-oriented `agent policy
-validate` / `agent policy explain` aliases, but `agentctl` is the canonical
+The embedded `starlings` developer shell retains human-oriented `starlings policy
+validate` / `starlings policy explain` aliases, but `starlingsctl` is the canonical
 operator surface.
 
 ## The document format
@@ -60,7 +60,7 @@ decision = "audit"                # allowed, but recorded in the audit log
 | `enforcing` | `true` enforces decisions. `false` is an explicit local-operator permissive mode: everything is allowed and decisions remain available for logging. Validation and startup make this mode noisy. |
 | `default` | The decision when **no** rule matches. Declared explicitly so fallthrough is never a guess. |
 | `[[rule]].subject` | The agent's security label. CLI/kernel agents are labelled `profile:<name>` where `<name>` is `read-only` / `standard` / `elevated` / `full-access`. `*` matches any subject. |
-| `[[rule]].action` | A canonical declaration label: `read`, `write`, `delete`, `net`, `exec`, `ipc`, `browser`, `credential`, `package-install`, or `*`. These labels are generated from `SecurityAction`; use `exec`, not provider-operation names such as `execute` or `launch`. |
+| `[[rule]].action` | A canonical declaration label: `read`, `write`, `delete`, `net`, `exec`, `ipc`, `browser`, `desktop`, `credential`, `package-install`, or `*`. These labels are generated from `SecurityAction`; use `exec`, not provider-operation names such as `execute` or `launch`. |
 | `[[rule]].object` | Either a resource **label** (matched exactly, like SELinux types) **or** a path/URL **glob** matched against the raw resource. `*` matches any object. |
 | `[[rule]].decision` | `allow`, `deny`, or `audit`. A misspelling is a parse error, not a silent deny. |
 | `[[rule]].name` / `.description` | Documentation only; `name` is surfaced by `explain`. |
@@ -92,7 +92,7 @@ matches, `default` decides. Because matching is first-match-wins:
 ## Validating a policy
 
 ```bash
-agentctl policy-validate path/to/policy.toml
+starlingsctl policy-validate path/to/policy.toml
 ```
 
 Prints a machine-readable report with the document version, mode, explicit
@@ -140,7 +140,7 @@ accidentally making an unrelated tool appear covered.
 ## Explaining a decision (dry-run)
 
 ```bash
-agentctl policy-explain path/to/policy.toml \
+starlingsctl policy-explain path/to/policy.toml \
   --subject profile:read-only --action read --object /home/u/notes
 ```
 
@@ -170,7 +170,7 @@ default decided:
 Point the kernel at a policy file from its config (`config.toml`):
 
 ```toml
-policy_file = "/etc/agent-os/policy.toml"
+policy_file = "/etc/starlings/policy.toml"
 ```
 
 When `policy_file` is set it is the **source of truth** and supersedes the

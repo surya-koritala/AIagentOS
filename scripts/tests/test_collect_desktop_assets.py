@@ -13,7 +13,7 @@ class DesktopCollectionTests(unittest.TestCase):
         bundle = root / platform / "bundle"
         bundle.mkdir(parents=True)
         for suffix in FORMATS[platform]:
-            asset = bundle / f"AI Agent OS_1.2.3{suffix}"
+            asset = bundle / f"Starlings_1.2.3{suffix}"
             asset.write_bytes(f"{platform}:{suffix}".encode())
             if suffix not in UNSIGNED_FORMATS:
                 Path(f"{asset}.sig").write_bytes(b"signature fixture")

@@ -379,16 +379,16 @@ class GameDayQualificationTests(unittest.TestCase):
             root / ".github/workflows/game-day-qualification.yml"
         ).read_text(encoding="utf-8")
         self.assertIn(
-            "runs-on: [self-hosted, linux, x64, agentos-capacity]", workflow
+            "runs-on: [self-hosted, linux, x64, starlings-capacity]", workflow
         )
-        self.assertIn('refs/tags/${AGENTOS_RELEASE_CANDIDATE}^{commit}', workflow)
+        self.assertIn('refs/tags/${STARLINGS_RELEASE_CANDIDATE}^{commit}', workflow)
         self.assertIn("game-day-observation.json", workflow)
         self.assertIn("game-day-review.json", workflow)
         self.assertIn("--require-eligible", workflow)
         self.assertIn('test ! -L "$path"', workflow)
         self.assertIn("path: target/qualification/game-day.json", workflow)
         self.assertNotIn(
-            "path: ${AGENTOS_GAME_DAY_EVIDENCE_DIR}",
+            "path: ${STARLINGS_GAME_DAY_EVIDENCE_DIR}",
             workflow,
         )
 

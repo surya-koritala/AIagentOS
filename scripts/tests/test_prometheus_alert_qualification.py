@@ -29,13 +29,13 @@ class PrometheusAlertQualificationTests(unittest.TestCase):
     def test_cross_state_queue_comparisons_declare_vector_matching(self):
         rules = RULES.read_text()
         self.assertIn(
-            'agentos_turn_admission{state="waiting"} > ignoring(state) '
-            'agentos_turn_admission{state="capacity"}',
+            'starlings_turn_admission{state="waiting"} > ignoring(state) '
+            'starlings_turn_admission{state="capacity"}',
             rules,
         )
         self.assertIn(
-            'agentos_llm_cores{state="waiting"} > ignoring(state) '
-            'agentos_llm_cores{state="capacity"}',
+            'starlings_llm_cores{state="waiting"} > ignoring(state) '
+            'starlings_llm_cores{state="capacity"}',
             rules,
         )
 

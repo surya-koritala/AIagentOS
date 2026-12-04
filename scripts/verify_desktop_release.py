@@ -164,7 +164,7 @@ def validate(root: Path, tag: str | None = None) -> list[str]:
                 failures.append("tauri.conf.json updater public key has an invalid envelope")
 
     expected_endpoint = (
-        "https://github.com/surya-koritala/AIagentOS/"
+        "https://github.com/surya-koritala/starlings/"
         "releases/latest/download/latest.json"
     )
     endpoints = updater.get("endpoints")

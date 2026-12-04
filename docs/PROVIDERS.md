@@ -1,7 +1,7 @@
 # Provider and memory qualification
 
 This document is the evidence contract for
-[issue #120](https://github.com/surya-koritala/AIagentOS/issues/120). It
+[issue #120](https://github.com/surya-koritala/starlings/issues/120). It
 distinguishes code, deterministic fixtures, and live service evidence:
 
 - **Fixture** means a checked-in test against a local HTTP mock.
@@ -32,17 +32,252 @@ plaintext tool shim is separate.
 | Hugging Face text generation (default) | Yes | No; bounded non-streaming fallback | No / no; explicit governed shim or reject | Estimated input/output bytes; not provider-reported | Yes / yes | Unsupported | Configured legacy model endpoint | **Not run** |
 | Hugging Face chat router (opt-in) | Yes | Yes, SSE | Yes / yes; selected model/provider must support functions | Prompt, completion, cached when supplied | Yes / yes | Unsupported | Configured router endpoint and model:provider | **Not run** |
 | vLLM | Yes | Yes, SSE | Yes / yes | Prompt, completion, cached when present | Yes / yes | Unsupported | Configured model; OpenAI-compatible v1 | **Not run** |
-| Ollama | Yes | Yes, NDJSON | Yes / yes | Prompt/eval counts when present | Yes / yes | Unsupported | Configured endpoint and model | **Not run** |
+| Ollama | Yes | Yes, NDJSON | Yes / yes | Prompt/eval counts when present | Yes / yes | Vision flag from `/api/show`; no image content in the message contract | Configured endpoint and model; `/api/tags` + `/api/show` discovery | **Not run** |
+| OpenAI-compatible (generic), and the `glyd`, `openrouter`, `llamacpp` presets | Yes | Yes, SSE | Yes / yes, or a fallback tier per model | Prompt, completion, cached when present | Yes / yes | Vision flag where the listing reports it; no image content in the message contract | Configured endpoint and model; `GET {base}/models` discovery | **Not run** |
 | Candle/GGUF | Controlled decoder/drain fixtures; gated real-model test | Yes, token decode | No / no | Generated-token count; no input usage | Cooperative decode cancellation / wall timeout | Unsupported | CPU, quantized Llama-family GGUF; Simple, ChatML, or Llama 3 template | **Not run** |
 
-No adapter currently advertises vision, audio, or a supported model-discovery
-API. Those fields default to false, so callers cannot infer support from a
-provider name.
+No adapter advertises audio. The OpenAI-compatible adapter (and its presets),
+vLLM and Ollama implement model discovery and report per-model capabilities,
+including a `vision` flag where the server's listing says the model reads
+images; `StandardMessage` still carries text only, so the flag is information,
+not a working image path. Every other field defaults to false, so callers
+cannot infer support from a provider name. See
+[Capability-aware model routing](#capability-aware-model-routing).
 
 A green nightly run with an empty provider set retains a dated `not_run` plan
 and skips live contracts. It verifies fixture contracts only; it is not live
 provider evidence and never permits a production claim. Invalid provider sets
 fail, and every explicitly selected live provider must still report `passed`.
+
+## Capability-aware model routing
+
+Starlings is provider-neutral. Every provider below is reached over HTTP
+through the same adapter trait, and nothing in the kernel depends on any one
+of them. **No preset in this section has been exercised against a live server
+in this change**: everything described here is verified with local HTTP mocks
+(wiremock) built from each server's documented payloads. Treat field names and
+defaults as "implemented to the documentation", not "observed in production".
+
+### Providers and presets
+
+`llm_provider = "openai-compatible"` talks to any server that implements the
+OpenAI chat-completions API. The presets are the same adapter with a default
+address and starting capabilities filled in; they link no vendor code.
+
+| `llm_provider` | Default address | API key | Starts with | Notes |
+|---|---|---|---|---|
+| `openai-compatible` | none: set `base_url` (or `OPENAI_COMPATIBLE_BASE_URL`) | optional: `api_keys."openai-compatible"`, the variable named by `api_key_env`, or `OPENAI_COMPATIBLE_API_KEY` | native tools, streaming | Loopback addresses are treated as local for failover routing, anything else as cloud |
+| `glyd` | `http://127.0.0.1:8000/v1` (`GLYD_BASE_URL`) | optional: `GLYD_API_KEY` | native tools, JSON-schema output, forced tool choice, reasoning content | Local `glyd serve`. If nothing is listening, the error says so and how to start it |
+| `openrouter` | `https://openrouter.ai/api/v1` (`OPENROUTER_BASE_URL`) | required: `OPENROUTER_API_KEY` | native tools; per-model values from its listing | Cloud |
+| `llamacpp` | `http://127.0.0.1:8080/v1` (`LLAMACPP_BASE_URL`) | optional: `LLAMACPP_API_KEY` | native tools, JSON-schema output | Also reads `/props` for the context the server was started with |
+| `vllm` | `http://localhost:8000/v1` (`VLLM_BASE_URL`) | optional: `VLLM_API_KEY` | native tools, JSON-schema output | Unchanged adapter; now also discovers models and honours `base_url` |
+| `local` | `http://localhost:11434` (`api_keys.local`) | none | native tools, JSON-schema output | Ollama. A configured `context_window` is sent as `num_ctx` |
+
+`[provider] base_url` takes precedence over the environment variable, which
+takes precedence over the default. The other providers (`azure-openai`,
+`openai`, `anthropic`, `groq`, `deepseek`, `gemini`, `huggingface`,
+`on-device`) are configured as before.
+
+```toml
+llm_provider = "glyd"
+default_model = "Qwen/Qwen3.5-9B:linnet"
+
+[provider]
+# base_url = "http://127.0.0.1:8001/v1"   # if the server reported another port
+# api_key_env = "MY_GATEWAY_KEY"           # name of the variable, never the key
+tool_mode = "auto"                         # auto | native | json-schema | prompt
+max_offered_tools = 25                     # 0 = no limit
+context_bytes_per_token = 3                # 1..8; see "The context window is used"
+# core_tools = ["read_file", "write_file", "edit_file", "run_command"]
+
+[provider.capabilities]                    # every key optional; these always win
+# context_window = 8192
+# max_output_tokens = 2048
+# tool_calls = false
+# json_schema_output = true
+# forced_tool_choice = false
+# vision = false
+# reasoning_content = true
+```
+
+When the `glyd` preset cannot connect, the error is, for example:
+
+```text
+the local Glyd server is not running at http://127.0.0.1:8000/v1. Start it with
+`glyd serve <MODEL>` (for example `glyd serve Qwen/Qwen3.5-9B:linnet`). It listens
+on 127.0.0.1:8000, or the next free port up to 8020 when 8000 is busy; if it
+reports another port, set `base_url` under `[provider]`
+```
+
+The address and command come from Glyd's own API notes. The message is only
+used when the connection is refused; an HTTP error from a running server is
+reported as that error.
+
+### How capabilities are discovered and overridden
+
+Capabilities are tracked per model (`ModelInfo { id, context_window,
+capabilities, source }`), not only per adapter. The effective value of each
+field is the first of:
+
+1. **Configured**: a key under `[provider.capabilities]`. The kernel applies
+   these to every adapter, including ones with no discovery.
+2. **Discovered**: what the provider's model listing reports.
+3. **Default**: what the adapter assumes for its API family.
+
+`source` records which layer supplied the model's values (`configured`,
+`discovered` or `default`). Discovery runs when an agent's session is opened
+(an OpenAI-compatible adapter keeps the first successful listing for later
+sessions; `starlings models` always asks again), is bounded to five seconds,
+and is never fatal: a missing, failing, slow or
+malformed listing falls back to configured and default values and is logged.
+
+| Endpoint | Request | Context window read from | Other fields read |
+|---|---|---|---|
+| vLLM | `GET {base}/models` | `max_model_len` | |
+| Glyd | `GET {base}/models` | `max_model_len` | |
+| llama.cpp | `GET {base}/models`, then `GET /props` | `/props` `default_generation_settings.n_ctx` (the running context); else `meta.n_ctx_train` (the training window) | |
+| OpenRouter | `GET {base}/models` | `context_length`, else `top_provider.context_length` | `top_provider.max_completion_tokens`; `supported_parameters` (`tools`, `structured_outputs`, `reasoning`); `architecture.input_modalities` (`image`) |
+| Other gateways | `GET {base}/models` | `context_window`, `max_context_length`, `n_ctx` | `max_output_tokens`, `max_completion_tokens`, `capabilities` |
+| Ollama | `GET /api/tags`, then `POST /api/show` per model (first 32, plus the configured one) | the Modelfile's `num_ctx` parameter; else `model_info."<arch>.context_length"` | `capabilities` (`tools`, `vision`, `thinking`) |
+
+The listing may be an OpenAI envelope (`{"data": [...]}`), `{"models": [...]}`
+or a bare array; numbers may be JSON numbers or decimal strings. A model the
+server does not list (an alias, or a path) is still described, from configured
+and default values.
+
+Ollama caveat: when no `num_ctx` is set in the Modelfile, the discovered value
+is the most the model can take, while the runner loads it with its own smaller
+default. Set `context_window` under `[provider.capabilities]` to make both
+sides agree: Starlings then sends that value as `num_ctx` on every request and
+budgets against it.
+
+`starlings models` prints what the configured provider reports, without
+booting a kernel:
+
+```text
+$ starlings models
+Provider: Glyd (glyd)
+Model:    Qwen/Qwen3.5-9B:linnet
+Tools:    native tier
+
+  MODEL                     CONTEXT   OUTPUT  TOOLS  SCHEMA  VISION  REASONING  SOURCE
+* Qwen/Qwen3.5-9B:linnet       4096        -  yes    yes     no      yes        discovered
+```
+
+`--json` prints the same listing as JSON, and `--config <file>` reads another
+configuration file. If discovery fails the command still succeeds, shows the
+configured model with configured and default values, and says why discovery
+failed. (The sample above is the format produced against a mock listing.)
+
+### The context window is used
+
+When the model's context window is known and the agent's context budget
+(`budgets.max_context_tokens`, default 65536; unbounded in the interactive
+`starlings` CLI) does not fit in it, the budget is clamped. The executor's
+existing paging (`compact_to_token_budget`) then evicts old turns itself,
+instead of the server silently truncating the prompt or refusing it. The clamp
+is logged as a warning and recorded in the agent's activity log as
+`context_budget_clamped` with the model, window, configured budget, resulting
+budget, conversion ratio and source. An unknown window changes nothing.
+
+The clamped budget is computed in two steps:
+
+1. Prompt tokens = window minus the completion allowance
+   (`budgets.max_output_tokens_per_request`, default 4096, at most half the
+   window).
+2. Budget = prompt tokens x `context_bytes_per_token` (default 3).
+
+The second step exists because the executor does not tokenize. It measures a
+prompt by its serialized bytes and counts every byte as one token, which is a
+safe upper bound but roughly three to four times the real count for English,
+code and JSON. `context_bytes_per_token` is the assumed average used to
+express a window given in tokens in that unit:
+
+| `context_bytes_per_token` | Effect |
+|---|---|
+| `1` | The prompt can never overrun the window, but only about a quarter of it is used |
+| `3` (default) | Ordinary text fits; unusually dense text (long runs of digits or hex, base64, some non-Latin scripts) can exceed the window and is then truncated or refused by the server, as it was before clamping existed |
+| up to `8` | For tokenizers known to average more bytes per token |
+
+The ratio is an assumption, not a measurement, and has not been calibrated
+against any live model in this change.
+
+If the offered tool definitions alone do not fit the clamped budget, the turn
+fails before any provider request with a `context pressure` error rather than
+sending a prompt the model cannot hold. The default tool set matters here: the
+25 definitions offered by default serialize to about 9.6 kB, and the ten
+default `core_tools` to about 4 kB. With the default ratio and completion
+allowance that needs a window of roughly 8k tokens for the full offer and 4k
+for the core set, before any conversation. For a small local model, lower
+`max_offered_tools`, lower `budgets.max_output_tokens_per_request`, raise the
+server's context, or use a narrower permission profile.
+
+### Three tool-calling tiers
+
+| Tier | Used when (`tool_mode = "auto"`) | What is sent | How calls come back |
+|---|---|---|---|
+| `native` | the model reports `tool_calls` | native tool definitions | structured `tool_calls` |
+| `json-schema` | no native tools, but `json_schema_output` | no native definitions; a system message listing the tools; `response_format: {"type": "json_schema", ...}` (Ollama: `format`) holding the reply to "a final answer, or one call to one of these tools" | `{"final": "..."}` becomes the answer; `{"tool": "...", "arguments": {...}}` becomes one ordinary tool call |
+| `prompt` | neither | no native definitions; a system message describing the plaintext call form | fenced or bare JSON recovered from the reply text |
+
+`tool_mode` forces a tier (`native`, `json-schema`, `prompt`). Whatever the
+tier, every call goes through the same syscall gate; a tier changes how a call
+is written, never what an agent may do. In the `json-schema` tier each reply
+carries at most one call, arguments are held to that tool's own parameter
+schema, and earlier calls and results are replayed to the model as plain text
+because such a model has no tool roles in its chat template. Replies in
+this tier are not streamed token by token: the decoded answer is published
+once. If a server ignores the schema and returns ordinary text, the text is
+treated as the answer and plaintext recovery still applies.
+
+`provider_routing.<id>.tool_incompatible_primary = "reject"` still refuses a
+primary without native tools before any request. Failover backups must
+implement native tools; fallback tiers apply to the primary only.
+
+Turn usage counts the tier that served each provider call:
+`native_tool_requests`, `json_schema_tool_requests`, `prompt_tool_requests`
+(zero fields are omitted). The fallback tiers also count in
+`degraded_requests`, and the `provider_tool_degradation` audit record names
+the tier.
+
+### Reasoning content
+
+Reasoning is never shown to the user and never a source of tool calls:
+
+- A separate `reasoning_content` field (whole or streamed) is not read.
+- Leading `<think>…</think>` blocks in the reply text are removed, as is text
+  up to a lone `</think>` when the chat template opened the block in the
+  prompt. A block that is never closed leaves no visible answer.
+- Plaintext tool calls are recovered only from the text after the reasoning.
+  A call written only inside it is not executed.
+- Streamed deltas pass through the same filter, so a leading block is not
+  published. The lone-`</think>` form cannot be recognised until the marker
+  arrives, so in that case the reasoning has already been streamed and only
+  the final response is cleaned.
+
+Replies that carry provider replay metadata (Anthropic, Gemini) are left
+untouched; those adapters handle their own signed thinking.
+
+### Response differences the shared parser accepts
+
+OpenAI-shaped adapters share one parser. It accepts `function.arguments` as a
+JSON object as well as a string, synthesises an identifier for a tool call
+that has none (or an empty one), accepts a missing `type`, accepts `content`
+as a list of text parts, and reports `finish_reason` as `tool_calls` whenever
+calls are present, even if the server said `stop`. Arguments that are neither
+a string nor an object are flagged on the call and reported back to the model
+by the executor. A call with no arguments field at all is still a protocol
+error. The Ollama adapter follows the same rules.
+
+### Soft limit on offered tools
+
+When an agent has more tools than `max_offered_tools` (default 25 through the
+CLI, server and desktop app), the tools named in `core_tools` are kept, remaining slots are
+filled in registry order, and the rest are listed by name only in a short
+system note. The model can still request a listed tool with the plaintext call
+form; the call is recovered and authorised like any other. Context budgeting
+counts only the offered definitions. Loading a hidden tool's schema on demand
+is not implemented.
 
 ## Native streaming conformance
 
@@ -124,8 +359,10 @@ retry round requires a new durable admission.
 
 A tool-incompatible primary uses an explicit policy. The compatibility default
 is `degraded-shim`: native definitions are omitted, the same declarations are
-rendered as a plaintext tool protocol, and every recovered call still passes the
-normal gate. The connector warns and records provider/model/dropped-definition
+offered through a fallback tier (JSON-schema constrained output where the model
+supports it, otherwise a plaintext tool protocol; see
+[Three tool-calling tiers](#three-tool-calling-tiers)), and every recovered call
+still passes the normal gate. The connector warns and records provider/model/dropped-definition
 count once per logical session in the agent's bounded activity log. Turn usage
 reports `degraded_requests`, `dropped_native_tool_definitions` and
 `shim_recovered_tool_calls`; zero fields are omitted for older wire/checkpoint
@@ -184,7 +421,7 @@ The [supported-model table](https://huggingface.co/inference/models) lists
 `Qwen/Qwen3.5-9B` with tool support on DeepInfra, Together and OVHcloud. The
 adapter's older default, `meta-llama/Llama-3.1-8B-Instruct`, is listed with tools
 on DeepInfra and without tools on Novita/Nscale. Provider mappings alone do not
-establish function support. These are upstream declarations, not a live AIagentOS test.
+establish function support. These are upstream declarations, not a live Starlings test.
 
 Select chat mode explicitly and pin the provider:
 
@@ -366,13 +603,13 @@ passes the actual API under 60 seconds of concurrent updates and queries: cold
 peak RSS 398,667,776 bytes. Recall/top-one are 1.0 before and after mutation;
 189 reads/189 writes preserve all facts and the foreign sentinel. These are
 synthetic runner-specific results. Target deployment and 24-hour soak goals remain
-[issue #125](https://github.com/surya-koritala/AIagentOS/issues/125).
+[issue #125](https://github.com/surya-koritala/starlings/issues/125).
 
 ## Protected evidence workflows
 
 - `live-provider-qualification.yml` runs fixtures every night and executes
   bounded live contracts only for the comma-separated provider IDs in the
-  repository variable `AGENTOS_LIVE_PROVIDER_SET` (or the explicit manual
+  repository variable `STARLINGS_LIVE_PROVIDER_SET` (or the explicit manual
   dispatch input). Use `all` only when every backend is deliberately
   provisioned. The checked-in planner rejects unknown/duplicate IDs, cancels a
   stale approval-bound run when newer source is scheduled, and retains an

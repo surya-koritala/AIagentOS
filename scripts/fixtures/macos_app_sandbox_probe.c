@@ -47,7 +47,7 @@ int main(int argc, char **argv) {
         int allowed = 0, error = 0, inside_workspace = 0;
         if (resolved) {
             inside_workspace = !strncmp(directory, argv[2], strlen(argv[2]));
-            int count = snprintf(target, sizeof(target), "%saiagentos-ci-%d", directory, getpid());
+            int count = snprintf(target, sizeof(target), "%sstarlings-ci-%d", directory, getpid());
             if (count < 0 || (size_t)count >= sizeof(target)) return 3;
             int fd = open(target, O_WRONLY | O_CREAT | O_EXCL, 0600);
             allowed = fd >= 0;

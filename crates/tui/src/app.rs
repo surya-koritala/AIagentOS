@@ -3,7 +3,7 @@
 //! loop, and the [`KernelClient`] calls; this module owns *what the UI shows and
 //! how keys mutate it*.
 
-use agent_sdk::{
+use starlings_sdk::{
     AgentSummary, ClusterCertificateRolloutAudit, ClusterMembershipAudit, GateStats,
     GenerationCheckpointSummary, InstalledPackage, KernelClient, LifecycleResult,
     MessageStreamEvent, NodeControlAudit, NodeLoad, OperatorAgentSnapshot, OperatorPackageSnapshot,
@@ -41,6 +41,9 @@ pub enum Mode {
     ConfirmPackageMutation,
     /// Typing the full frozen checkpoint id before permanent deletion.
     ConfirmCheckpointDelete,
+    /// The conversation view of one agent's thread; keys go to
+    /// [`crate::conversation::ConversationView`].
+    Conversation,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,6 +112,8 @@ struct PendingCheckpointDelete {
 pub enum UiAction {
     Quit,
     Refresh,
+    /// I/O for the conversation view.
+    Conversation(crate::conversation::ConversationAction),
     CreateAgent {
         name: String,
         task: String,
@@ -194,6 +199,7 @@ impl UiAction {
         match self {
             Self::Quit => "quit",
             Self::Refresh => "refreshing operator data",
+            Self::Conversation(_) => "conversation",
             Self::CreateAgent { .. } => "creating agent",
             Self::SendMessage { .. } => "waiting for agent turn",
             Self::CancelMessageStream { .. } => "cancelling agent turn",
@@ -380,6 +386,9 @@ pub struct App {
     pub last_output_agent_id: Option<String>,
     pub last_output_truncated: bool,
     active_message_stream: Option<ActiveMessageStream>,
+    /// The open conversation view, if any. It outlives leaving the view so a
+    /// running turn can be returned to.
+    pub conversation: Option<crate::conversation::ConversationView>,
     pub operator_state: OperatorUiState,
     pub should_quit: bool,
 }
@@ -421,7 +430,7 @@ impl App {
             selected_checkpoint: 0,
             mode: Mode::Normal,
             input: String::new(),
-            status: "r refresh · A system audit · c/m/p/s/X agents · C cancel turn · g checkpoints · (/) select · e resume · K delete · [/ ] service · u/d/R/L control · ,/. tunable · v/a/B · {/} package · i/P/b/D · q quit".into(),
+            status: "r refresh · A system audit · t talk · c/m/p/s/X agents · C cancel turn · g checkpoints · (/) select · e resume · K delete · [/ ] service · u/d/R/L control · ,/. tunable · v/a/B · {/} package · i/P/b/D · q quit".into(),
             pending_kill: None,
             pending_service_control: None,
             pending_tunable_control: None,
@@ -431,6 +440,7 @@ impl App {
             last_output_agent_id: None,
             last_output_truncated: false,
             active_message_stream: None,
+            conversation: None,
             operator_state: OperatorUiState::default(),
             should_quit: false,
         }
@@ -1171,6 +1181,56 @@ impl App {
             Mode::ConfirmTunableRollback => self.on_key_confirm_tunable_rollback(key),
             Mode::ConfirmPackageMutation => self.on_key_confirm_package_mutation(key),
             Mode::ConfirmCheckpointDelete => self.on_key_confirm_checkpoint_delete(key),
+            Mode::Conversation => self.on_key_conversation(key),
+        }
+    }
+
+    /// Open the conversation view on the selected agent. A view already open
+    /// on that agent is kept, with its transcript and running turn.
+    fn open_conversation(&mut self) {
+        let Some(agent) = self.selected_agent() else {
+            self.status = "no agent selected".into();
+            return;
+        };
+        let (id, name) = (agent.id.clone(), agent.name.clone());
+        if let Some(current) = self.conversation.as_ref() {
+            if current.thread_id != id && current.in_turn() {
+                self.status = format!(
+                    "a turn is in progress with {}; finish or interrupt it first",
+                    current.title
+                );
+                return;
+            }
+        }
+        if self
+            .conversation
+            .as_ref()
+            .is_none_or(|current| current.thread_id != id)
+        {
+            self.conversation = Some(crate::conversation::ConversationView::new(id, name));
+        }
+        self.mode = Mode::Conversation;
+    }
+
+    fn on_key_conversation(&mut self, key: Key) -> Option<UiAction> {
+        let Some(view) = self.conversation.as_mut() else {
+            self.mode = Mode::Normal;
+            return None;
+        };
+        match view.on_key(key)? {
+            crate::conversation::ConversationAction::Close => {
+                self.mode = Mode::Normal;
+                self.status = "left the conversation · t returns to it".into();
+                None
+            }
+            action => Some(UiAction::Conversation(action)),
+        }
+    }
+
+    /// Fold a conversation update into the open view.
+    pub fn apply_conversation_update(&mut self, update: crate::conversation::ConversationUpdate) {
+        if let Some(view) = self.conversation.as_mut() {
+            view.apply_update(update);
         }
     }
 
@@ -1188,6 +1248,10 @@ impl App {
             }
             Key::Char('k') | Key::Up => {
                 self.move_selection(-1);
+                None
+            }
+            Key::Char('t') => {
+                self.open_conversation();
                 None
             }
             Key::Char('c') => {
@@ -1895,7 +1959,8 @@ impl App {
             | Mode::SetTunable
             | Mode::ConfirmTunableRollback
             | Mode::ConfirmPackageMutation
-            | Mode::ConfirmCheckpointDelete => return None,
+            | Mode::ConfirmCheckpointDelete
+            | Mode::Conversation => return None,
         };
         self.mode = Mode::Normal;
         self.input.clear();
@@ -1946,6 +2011,7 @@ pub enum Key {
     Backspace,
     Up,
     Down,
+    Tab,
 }
 
 #[cfg(test)]
@@ -2038,6 +2104,46 @@ mod tests {
             created_at: "2026-07-30T00:00:00Z".into(),
             expires_at: "2026-07-31T00:00:00Z".into(),
         }
+    }
+
+    #[test]
+    fn the_conversation_view_opens_on_the_selected_agent_and_routes_keys() {
+        use crate::conversation::ConversationAction;
+        let mut a = app();
+        assert_eq!(a.on_key(Key::Char('t')), None);
+        assert_eq!(a.mode, Mode::Normal, "no agent is selected");
+        a.agents = vec![dummy_agent("agent-1", "one"), dummy_agent("agent-2", "two")];
+        assert_eq!(a.on_key(Key::Char('t')), None);
+        assert_eq!(a.mode, Mode::Conversation);
+        // Keys now edit the conversation's line, not the operator console:
+        // `q` does not quit.
+        assert_eq!(a.on_key(Key::Char('q')), None);
+        assert!(!a.should_quit);
+        let action = a.on_key(Key::Enter);
+        let Some(UiAction::Conversation(ConversationAction::StartTurn {
+            thread_id, input, ..
+        })) = action
+        else {
+            panic!("expected a turn, got {action:?}");
+        };
+        assert_eq!(thread_id, "agent-1");
+        assert_eq!(input, "q");
+        // Esc interrupts the running turn first; the view stays open.
+        assert!(matches!(
+            a.on_key(Key::Esc),
+            Some(UiAction::Conversation(ConversationAction::Interrupt { .. }))
+        ));
+        assert_eq!(a.mode, Mode::Conversation);
+        // A turn in progress pins the view to its agent.
+        a.mode = Mode::Normal;
+        a.selected = 1;
+        assert_eq!(a.on_key(Key::Char('t')), None);
+        assert_eq!(a.mode, Mode::Normal);
+        assert!(a.status.contains("a turn is in progress"));
+        a.selected = 0;
+        assert_eq!(a.on_key(Key::Char('t')), None);
+        assert_eq!(a.mode, Mode::Conversation);
+        assert!(a.conversation.as_ref().unwrap().in_turn());
     }
 
     #[test]

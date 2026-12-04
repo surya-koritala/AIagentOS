@@ -33,7 +33,7 @@ class LiveProviderQualificationPlanTests(unittest.TestCase):
         self.assertEqual(report["source"], {"commit": COMMIT})
         self.assertEqual(report["selected_providers"], [])
         self.assertEqual(report["unselected_providers"], list(PROVIDERS))
-        self.assertIn("AGENTOS_LIVE_PROVIDER_SET", report["reason"])
+        self.assertIn("STARLINGS_LIVE_PROVIDER_SET", report["reason"])
 
     def test_selected_providers_are_unique_and_canonically_ordered(self):
         selected = parse_provider_set(" vllm, openai ,ollama ")
@@ -132,7 +132,7 @@ class LiveProviderQualificationPlanTests(unittest.TestCase):
 
         for contract in [
             "cancel-in-progress: true",
-            "AGENTOS_LIVE_PROVIDER_SET",
+            "STARLINGS_LIVE_PROVIDER_SET",
             "live_provider_qualification_plan.py",
             "fromJSON(needs.qualification-plan.outputs.matrix)",
             "environment: provider-qualification",

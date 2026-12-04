@@ -32,7 +32,7 @@ impl ProcFs {
     pub fn new() -> Self {
         let mut system_info = HashMap::new();
         system_info.insert("version".into(), env!("CARGO_PKG_VERSION").to_string());
-        system_info.insert("kernel".into(), "ai-agent-os".into());
+        system_info.insert("kernel".into(), "starlings".into());
         Self {
             system_info,
             agent_info: HashMap::new(),

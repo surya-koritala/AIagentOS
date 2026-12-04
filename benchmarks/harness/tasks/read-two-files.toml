@@ -1,0 +1,23 @@
+id = "read-two-files"
+title = "Combine values from two files into a third"
+category = "read-then-answer"
+profile = "standard"
+prompt = "a.txt and b.txt each contain one integer. Add them and write only the sum to sum.txt."
+
+[[files]]
+path = "a.txt"
+content = "1718\n"
+
+[[files]]
+path = "b.txt"
+content = "2507\n"
+
+[[checks]]
+kind = "file_equals"
+path = "sum.txt"
+value = "4225"
+
+[[checks]]
+kind = "tool_called"
+tool = "read_file"
+min = 2

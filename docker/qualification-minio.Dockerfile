@@ -1,5 +1,5 @@
 # Disposable CI fixtures built from exact upstream sources. These images are
-# qualification infrastructure, not AI Agent OS release artifacts.
+# qualification infrastructure, not Starlings release artifacts.
 FROM golang:1.27.1-bookworm@sha256:8d48e12ec56735e9358640898b9d9b9fcca110612ed8a5567438c0a1baa24e66 AS builder
 ARG MINIO_SOURCE_COMMIT
 ARG MC_SOURCE_COMMIT

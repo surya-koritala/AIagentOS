@@ -2,12 +2,12 @@
 
 use std::sync::Arc;
 
-use agent_sdk::{NodeAvailability, WireErrorCode};
-use agent_tui::app::{App, Key, UiAction};
-use agent_tui::TuiClient;
 use kernel::auth::Role;
 use kernel::syscall_server::SyscallServer;
 use kernel::AgentKernelImpl;
+use starlings_sdk::{NodeAvailability, WireErrorCode};
+use starlings_tui::app::{App, Key, UiAction};
+use starlings_tui::TuiClient;
 
 #[tokio::test]
 async fn tui_system_audits_use_the_authenticated_public_client() {

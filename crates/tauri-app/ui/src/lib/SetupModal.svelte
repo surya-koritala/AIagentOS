@@ -101,7 +101,7 @@
   >
     {#if step === 1}
       <div class="step-indicator">Step 1 of 2</div>
-      <h1 id="setup-title">Welcome to AI Agent OS</h1>
+      <h1 id="setup-title">Welcome to Starlings</h1>
       <p id="setup-description">Connect your LLM provider to get started.</p>
 
       <label>
@@ -148,7 +148,7 @@
           {:else if !credentialStoreAvailable}
             The platform credential store is unavailable. Set {provider === 'azure-openai' ? 'AZURE_OPENAI_API_KEY' : provider === 'openai' ? 'OPENAI_API_KEY' : 'ANTHROPIC_API_KEY'} before starting the app.
           {:else}
-            The credential will be stored by the operating system, not in the AgentOS config file.
+            The credential will be stored by the operating system, not in the Starlings config file.
           {/if}
         </p>
       {/if}

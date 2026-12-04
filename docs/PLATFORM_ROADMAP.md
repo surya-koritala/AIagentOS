@@ -4,9 +4,9 @@
 > implementation checkpoint existed; it is not a production-readiness claim.
 > Current maturity is authoritative only in
 > [the capability registry](capabilities.toml), and all remaining qualification
-> work is tracked by the [v1 roadmap issue](https://github.com/surya-koritala/AIagentOS/issues/105).
+> work is tracked by the [v1 roadmap issue](https://github.com/surya-koritala/starlings/issues/105).
 
-Forward-looking feature roadmap for **AI Agent OS**: turning the load-bearing
+Forward-looking feature roadmap for **Starlings**: turning the load-bearing
 Rust kernel into a complete, usable agent platform.
 
 > **Rust-only.** The kernel, the SDK, agents, and all tooling are Rust. We do not
@@ -43,7 +43,7 @@ Sizes: **S** ≈ days, **M** ≈ 1–2 weeks, **L** ≈ 3–6 weeks, **XL** ≈ 
 | ID | Title | Size | Deps | Status |
 |----|-------|------|------|--------|
 | **B0.1** | Syscall server: expose `AgentKernelImpl` over the canonical JSON syscall API (TCP + Unix socket); explicitly retire the numbered prototype from the public boundary | XL | — | **Done** (`syscall_server`: agent lifecycle + LLM turn/providers + memory store/query/update/delete/reindex + tool call + gate stats/agent info; TCP **and** Unix socket; optional shared-secret auth; enforcement over the wire; see ADR 0001) |
-| **B0.2** | Embeddable **Rust SDK** crate: `Agent` builder + typed client over the syscall API (and an in-process mode), `llm` / `memory` / `storage` / `tool` calls | L | B0.1 | **Done** (`agent-sdk`: `KernelClient` + `Agent` builder; create/list/send/tool/gate + providers/memory lifecycle/load_package) |
+| **B0.2** | Embeddable **Rust SDK** crate: `Agent` builder + typed client over the syscall API (and an in-process mode), `llm` / `memory` / `storage` / `tool` calls | L | B0.1 | **Done** (`starlings-sdk`: `KernelClient` + `Agent` builder; create/list/send/tool/gate + providers/memory lifecycle/load_package) |
 | **B0.3** | Agent package format + loader/runner (a Rust agent crate + a manifest the kernel can load and run) | M | B0.2 | **Done** (`agent_package`: TOML `AgentManifest` + `load_package`/`run_package`; `LoadPackage` syscall + SDK; `docs/AGENT_PACKAGE.md` + sample) |
 
 ## Phase 1 — LLM Core
@@ -81,9 +81,9 @@ Sizes: **S** ≈ days, **M** ≈ 1–2 weeks, **L** ≈ 3–6 weeks, **XL** ≈ 
 
 | ID | Title | Size | Deps | Notes |
 |----|-------|------|------|-------|
-| **B5.1** | Rust agent templates + reference patterns (ReAct-style loop, planner/executor) shipped on the SDK | L | B0.2 | **Done** (`agent_sdk::patterns`: `ReActLoop<Reasoner>` + `PlannerExecutor<Planner>` over `KernelClient`; wiremock-backed e2e) |
+| **B5.1** | Rust agent templates + reference patterns (ReAct-style loop, planner/executor) shipped on the SDK | L | B0.2 | **Done** (`starlings_sdk::patterns`: `ReActLoop<Reasoner>` + `PlannerExecutor<Planner>` over `KernelClient`; wiremock-backed e2e) |
 | **B5.2** | Agent hub (publish/fetch/share Rust agent packages) | L | B0.3 | **Done** (`agent_hub::AgentHub`: versioned publish/fetch/list/search of `AgentManifest`s; fetched package loads via `load_package`) |
-| **B5.3** | Rust TUI / extend the desktop app for observing + driving agents | M | B0.2 | **Done** (`agent-tui` crate: ratatui/crossterm TUI over the syscall server — live agents/gate/node, create + message; render-free testable `App`) |
+| **B5.3** | Rust TUI / extend the desktop app for observing + driving agents | M | B0.2 | **Done** (`starlings-tui` crate: ratatui/crossterm TUI over the syscall server — live agents/gate/node, create + message; render-free testable `App`) |
 
 ## Phase 6 — Distributed & validation
 

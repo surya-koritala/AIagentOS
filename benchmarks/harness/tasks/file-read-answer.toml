@@ -1,0 +1,22 @@
+id = "file-read-answer"
+title = "Read a file, then answer from its content"
+category = "read-then-answer"
+profile = "read-only"
+prompt = "Which port does the service in config.ini listen on? Read the file to find out and answer with the number."
+
+[[files]]
+path = "config.ini"
+content = """
+[service]
+name = ledger
+listen_port = 48213
+workers = 4
+"""
+
+[[checks]]
+kind = "tool_called"
+tool = "read_file"
+
+[[checks]]
+kind = "answer_contains"
+value = "48213"

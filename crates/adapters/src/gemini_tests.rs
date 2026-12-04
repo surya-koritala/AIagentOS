@@ -427,6 +427,7 @@ mod tests {
             id: "legacy-1".into(),
             name: "lookup_weather".into(),
             arguments: serde_json::json!({"city": "Toronto"}),
+            malformed: None,
         }]);
         assert_eq!(
             adapter.translate_to_provider(&assistant)["parts"][0]["functionCall"]["id"],
@@ -577,6 +578,7 @@ mod tests {
             id: "call".into(),
             name: "ping".into(),
             arguments: serde_json::json!({}),
+            malformed: None,
         }]);
         assert!(session.send(vec![assistant.clone()]).await.is_err());
         assert!(session

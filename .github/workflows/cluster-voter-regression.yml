@@ -43,7 +43,7 @@ jobs:
         shell: bash
         run: |
           for iteration in 1 2 3; do
-            cargo test -p kernel \
+            cargo test -p starlings-kernel \
               cluster_runtime::tests::voter_reconfiguration_is_generation_fenced_and_restart_safe \
               --locked -- --exact --nocapture \
               2>&1 | tee "target/qualification/voters/iteration-${iteration}.log"

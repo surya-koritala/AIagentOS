@@ -1,4 +1,4 @@
-//! Integration tests for the SDK agent **patterns** ([`agent_sdk::patterns`]).
+//! Integration tests for the SDK agent **patterns** ([`starlings_sdk::patterns`]).
 //!
 //! These stand up a *real* in-memory kernel behind a `SyscallServer`, register a
 //! **wiremock-backed** `AzureOpenAiAdapter` (no real API calls) and a filesystem
@@ -11,10 +11,10 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use agent_sdk::patterns::{
+use starlings_sdk::patterns::{
     DirectiveReasoner, FnPlanner, PlannerExecutor, ReActLoop, Step, StepResult,
 };
-use agent_sdk::{Agent, KernelClient};
+use starlings_sdk::{Agent, KernelClient};
 
 use adapters::azure_openai::AzureOpenAiAdapter;
 use kernel::agent_package::{load_package_for_tenant, AgentManifest};
@@ -67,6 +67,7 @@ impl OneToolSession {
                     id: "parity-call".into(),
                     name: self.tool.clone(),
                     arguments: self.args.clone(),
+                    malformed: None,
                 }],
             }
         } else {

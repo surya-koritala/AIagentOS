@@ -29,7 +29,7 @@ RC_TAG_PATTERN = re.compile(r"^v([0-9]+)\.([0-9]+)\.([0-9]+)-rc\.([1-9][0-9]*)$"
 COMMIT_PATTERN = re.compile(r"^[0-9a-f]{40}$")
 SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 REPOSITORY_PATTERN = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
-EXPECTED_BINARIES = ("agent", "agent-server", "agent-tui", "agentctl", "agent-code")
+EXPECTED_BINARIES = ("starlings", "starlings-server", "starlings-tui", "starlingsctl", "starlings-code")
 EXPECTED_ARCHIVE_NAMES = frozenset(EXPECTED_BINARIES)
 MAX_ARCHIVE_BYTES = 512 * 1024 * 1024
 MAX_BINARY_BYTES = 256 * 1024 * 1024
@@ -281,7 +281,7 @@ def _clean_environment() -> dict[str, str]:
     environment = {
         key: value
         for key, value in os.environ.items()
-        if not key.startswith("AGENTOS_") and not key.startswith("AGENT_SERVER_")
+        if not key.startswith("STARLINGS_") and not key.startswith("STARLINGS_SERVER_")
     }
     environment["RUST_LOG"] = "warn"
     return environment
@@ -354,7 +354,7 @@ def _generate_tls(root: Path) -> tuple[Path, Path, Path]:
             "-days",
             "1",
             "-subj",
-            "/CN=AIagentOS Linux CLI RC CA",
+            "/CN=Starlings Linux CLI RC CA",
             "-keyout",
             str(ca_key),
             "-out",
@@ -413,7 +413,7 @@ class Server:
     def __init__(
         self,
         binary: Path,
-        agentctl: Path,
+        starlingsctl: Path,
         address: str,
         server_environment: dict[str, str],
         client_environment: dict[str, str],
@@ -421,7 +421,7 @@ class Server:
         token: str,
     ) -> None:
         self.binary = binary
-        self.agentctl = agentctl
+        self.starlingsctl = starlingsctl
         self.address = address
         self.server_environment = server_environment
         self.client_environment = client_environment
@@ -449,7 +449,7 @@ class Server:
                 break
             try:
                 protocol = run_json(
-                    [str(self.agentctl), "protocol"],
+                    [str(self.starlingsctl), "protocol"],
                     env=self.client_environment,
                     timeout=5,
                     redactions=(self.token,),
@@ -497,9 +497,9 @@ class Server:
                 self.log_handle = None
 
 
-def _list_agent_ids(agentctl: Path, environment: dict[str, str], token: str) -> set[str]:
+def _list_agent_ids(starlingsctl: Path, environment: dict[str, str], token: str) -> set[str]:
     result = run_command(
-        [str(agentctl), "list"],
+        [str(starlingsctl), "list"],
         env=environment,
         redactions=(token,),
     )
@@ -517,7 +517,7 @@ def _assert_encrypted_database(path: Path) -> None:
 
 def _tamper_copy(source: Path, destination: Path) -> None:
     shutil.copytree(source, destination)
-    database = destination / "agent_os.db"
+    database = destination / "starlings.db"
     with database.open("r+b") as handle:
         size = database.stat().st_size
         if size < 128:
@@ -682,7 +682,7 @@ def validate_report(
     }:
         raise QualificationError("qualification report artifact schema is invalid")
     expected_name = (
-        f"agentos-{release_candidate}-x86_64-unknown-linux-gnu.zip"
+        f"starlings-{release_candidate}-x86_64-unknown-linux-gnu.zip"
     )
     if artifact.get("name") != archive.name or artifact.get("name") != expected_name:
         raise QualificationError("qualification report archive name is invalid")
@@ -801,7 +801,7 @@ def qualify(
         release_registry, released_schema_tag
     )
     started = time.monotonic()
-    with tempfile.TemporaryDirectory(prefix="agentos-linux-cli-rc-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="starlings-linux-cli-rc-") as temporary:
         root = Path(temporary)
         bin_dir = root / "bin"
         bin_dir.mkdir(mode=0o700)
@@ -822,7 +822,7 @@ def qualify(
         ):
             directory.mkdir(mode=0o700)
 
-        database = data_dir / "agent_os.db"
+        database = data_dir / "starlings.db"
         connection = sqlite3.connect(database)
         try:
             connection.executescript(fixture.read_text(encoding="utf-8"))
@@ -835,10 +835,10 @@ def qualify(
         signing_key = root / "backup.pk8"
         trust_root = root / "backup-trust.json"
         anchor = root / "backup-anchor.json"
-        agentctl = binaries["agentctl"]
+        starlingsctl = binaries["starlingsctl"]
         run_json(
             [
-                str(agentctl),
+                str(starlingsctl),
                 "storage-key-generate",
                 "linux-cli-rc-storage-1",
                 str(storage_key),
@@ -846,7 +846,7 @@ def qualify(
         )
         migration = run_json(
             [
-                str(agentctl),
+                str(starlingsctl),
                 "storage-encrypt",
                 str(database),
                 str(storage_key),
@@ -858,7 +858,7 @@ def qualify(
         _assert_encrypted_database(database)
         trust = run_json(
             [
-                str(agentctl),
+                str(starlingsctl),
                 "backup-key-generate",
                 "linux-cli-rc-backup-1",
                 str(signing_key),
@@ -882,21 +882,21 @@ def qualify(
         base_environment = _clean_environment()
         server_environment = {
             **base_environment,
-            "AGENT_SERVER_CONFIG": str(config),
-            "AGENT_SERVER_TOKEN": token,
-            "AGENT_SERVER_TLS_CERT": str(server_certificate),
-            "AGENT_SERVER_TLS_KEY": str(server_key),
+            "STARLINGS_SERVER_CONFIG": str(config),
+            "STARLINGS_SERVER_TOKEN": token,
+            "STARLINGS_SERVER_TLS_CERT": str(server_certificate),
+            "STARLINGS_SERVER_TLS_KEY": str(server_key),
         }
         client_environment = {
             **base_environment,
-            "AGENTOS_ADDR": address,
-            "AGENTOS_TLS_CA": str(ca_certificate),
-            "AGENTOS_TLS_SERVER_NAME": "localhost",
-            "AGENT_SERVER_TOKEN": token,
+            "STARLINGS_ADDR": address,
+            "STARLINGS_TLS_CA": str(ca_certificate),
+            "STARLINGS_TLS_SERVER_NAME": "localhost",
+            "STARLINGS_SERVER_TOKEN": token,
         }
         server = Server(
-            binaries["agent-server"],
-            agentctl,
+            binaries["starlings-server"],
+            starlingsctl,
             address,
             server_environment,
             client_environment,
@@ -906,27 +906,27 @@ def qualify(
         try:
             server.start(expected_version)
             unauthenticated = dict(client_environment)
-            unauthenticated.pop("AGENT_SERVER_TOKEN")
+            unauthenticated.pop("STARLINGS_SERVER_TOKEN")
             run_command(
-                [str(agentctl), "list"],
+                [str(starlingsctl), "list"],
                 env=unauthenticated,
                 timeout=15,
                 expect_failure=True,
             )
-            wrong_token = {**client_environment, "AGENT_SERVER_TOKEN": "wrong-token"}
+            wrong_token = {**client_environment, "STARLINGS_SERVER_TOKEN": "wrong-token"}
             run_command(
-                [str(agentctl), "list"],
+                [str(starlingsctl), "list"],
                 env=wrong_token,
                 timeout=15,
                 expect_failure=True,
             )
-            upgraded_ids = _list_agent_ids(agentctl, client_environment, token)
+            upgraded_ids = _list_agent_ids(starlingsctl, client_environment, token)
             fixture_agent_id = str(fixture_record["agent_id"])
             if fixture_agent_id not in upgraded_ids:
                 raise QualificationError("released-schema agent did not survive upgrade")
             created = run_json(
                 [
-                    str(agentctl),
+                    str(starlingsctl),
                     "create",
                     "linux-cli-rc-agent",
                     "prove governed release operation",
@@ -941,7 +941,7 @@ def qualify(
             if not isinstance(created_id, str) or not created_id:
                 raise QualificationError("agent creation did not return a stable identity")
             gates = run_json(
-                [str(agentctl), "gate-stats"],
+                [str(starlingsctl), "gate-stats"],
                 env=client_environment,
                 redactions=(token,),
             )
@@ -953,11 +953,11 @@ def qualify(
 
         try:
             server.start(expected_version)
-            restarted_ids = _list_agent_ids(agentctl, client_environment, token)
+            restarted_ids = _list_agent_ids(starlingsctl, client_environment, token)
             if created_id not in restarted_ids or fixture_agent_id not in restarted_ids:
                 raise QualificationError("agent state did not survive a clean server restart")
             manifest = run_json(
-                [str(agentctl), "backup-create", str(backup_root), "rc-qualified"],
+                [str(starlingsctl), "backup-create", str(backup_root), "rc-qualified"],
                 env=client_environment,
                 timeout=120,
                 redactions=(token,),
@@ -976,7 +976,7 @@ def qualify(
         backup_dir = backup_root / "rc-qualified"
         run_json(
             [
-                str(agentctl),
+                str(starlingsctl),
                 "backup-anchor-create",
                 str(backup_dir),
                 str(trust_root),
@@ -987,7 +987,7 @@ def qualify(
         )
         run_json(
             [
-                str(agentctl),
+                str(starlingsctl),
                 "backup-verify",
                 str(backup_dir),
                 "--storage-key",
@@ -1002,7 +1002,7 @@ def qualify(
         _tamper_copy(backup_dir, tampered)
         run_command(
             [
-                str(agentctl),
+                str(starlingsctl),
                 "backup-verify",
                 str(tampered),
                 "--storage-key",
@@ -1023,7 +1023,7 @@ def qualify(
         )
         run_command(
             [
-                str(agentctl),
+                str(starlingsctl),
                 "backup-disaster-recover",
                 str(backup_dir),
                 str(missing_key_config),
@@ -1033,7 +1033,7 @@ def qualify(
             ],
             expect_failure=True,
         )
-        if (fresh_data_dir / "agent_os.db").exists():
+        if (fresh_data_dir / "starlings.db").exists():
             raise QualificationError("failed missing-key recovery mutated the fresh destination")
 
         fresh_config = root / "fresh-config.toml"
@@ -1046,7 +1046,7 @@ def qualify(
         )
         recovery = run_json(
             [
-                str(agentctl),
+                str(starlingsctl),
                 "backup-disaster-recover",
                 str(backup_dir),
                 str(fresh_config),
@@ -1061,16 +1061,16 @@ def qualify(
         persisted_agent_count = recovery.get("persisted_agent_count")
         if not isinstance(persisted_agent_count, int) or persisted_agent_count < 2:
             raise QualificationError("fresh-host recovery lost persisted agents")
-        fresh_database = fresh_data_dir / "agent_os.db"
+        fresh_database = fresh_data_dir / "starlings.db"
         _assert_encrypted_database(fresh_database)
 
         fresh_server_environment = {
             **server_environment,
-            "AGENT_SERVER_CONFIG": str(fresh_config),
+            "STARLINGS_SERVER_CONFIG": str(fresh_config),
         }
         fresh_server = Server(
-            binaries["agent-server"],
-            agentctl,
+            binaries["starlings-server"],
+            starlingsctl,
             address,
             fresh_server_environment,
             client_environment,
@@ -1079,11 +1079,11 @@ def qualify(
         )
         try:
             fresh_server.start(expected_version)
-            recovered_ids = _list_agent_ids(agentctl, client_environment, token)
+            recovered_ids = _list_agent_ids(starlingsctl, client_environment, token)
             if created_id not in recovered_ids or fixture_agent_id not in recovered_ids:
                 raise QualificationError("fresh-host runtime did not expose recovered agents")
             run_json(
-                [str(agentctl), "gate-stats"],
+                [str(starlingsctl), "gate-stats"],
                 env=client_environment,
                 redactions=(token,),
             )

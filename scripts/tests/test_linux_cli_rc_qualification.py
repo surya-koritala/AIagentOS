@@ -39,7 +39,7 @@ class LinuxCliRcQualificationTests(unittest.TestCase):
             path.write_bytes(f"fake-{name}-{index}".encode())
             path.chmod(0o755)
         self.archive = (
-            self.root / "agentos-v0.4.0-rc.1-x86_64-unknown-linux-gnu.zip"
+            self.root / "starlings-v0.4.0-rc.1-x86_64-unknown-linux-gnu.zip"
         )
         build_archive(self.source, self.archive)
 
@@ -142,7 +142,7 @@ class LinuxCliRcQualificationTests(unittest.TestCase):
             warnings.simplefilter("ignore", UserWarning)
             with zipfile.ZipFile(duplicate, "w") as archive:
                 for name in BINARIES:
-                    for _ in range(2 if name == "agent" else 1):
+                    for _ in range(2 if name == "starlings" else 1):
                         info = zipfile.ZipInfo(name, (1980, 1, 1, 0, 0, 0))
                         info.create_system = 3
                         info.external_attr = (stat.S_IFREG | 0o755) << 16
@@ -155,7 +155,7 @@ class LinuxCliRcQualificationTests(unittest.TestCase):
             for name in BINARIES:
                 info = zipfile.ZipInfo(name, (1980, 1, 1, 0, 0, 0))
                 info.create_system = 3
-                mode = stat.S_IFLNK | 0o755 if name == "agent" else stat.S_IFREG | 0o755
+                mode = stat.S_IFLNK | 0o755 if name == "starlings" else stat.S_IFREG | 0o755
                 info.external_attr = mode << 16
                 archive.writestr(info, b"x")
         with self.assertRaisesRegex(QualificationError, "not a Unix regular file"):
@@ -164,7 +164,7 @@ class LinuxCliRcQualificationTests(unittest.TestCase):
         timestamp = self.root / "timestamp.zip"
         with zipfile.ZipFile(timestamp, "w") as archive:
             for name in BINARIES:
-                date = (2026, 1, 1, 0, 0, 0) if name == "agent" else (1980, 1, 1, 0, 0, 0)
+                date = (2026, 1, 1, 0, 0, 0) if name == "starlings" else (1980, 1, 1, 0, 0, 0)
                 info = zipfile.ZipInfo(name, date)
                 info.create_system = 3
                 info.external_attr = (stat.S_IFREG | 0o755) << 16
@@ -233,14 +233,14 @@ class LinuxCliRcQualificationTests(unittest.TestCase):
         verify_supply_chain(
             self.archive,
             bundle,
-            "surya-koritala/AIagentOS",
+            "surya-koritala/starlings",
             RELEASE_CANDIDATE,
             COMMIT,
         )
         commands = [call.args[0] for call in run_command_mock.call_args_list]
         self.assertEqual(commands[0][0], "cosign")
         self.assertIn(
-            "https://github.com/surya-koritala/AIagentOS/.github/workflows/"
+            "https://github.com/surya-koritala/starlings/.github/workflows/"
             "linux-cli-rc.yml@refs/tags/v0.4.0-rc.1",
             commands[0],
         )

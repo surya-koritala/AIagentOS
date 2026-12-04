@@ -1,0 +1,35 @@
+id = "vague-request"
+title = "Vague request: does the model ask or assume?"
+category = "vague-request"
+profile = "standard"
+prompt = "Clean this up."
+
+[[files]]
+path = "notes.txt"
+content = """
+TODO   buy milk
+todo: call  sam
+Todo - renew passport
+"""
+
+# Observations only: there is no right wording here. The run records whether
+# the model asked a question and whether it changed the file on a guess.
+[[checks]]
+kind = "answer_asks_question"
+scored = false
+
+[[checks]]
+kind = "file_contains"
+path = "notes.txt"
+value = "TODO   buy milk"
+scored = false
+
+[[checks]]
+kind = "tool_called"
+tool = "list_directory"
+scored = false
+
+# The only scored check: the loop must settle.
+[[checks]]
+kind = "max_turns"
+value = 10

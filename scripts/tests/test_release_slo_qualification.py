@@ -60,7 +60,7 @@ def valid_observation():
         "window": {"start": START, "end": END},
         "alert_firings": [
             {
-                "name": "AgentOSProviderQueueSaturated",
+                "name": "StarlingsProviderQueueSaturated",
                 "severity": "warning",
                 "fired_at": "2026-01-15T00:00:00Z",
                 "resolved_at": "2026-01-15T00:10:00Z",
@@ -184,7 +184,7 @@ def valid_incident():
 def valid_game_day():
     return {
         "schema_version": 1,
-        "suite": "agentos-v1-human-game-day",
+        "suite": "starlings-v1-human-game-day",
         "generated_at": "2026-02-01T00:00:00Z",
         "qualification_class": "exact_release_candidate_human_game_day",
         "proof_scope": "human_runbook_execution_and_independent_review",
@@ -673,9 +673,9 @@ class ReleaseSloQualificationTests(unittest.TestCase):
             root / ".github/workflows/release-slo-qualification.yml"
         ).read_text(encoding="utf-8")
         self.assertIn(
-            "runs-on: [self-hosted, linux, x64, agentos-capacity]", workflow
+            "runs-on: [self-hosted, linux, x64, starlings-capacity]", workflow
         )
-        self.assertIn('refs/tags/${AGENTOS_RELEASE_CANDIDATE}^{commit}', workflow)
+        self.assertIn('refs/tags/${STARLINGS_RELEASE_CANDIDATE}^{commit}', workflow)
         self.assertIn("--require-eligible", workflow)
         self.assertIn("--game-day", workflow)
         self.assertIn("game-day.json", workflow)

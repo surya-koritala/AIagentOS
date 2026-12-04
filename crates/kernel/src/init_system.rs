@@ -1285,7 +1285,7 @@ nice = -5
 
         let mut trusted = test_service("trusted");
         trusted.policy.sandbox = Some(crate::SandboxConfig {
-            workspace_dir: std::path::PathBuf::from("/tmp/agentos-trusted-rejected"),
+            workspace_dir: std::path::PathBuf::from("/tmp/starlings-trusted-rejected"),
             allowed_network_hosts: None,
             max_disk_usage_bytes: None,
             max_memory_bytes: None,

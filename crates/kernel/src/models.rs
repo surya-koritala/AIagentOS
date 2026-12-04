@@ -1,4 +1,4 @@
-//! Core data model structs for the AI Agent OS.
+//! Core data model structs for the Starlings.
 //!
 //! These structs represent the persisted entities in the system:
 //! sessions, agents, context snapshots, memory entries, module manifests,

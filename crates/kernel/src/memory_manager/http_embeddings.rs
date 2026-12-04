@@ -486,6 +486,7 @@ mod tests {
             created_at: now,
             last_accessed_at: now,
             embedding: None,
+            ..Fact::default()
         }
     }
     fn semantic_mock(dimension: usize) -> impl wiremock::Respond {
@@ -797,7 +798,7 @@ mod tests {
         invalid.data_dir = directory.path().join("invalid");
         invalid.embeddings.as_mut().unwrap().dimensions = 0;
         assert!(crate::AgentKernelImpl::from_config(&invalid).is_err());
-        assert!(!invalid.data_dir.join("agent_os.db").exists());
+        assert!(!invalid.data_dir.join("starlings.db").exists());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

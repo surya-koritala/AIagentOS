@@ -97,7 +97,7 @@ fn audit_line(e: &AuditEvent) {
 #[tokio::main]
 async fn main() {
     rule("════════════════════════════════════════════════════════════════════");
-    rule("  AI Agent OS — Governed Multi-Agent Execution (keyless, no LLM)");
+    rule("  Starlings — Governed Multi-Agent Execution (keyless, no LLM)");
     rule("════════════════════════════════════════════════════════════════════");
     println!();
     println!("Scenario: five agents share a workspace. Some try to break policy.");
@@ -485,6 +485,7 @@ async fn run_optional_live_turn(kernel: &Arc<AgentKernelImpl>) {
         }
     };
     let messages = vec![StandardMessage {
+        attachments: Vec::new(),
         provider_metadata: None,
         role: "user".into(),
         content: "In one short sentence, what is least-privilege access control?".into(),

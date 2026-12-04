@@ -3,7 +3,7 @@
 - **Status:** Accepted
 - **Date:** 2026-07-21
 - **Decision owner:** Platform/runtime
-- **Tracking:** [#116](https://github.com/surya-koritala/AIagentOS/issues/116)
+- **Tracking:** [#116](https://github.com/surya-koritala/starlings/issues/116)
 
 ## Context
 

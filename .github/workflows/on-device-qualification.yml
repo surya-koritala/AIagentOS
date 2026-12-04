@@ -70,22 +70,22 @@ jobs:
     uses: ./.github/workflows/protected-qualification-plan.yml
     with:
       profile: on-device
-      enabled: ${{ vars.AGENTOS_MODEL_QUALIFICATION_ENABLED }}
+      enabled: ${{ vars.STARLINGS_MODEL_QUALIFICATION_ENABLED }}
 
   exact-release-candidate:
     name: Exact-RC real GGUF CPU evidence
     needs: qualification-plan
     if: needs.qualification-plan.outputs.ready == 'true'
-    runs-on: [self-hosted, linux, x64, agentos-model]
+    runs-on: [self-hosted, linux, x64, starlings-model]
     timeout-minutes: 45
     environment: model-qualification
     env:
       # These protected environment variables keep runner topology and licensed
       # weight locations out of dispatch history and retained artifacts.
-      AGENTOS_GGUF_MODEL: ${{ vars.AGENTOS_GGUF_MODEL }}
-      AGENTOS_TOKENIZER: ${{ vars.AGENTOS_TOKENIZER }}
-      AGENTOS_ON_DEVICE_HARDWARE_ID: ${{ vars.AGENTOS_ON_DEVICE_HARDWARE_ID }}
-      RAYON_NUM_THREADS: ${{ vars.AGENTOS_ON_DEVICE_RAYON_THREADS || '4' }}
+      STARLINGS_GGUF_MODEL: ${{ vars.STARLINGS_GGUF_MODEL }}
+      STARLINGS_TOKENIZER: ${{ vars.STARLINGS_TOKENIZER }}
+      STARLINGS_ON_DEVICE_HARDWARE_ID: ${{ vars.STARLINGS_ON_DEVICE_HARDWARE_ID }}
+      RAYON_NUM_THREADS: ${{ vars.STARLINGS_ON_DEVICE_RAYON_THREADS || '4' }}
       QUALIFICATION_OUTPUT: target/qualification/on-device.json
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -115,7 +115,7 @@ jobs:
           [[ "$RELEASE_CANDIDATE" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?$ ]]
           [[ "$ENVIRONMENT_ID" =~ ^[A-Za-z0-9][A-Za-z0-9._:@+-]{0,99}$ ]]
           [[ "$MODEL_ID" =~ ^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,99}$ ]]
-          [[ "$AGENTOS_ON_DEVICE_HARDWARE_ID" =~ ^[A-Za-z0-9][A-Za-z0-9._:@+-]{0,99}$ ]]
+          [[ "$STARLINGS_ON_DEVICE_HARDWARE_ID" =~ ^[A-Za-z0-9][A-Za-z0-9._:@+-]{0,99}$ ]]
           [[ "$RAYON_NUM_THREADS" =~ ^[1-9][0-9]{0,2}$ ]]
           for value in \
             "$MAX_CONTEXT_TOKENS" "$MAX_MODEL_BYTES" "$MAX_RSS_BYTES" \
@@ -124,18 +124,18 @@ jobs:
           do
             [[ "$value" =~ ^[1-9][0-9]*$ ]]
           done
-          [[ "$AGENTOS_GGUF_MODEL" = /* ]]
-          [[ "$AGENTOS_TOKENIZER" = /* ]]
-          [[ ! -L "$AGENTOS_GGUF_MODEL" && -f "$AGENTOS_GGUF_MODEL" && -r "$AGENTOS_GGUF_MODEL" ]]
-          [[ ! -L "$AGENTOS_TOKENIZER" && -f "$AGENTOS_TOKENIZER" && -r "$AGENTOS_TOKENIZER" ]]
-          [[ "$AGENTOS_GGUF_MODEL" != "$GITHUB_WORKSPACE"/* ]]
-          [[ "$AGENTOS_TOKENIZER" != "$GITHUB_WORKSPACE"/* ]]
+          [[ "$STARLINGS_GGUF_MODEL" = /* ]]
+          [[ "$STARLINGS_TOKENIZER" = /* ]]
+          [[ ! -L "$STARLINGS_GGUF_MODEL" && -f "$STARLINGS_GGUF_MODEL" && -r "$STARLINGS_GGUF_MODEL" ]]
+          [[ ! -L "$STARLINGS_TOKENIZER" && -f "$STARLINGS_TOKENIZER" && -r "$STARLINGS_TOKENIZER" ]]
+          [[ "$STARLINGS_GGUF_MODEL" != "$GITHUB_WORKSPACE"/* ]]
+          [[ "$STARLINGS_TOKENIZER" != "$GITHUB_WORKSPACE"/* ]]
           git fetch --force origin "refs/tags/$RELEASE_CANDIDATE:refs/tags/$RELEASE_CANDIDATE"
           test "$(git rev-parse "refs/tags/$RELEASE_CANDIDATE^{commit}")" = "$GITHUB_SHA"
           test -z "$(git status --porcelain)"
       - name: Validate the qualification contract
         run: >-
-          cargo run -p adapters --example on_device_qualification
+          cargo run -p starlings-adapters --example on_device_qualification
           --features candle --locked -- --validate
       - name: Qualify real stream parity, cancellation drain, and resources
         env:
@@ -151,10 +151,10 @@ jobs:
           MAX_CANCELLATION_SECONDS: ${{ inputs.max_cancellation_seconds }}
         run: |
           set -euo pipefail
-          cargo run -p adapters --example on_device_qualification \
+          cargo run -p starlings-adapters --example on_device_qualification \
             --features candle --locked -- \
-            --model "$AGENTOS_GGUF_MODEL" \
-            --tokenizer "$AGENTOS_TOKENIZER" \
+            --model "$STARLINGS_GGUF_MODEL" \
+            --tokenizer "$STARLINGS_TOKENIZER" \
             --model-id "$MODEL_ID" \
             --chat-template "$CHAT_TEMPLATE" \
             --max-context-tokens "$MAX_CONTEXT_TOKENS" \
@@ -166,7 +166,7 @@ jobs:
             --expected-commit "$GITHUB_SHA" \
             --release-candidate "$RELEASE_CANDIDATE" \
             --environment-id "$ENVIRONMENT_ID" \
-            --hardware-id "$AGENTOS_ON_DEVICE_HARDWARE_ID" \
+            --hardware-id "$STARLINGS_ON_DEVICE_HARDWARE_ID" \
             --output "$GITHUB_WORKSPACE/$QUALIFICATION_OUTPUT"
       - name: Verify bounded exact-RC evidence
         env:
@@ -187,7 +187,7 @@ jobs:
             --arg commit "$GITHUB_SHA" \
             --arg release "$RELEASE_CANDIDATE" \
             --arg environment "$ENVIRONMENT_ID" \
-            --arg hardware "$AGENTOS_ON_DEVICE_HARDWARE_ID" \
+            --arg hardware "$STARLINGS_ON_DEVICE_HARDWARE_ID" \
             --arg model "$MODEL_ID" \
             --arg template "$CHAT_TEMPLATE" \
             --arg context "$MAX_CONTEXT_TOKENS" \

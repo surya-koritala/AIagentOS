@@ -5,7 +5,7 @@
 The Tauri/Svelte desktop client targets **WCAG 2.2 Level AA** for supported
 desktop platforms. This target is not a completed certification claim. It is a
 release criterion under
-[issue #126](https://github.com/surya-koritala/AIagentOS/issues/126).
+[issue #126](https://github.com/surya-koritala/starlings/issues/126).
 
 The checked-in baseline provides semantic landmarks and headings, a skip link,
 visible keyboard focus, named form and icon-only controls, current-page state,

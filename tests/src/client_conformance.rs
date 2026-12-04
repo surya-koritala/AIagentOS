@@ -6,9 +6,6 @@
 
 use std::sync::Arc;
 
-use agent_cli::OperatorClient;
-use agent_sdk::{KernelClient, SdkError, WireErrorCode};
-use agent_tui::{app::App, TuiClient};
 use async_trait::async_trait;
 use kernel::auth::Role;
 use kernel::mcp_server::{error_codes, McpClient, McpServer};
@@ -19,6 +16,9 @@ use kernel::syscall_server::{
 use kernel::tools::{SecurityAction, ToolBinding, ToolSecurity};
 use kernel::{AgentConfig, AgentKernelImpl, Priority};
 use serde_json::json;
+use starlings_cli::OperatorClient;
+use starlings_sdk::{KernelClient, SdkError, WireErrorCode};
+use starlings_tui::{app::App, TuiClient};
 use tauri_app::DesktopClient;
 
 const OWNER_TOOL: &str = "conformance_owner_catalog";
@@ -147,7 +147,7 @@ struct CliSurface(OperatorClient);
 #[async_trait]
 impl ClientSurface for CliSurface {
     fn name(&self) -> &'static str {
-        "CLI (agentctl)"
+        "CLI (starlingsctl)"
     }
 
     async fn ping(&mut self) -> SurfaceResult<()> {

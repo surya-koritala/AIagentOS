@@ -1,4 +1,4 @@
-//! AI Agent OS — Kernel Benchmarks
+//! Starlings — Kernel Benchmarks
 //!
 //! Tests the OS properties: concurrency, isolation, scheduling, fault tolerance.
 
@@ -18,7 +18,7 @@ use std::time::Instant;
 #[tokio::main]
 async fn main() {
     println!("╔═══════════════════════════════════════════════╗");
-    println!("║  AI Agent OS — Kernel Benchmark Suite         ║");
+    println!("║  Starlings — Kernel Benchmark Suite         ║");
     println!("╚═══════════════════════════════════════════════╝\n");
 
     let mut passed = 0;
@@ -116,7 +116,7 @@ async fn main() {
     let agent_a = uuid::Uuid::new_v4();
     let agent_b = uuid::Uuid::new_v4();
     let sandbox_root = std::env::temp_dir().join(format!(
-        "aiagentos-benchmark-sandbox-{}",
+        "starlings-benchmark-sandbox-{}",
         uuid::Uuid::new_v4()
     ));
     let workspace_a = sandbox_root.join("a");

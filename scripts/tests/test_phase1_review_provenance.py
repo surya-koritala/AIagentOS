@@ -27,7 +27,7 @@ from test_phase1_promotion_qualification import (  # noqa: E402
 )
 
 
-REPOSITORY = "surya-koritala/AIagentOS"
+REPOSITORY = "surya-koritala/starlings"
 
 
 class Phase1ReviewProvenanceTests(unittest.TestCase):
@@ -115,7 +115,7 @@ class Phase1ReviewProvenanceTests(unittest.TestCase):
         self.assertEqual(command[0:2], ["cosign", "verify-blob"])
         self.assertIn(
             (
-                "https://github.com/surya-koritala/AIagentOS/"
+                "https://github.com/surya-koritala/starlings/"
                 ".github/workflows/phase1-independent-review.yml"
                 f"@refs/tags/{RELEASE_CANDIDATE}"
             ),

@@ -1,4 +1,4 @@
-# AI Agent OS — Architecture
+# Starlings — Architecture
 
 > **Mental model (load-bearing):** *agents are processes, context is virtual
 > memory, tools are files, and the kernel orchestrates them.* Every module in
@@ -15,7 +15,7 @@ The durable OpenRaft storage-v2 implementation in
 `crates/kernel/src/cluster_consensus.rs` and the bounded mTLS peer/election
 runtime in `crates/kernel/src/cluster_runtime.rs` form the optional quorum
 authority. Under strict, default-off `[cluster_raft]` configuration,
-`agent-server` routes public membership and ownership mutations through the
+`starlings-server` routes public membership and ownership mutations through the
 replicated deterministic state machine and serves linearizable reads, including
 transparent follower forwarding. The disabled default retains the designated
 single SQLite authority. Application-listener leaves have a bounded replicated
@@ -36,7 +36,7 @@ do retain the committed authority term and exact bounded lease expiry.
 
 ## 1. The one-paragraph version
 
-AI Agent OS is a Rust workspace that runs AI agents the way Linux runs
+Starlings is a Rust workspace that runs AI agents the way Linux runs
 processes. A single orchestrator — `AgentKernelImpl` — owns every subsystem and
 wires them together. Agents are created, scheduled (CFS-style fair scheduling
 with priorities/nice), and given a token budget that behaves like virtual
@@ -62,7 +62,7 @@ crates/
   kernel/      # The OS kernel — ~60 modules, each maps to a Linux subsystem
   adapters/    # 9 LLM provider adapters + centralized streaming
   resources/   # Resource providers (filesystem, network, application, browser, …)
-  cli/         # `agent` binary (REPL/one-shot) + `agent-server` binary
+  cli/         # `starlings` binary (REPL/one-shot) + `starlings-server` binary
   sdk/         # Rust client SDK: KernelClient, ClusterClient, agent patterns
   tui/         # Ratatui terminal UI over the SDK
   tauri-app/   # Desktop app (Rust backend + Svelte/Vite frontend)
@@ -84,7 +84,7 @@ Three documented entry points (in `crates/kernel/src/lib.rs`):
 
 | Function | DB | Starts background runtime? | Use |
 |---|---|---|---|
-| `kernel::boot(&config)` | persistent (`config.data_dir/agent_os.db`) | **yes** | preferred for real binaries |
+| `kernel::boot(&config)` | persistent (`config.data_dir/starlings.db`) | **yes** | preferred for real binaries |
 | `kernel::boot_in_memory()` | in-memory SQLite | **yes** | tests, demos |
 | `AgentKernelImpl::new()` / `with_db_path()` / `from_config()` | varies | **no** | low-level construction |
 
@@ -112,7 +112,7 @@ directly in an entry point** — wire through `AgentKernelImpl::with_context_man
 
 ---
 
-## 4. Linux → Agent OS subsystem map
+## 4. Linux → Starlings subsystem map
 
 The Linux analogy describes module boundaries, not implementation maturity.
 Maturity is authoritative only in [the capability registry](capabilities.toml),
@@ -127,18 +127,22 @@ which CI verifies against every public kernel module.
 | `tools`; experimental `tool_descriptors`, `mount_table` | Governed named tools; VFS prototypes are outside v1 | `syscall-vfs` |
 | `ipc`, `delegation` | Inter-agent messaging + delegation | `agent-lifecycle` |
 | `mac`, `permissions`, `namespaces`, `auth`, `policy` | SELinux-style MAC, capabilities, isolation, tenancy | `tenant-authorization`, `tool-governance` |
-| `sandbox`, `docker_sandbox`, `resources` | Process/container/resource isolation | `sandbox-isolation` |
+| `sandbox`, `docker_sandbox`, `process_sandbox`, `seccomp`, `netfilter`, `resources` | Process/container/resource isolation | `sandbox-isolation` |
 | `cgroups`, `budget`, `rate_limit`, `metrics` | Resource control and accounting | `resource-accounting` |
 | `syscall_gate`, `custom_tools` | Tool enforcement chokepoint | `tool-governance` |
 | `init_system`, `runtime` | systemd-style service boot and supervision | `init-supervisor` |
-| SDK-backed `crates/cli/src/bin/agentctl.rs`, `agentps`, `procfs`, `observability`, `event_loop`, `sysctl` | typed control, audit, events, tunables | `operator-control` |
+| SDK-backed `crates/cli/src/bin/starlingsctl.rs`, `agentps`, `procfs`, `observability`, `event_loop`, `sysctl` | typed control, audit, events, tunables | `operator-control` |
 | `syscall_server`, `mcp`, `mcp_server`; experimental `syscall_interface` | Versioned JSON/TLS ABI and MCP; numbered prototype outside v1 | `syscall-vfs`, `wire-protocol` |
 | `agentpkg`, `package`, `agent_package`, `marketplace`, `agent_hub`, `tool_registry_share` | apt-like packages and registry | `package-trust` |
+| `skills` | Loadable modules with module signing: signed procedures that load as data and can only narrow a turn (`docs/SKILLS.md`) | `orchestrator-harness` |
 | `execution` | resumable think→act→observe loop | `turn-checkpoints` |
+| `browser` | Device class with a pluggable low-level driver (as `drivers/input`): per-agent browser sessions, action classifier, egress proxy. The DevTools driver lives in `resources::cdp`. See [COMPUTER_CONTROL.md](COMPUTER_CONTROL.md) | `tool-governance` |
+| `desktop` | Input subsystem with seat management (as `drivers/input` + logind seats): one seat held by one agent at a time, a kill switch, accessibility trees from a helper process, action classifier. The AT-SPI backend and the helper live in `resources::desktop`. See [COMPUTER_CONTROL.md](COMPUTER_CONTROL.md) | `tool-governance` |
 | `connector`, `memory_manager`, `models` | LLM/model/retrieval backends | `llm-memory-backends` |
 | `database` | Durable external data access helper | `durable-state` |
 | `github`, `vision`, `voice` | External and multimodal providers | `resource-providers` |
 | `production` | Runtime hardening primitives | `production-operations` |
+| `receipt`, `tracepoints` | Audit subsystem (signed per-turn run receipts) and tracepoints (OpenTelemetry GenAI spans) | `production-operations` |
 | `editing`, `function_calling`, `indexer`, `learning`, `linux_compat`, `modules`, `planning`, `shell` | Supporting utilities with an explicit per-module v1 disposition | `secondary-modules` ([inventory](SECONDARY_CAPABILITIES.md)) |
 | `config`, `prerequisites` | Configuration and host checks | `quality-gates` |
 
@@ -162,6 +166,70 @@ reconsider where it belongs.
    authorization-only compatibility/introspection helpers and must not be used
    as execution entry points.
 3. **Observe** — feed results back, loop until the turn completes.
+
+**Tools offered to the model.** The loop offers
+`ToolRegistry::offered_definitions_for_agent`: the tools visible in the agent's
+namespaces, minus any that `SyscallGate::static_tool_denial` reports as
+uncallable whatever the arguments — a missing required capability, or a MAC
+policy that denies the tool's action for every resource. Tools that only need
+an approval, and tools whose MAC verdict depends on the resource, stay offered.
+The filter reads the gate's own records and is advisory: a hidden tool that is
+called anyway is still denied by the gate.
+
+**Loop limits.** A turn ends when the model answers without tool calls, or at
+one of these budgets (`[budgets]` in `config.toml`, or the matching
+`AgentExecutor` setter):
+
+| Budget | Config key | Default | Setter |
+|---|---|---|---|
+| Model rounds ("steps") | `max_steps` | 10 | `set_max_steps` |
+| Cumulative tool calls | `max_tool_calls` | 0 (unlimited) | `set_max_tool_calls` |
+| Whole-turn wall clock | `max_turn_seconds` | 0 (unlimited) | `set_turn_deadline` |
+| Malformed tool calls | `max_malformed_tool_calls` | 3 | `set_max_malformed_tool_calls` |
+| USD spend | `max_usd`, `per_agent_max_usd`, `per_tenant_max_usd` | 0 (unlimited) | `set_budget_enforcer` |
+
+- The wall-clock budget is checked before each model round and before each
+  tool call. A model request or tool already in flight finishes first, so a
+  turn can overrun by the length of that step. The clock and the step count
+  restart when a paused checkpoint is resumed; the tool-call and
+  malformed-call counts are carried in the checkpoint.
+- When the step, tool-call, or wall-clock budget is reached, tool calls that
+  were requested but not started get an explicit "was not executed" result.
+  The executor then makes **one final model call with no tools offered**,
+  asking for a summary of what was done and what remains; that text is the
+  turn's output. If the call is refused by the USD ceiling, fails, or returns
+  no text, the output is a fixed message instead ("I've reached the maximum
+  number of tool call iterations…" for the step budget). Set
+  `summarize_on_budget_stop = false` to always use the fixed message and skip
+  the extra call. A USD stop never makes an extra call.
+- A tool call whose arguments are not a JSON object is not a provider error.
+  The adapter returns it flagged (`ToolCall::malformed`, raw text kept), and
+  the executor answers it with a tool result that explains the JSON error so
+  the model can retry. It never reaches the gate and is counted in
+  `UsageTelemetry::malformed_tool_calls`, not `tool_calls_made`. One call past
+  `max_malformed_tool_calls` ends the turn with a protocol error. This covers
+  the OpenAI-shaped unary and streaming parsers, Anthropic streamed
+  `input_json_delta` text, and Ollama string arguments. Gemini and unary
+  Anthropic deliver arguments as structured JSON, so a non-object there is
+  still a protocol error.
+
+**Steering.** `AgentExecutor::steering_handle()` returns a cloneable
+`SteeringHandle` that queues user messages for a running turn (at most 32
+pending, 64 KiB each). The loop drains the queue at the top of each round —
+after the previous round's tool results, before the next model call — appends
+each as a user message, and emits `StreamEvent::SteeringApplied`. A message that
+arrives while the model is writing its final answer makes the turn run another
+round. Surfaces reach it through
+`AgentKernelImpl::steer_request(agent_id, request_id, message)`, which is keyed
+like `cancel_request` and works only while that request is active. There is no
+wire syscall for it yet.
+
+**Tool-call receipts.** `StreamEvent::ToolCallResult` keeps its 200-character
+display preview and adds a `ToolCallReceipt`: the call id, the gate decision
+(`Allowed`, `Denied { reason }`, or `NotEvaluated { reason }` for calls that
+never reached the gate), the duration in milliseconds, and `sha256:<hex>`
+digests of the full argument text and the full result. The wire
+`MessageStreamEvent` is unchanged.
 
 **Mid-generation context switch.** A turn is resumable: `run_resumable`/`resume`
 with a `GenerationCheckpoint` let the scheduler pause a turn at a boundary and
@@ -275,7 +343,7 @@ bypass the combined declaration/slot gate from a new execution path.
   slots. Numeric cgroup IDs remain process-local.
 - **Budget** (`budget.rs`) — the single `BudgetEnforcer` caps cumulative USD on
   the LLM path (cgroups only bound per-minute tokens, not lifetime cost).
-- **Sandbox** (`sandbox.rs`, `docker_sandbox.rs`) — execution isolation.
+- **Sandbox** (`sandbox.rs`, `docker_sandbox.rs`, `process_sandbox.rs`, `seccomp.rs`, `netfilter.rs`) — execution isolation.
 - **Auth** (`auth.rs`) — account/tenant layer atop per-agent caps/budgets/namespaces.
 
 ---
@@ -333,8 +401,8 @@ This single protocol is the seam every client speaks to.
 
 | Surface | Crate | Notes |
 |---|---|---|
-| **Service** (primary) | `cli` `agent-server` bin | the kernel over the wire protocol |
-| **CLI** | `cli` `agent` bin | REPL, one-shot (`-c`), resume (`--conversation`), pipe |
+| **Service** (primary) | `cli` `starlings-server` bin | the kernel over the wire protocol |
+| **CLI** | `cli` `starlings` bin | REPL, one-shot (`-c`), resume (`--conversation`), pipe |
 | **Rust SDK** | `sdk` | `KernelClient` (storage/snapshot/memory/node/package, `connect_tls`) |
 | **Cluster** | `sdk::cluster` | `ClusterClient`, N nodes, `Placement::{LeastLoaded, RoundRobin}` |
 | **Agent patterns** | `sdk::patterns` | `ReActLoop`, `PlannerExecutor` |
@@ -342,9 +410,9 @@ This single protocol is the seam every client speaks to.
 | **Desktop** | `tauri-app` | Svelte/Vite frontend + Rust backend |
 | **MCP server** | `kernel::mcp_server` | JSON-RPC `initialize`/`tools.list`/`tools.call`, gate-enforced |
 
-The chosen **primary entry surface is the service** (`agent-server` + SDK/TUI as
+The chosen **primary entry surface is the service** (`starlings-server` + SDK/TUI as
 the lens). `boot()` starts the scheduler observer automatically. The CLI, Tauri
-app, and `agent-server` construct from config and then explicitly call
+app, and `starlings-server` construct from config and then explicitly call
 `start_runtime`; new entry points must follow one of those two complete paths.
 
 ---

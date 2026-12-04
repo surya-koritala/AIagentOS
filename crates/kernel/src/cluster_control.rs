@@ -43,7 +43,7 @@ thread_local! {
 
 #[cfg(test)]
 fn crash_cluster_mutation_after_step_for_test(statement: &str) {
-    let target = std::env::var("AIAGENTOS_TEST_EXIT_CLUSTER_AFTER_STEP")
+    let target = std::env::var("STARLINGS_TEST_EXIT_CLUSTER_AFTER_STEP")
         .ok()
         .and_then(|value| value.parse::<usize>().ok());
     CLUSTER_MUTATION_STEP_FOR_TEST.with(|counter| {
@@ -2818,7 +2818,7 @@ pub fn membership_join_payload(
     let challenge = hex_decode(challenge_hex)
         .filter(|value| value.len() == 32)
         .ok_or_else(|| storage_error("invalid cluster join challenge"))?;
-    let mut payload = b"AIagentOS cluster membership join v1".to_vec();
+    let mut payload = b"Starlings cluster membership join v1".to_vec();
     let min_protocol_version = registration.min_protocol_version.to_string();
     let protocol_version = registration.protocol_version.to_string();
     for field in [
@@ -3074,10 +3074,10 @@ mod tests {
             let id = uuid::Uuid::new_v4();
             Self {
                 authority_path: std::env::temp_dir().join(format!(
-                    "aiagentos-cluster-crash-authority-{operation}-{step}-{id}.db"
+                    "starlings-cluster-crash-authority-{operation}-{step}-{id}.db"
                 )),
                 member_path: std::env::temp_dir().join(format!(
-                    "aiagentos-cluster-crash-member-{operation}-{step}-{id}.db"
+                    "starlings-cluster-crash-member-{operation}-{step}-{id}.db"
                 )),
             }
         }
@@ -3716,19 +3716,19 @@ mod tests {
                     .arg("--ignored")
                     .arg("cluster_multi_table_mutation_crash_child_only")
                     .env(
-                        "AIAGENTOS_TEST_CLUSTER_CRASH_AUTHORITY_DB",
+                        "STARLINGS_TEST_CLUSTER_CRASH_AUTHORITY_DB",
                         &database.authority_path,
                     )
                     .env(
-                        "AIAGENTOS_TEST_CLUSTER_CRASH_MEMBER_DB",
+                        "STARLINGS_TEST_CLUSTER_CRASH_MEMBER_DB",
                         &database.member_path,
                     )
-                    .env("AIAGENTOS_TEST_CLUSTER_CRASH_OPERATION", operation)
+                    .env("STARLINGS_TEST_CLUSTER_CRASH_OPERATION", operation)
                     .env(
-                        "AIAGENTOS_TEST_CLUSTER_CRASH_INPUT",
+                        "STARLINGS_TEST_CLUSTER_CRASH_INPUT",
                         serde_json::to_string(&input).unwrap(),
                     )
-                    .env("AIAGENTOS_TEST_EXIT_CLUSTER_AFTER_STEP", step.to_string())
+                    .env("STARLINGS_TEST_EXIT_CLUSTER_AFTER_STEP", step.to_string())
                     .status()
                     .unwrap();
                 assert_eq!(
@@ -3772,15 +3772,15 @@ mod tests {
     #[test]
     #[ignore = "child-process helper for cluster multi-table crash regression"]
     fn cluster_multi_table_mutation_crash_child_only() {
-        let Some(authority) = std::env::var_os("AIAGENTOS_TEST_CLUSTER_CRASH_AUTHORITY_DB") else {
+        let Some(authority) = std::env::var_os("STARLINGS_TEST_CLUSTER_CRASH_AUTHORITY_DB") else {
             return;
         };
-        let member = std::env::var_os("AIAGENTOS_TEST_CLUSTER_CRASH_MEMBER_DB")
+        let member = std::env::var_os("STARLINGS_TEST_CLUSTER_CRASH_MEMBER_DB")
             .expect("cluster crash helper requires a member database");
-        let operation = std::env::var("AIAGENTOS_TEST_CLUSTER_CRASH_OPERATION")
+        let operation = std::env::var("STARLINGS_TEST_CLUSTER_CRASH_OPERATION")
             .expect("cluster crash helper requires an operation");
         let input: ClusterCrashInput = serde_json::from_str(
-            &std::env::var("AIAGENTOS_TEST_CLUSTER_CRASH_INPUT")
+            &std::env::var("STARLINGS_TEST_CLUSTER_CRASH_INPUT")
                 .expect("cluster crash helper requires operation input"),
         )
         .unwrap();

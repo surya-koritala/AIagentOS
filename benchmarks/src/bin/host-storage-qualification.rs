@@ -23,10 +23,10 @@ use serde::Serialize;
 
 const SCHEMA_VERSION: u32 = 1;
 const QUALIFICATION_CLASS: &str = "destructive_host_filesystem_enospc";
-const CONFIRMATION_ENV: &str = "AGENTOS_DESTRUCTIVE_STORAGE_QUALIFICATION";
+const CONFIRMATION_ENV: &str = "STARLINGS_DESTRUCTIVE_STORAGE_QUALIFICATION";
 const CONFIRMATION_VALUE: &str = "I_UNDERSTAND_THIS_DISPOSABLE_FILESYSTEM_WILL_BE_FILLED";
-const MARKER_NAME: &str = ".agentos-disposable-storage";
-const MARKER_VALUE: &str = "AIAGENTOS_DISPOSABLE_STORAGE_QUALIFICATION_V1\n";
+const MARKER_NAME: &str = ".starlings-disposable-storage";
+const MARKER_VALUE: &str = "STARLINGS_DISPOSABLE_STORAGE_QUALIFICATION_V1\n";
 const MIN_FILESYSTEM_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_FILESYSTEM_BYTES: u64 = 128 * 1024 * 1024;
 const FILL_CHUNK_BYTES: usize = 256 * 1024;
@@ -280,7 +280,7 @@ fn qualify(root: &Path, output: &Path) -> Result<(), String> {
         return Err("host storage qualification requires a --release build".into());
     }
     let (root, before) = validate_disposable_root(root, output)?;
-    let work = root.join("agentos-host-storage");
+    let work = root.join("starlings-host-storage");
     fs::create_dir(&work).map_err(|error| format!("create work directory: {error}"))?;
     let database = work.join("state.db");
     let filler = work.join("capacity-filler.bin");

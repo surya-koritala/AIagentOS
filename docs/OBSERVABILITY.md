@@ -1,6 +1,6 @@
 # Production observability contract
 
-AgentOS telemetry contract v1 defines the names, types, units, and complete
+Starlings telemetry contract v1 defines the names, types, units, and complete
 bounded label sets of every Prometheus family exported by the kernel. The
 machine-readable source of truth is
 [`observability/telemetry-contract-v1.toml`](../observability/telemetry-contract-v1.toml);
@@ -22,7 +22,7 @@ cancellation but uses a separate server correlation ID for logs.
 The structured span path is:
 
 ```text
-agentos.request
+starlings.request
 └── kernel.dispatch
     └── kernel.component (kernel | provider | tool | persistence)
 ```
@@ -32,7 +32,7 @@ event contains the static authorization action, fixed subsystem, outcome, and
 duration. It does not record credentials, tenant/user/agent IDs, prompts,
 memory contents, tool arguments/results, paths, or URLs.
 
-`agentos_requests_total` classifies each completed dispatch as `success`,
+`starlings_requests_total` classifies each completed dispatch as `success`,
 `rejected`, `failed`, `timed_out`, or `cancelled`. Rejections include expected
 client, authentication, authorization, policy, quota, lifecycle, and not-found
 responses; they are not availability failures. Dropping an in-flight dispatch
@@ -42,12 +42,14 @@ request, tenant, agent, tool, or provider labels.
 
 Protocol negotiation, malformed framing rejected before dispatch, the raw HTTP
 scrape handler, and external provider-side spans are not yet separate metric
-series. External OpenTelemetry export is not bundled in contract v1; JSON logs
-are the supported trace export.
+series. The request spans above are exported as JSON logs only. Agent turns
+additionally produce OpenTelemetry GenAI spans, described in
+[OpenTelemetry GenAI spans](#opentelemetry-genai-spans); those are a separate,
+opt-in export and are not part of telemetry contract v1.
 
 ## Export, disable, and privacy
 
-Metric HTTP export is opt-in: leave `AGENT_SERVER_METRICS_ADDR` unset to keep
+Metric HTTP export is opt-in: leave `STARLINGS_SERVER_METRICS_ADDR` unset to keep
 the listener disabled. The system-authorized wire `metrics` operation remains
 available to trusted operators and cannot be disabled independently in v1.
 Set `LOG_FORMAT=json` to export structured traces on stdout, or set
@@ -62,6 +64,196 @@ their normal log access, transport, retention, and deletion controls. Agent,
 tenant, user, credential, provider, tool, path, URL, prompt, content, argument,
 and result values are neither request metric labels nor request-span fields.
 
+## OpenTelemetry GenAI spans
+
+Each agent turn can be exported as OpenTelemetry spans that follow the GenAI
+semantic conventions. The kernel pins the convention version it emits in
+`kernel::tracepoints::GENAI_SEMCONV_VERSION` (`1.37.0`, schema URL
+`https://opentelemetry.io/schemas/1.37.0`). **The GenAI conventions are in
+Development status upstream**: attribute names may still change, and a change
+means bumping that constant and the names in `kernel::tracepoints::attr`
+together. Every name in the table below is a constant in that module and the
+tests assert against the constants, not against string literals.
+
+Spans are compiled in behind the kernel cargo feature `otel`. The `starlings`,
+`starlingsctl` and `starlings-server` binaries enable it by default
+(`starlings-cli` feature `otel`); the desktop app and library embedders do not
+unless they opt in. Compiled in is not the same as exporting: export is off
+until configured.
+
+### Span tree
+
+```text
+invoke_agent {agent name}                     one per turn (send_message / resume)
+├── chat {model}                              one per provider call, retries included
+├── execute_tool {tool}                       one per tool call the gate decided on
+├── chat {model}
+└── ...
+
+invoke_agent {parent}                         a parent turn that is still running
+└── invoke_agent {cloned child}               child turn started while it runs
+```
+
+A cloned child agent's turn is a child of the parent agent's `invoke_agent`
+span only when the parent's turn is in flight when the child's turn starts.
+Otherwise the child turn is a root span that carries
+`starlings.parent.agent.id`. Delegation over IPC is asynchronous and does not
+currently carry span context, so those turns are separate traces.
+
+### Attributes
+
+| Attribute | Span | Meaning |
+|---|---|---|
+| `gen_ai.operation.name` | all | `invoke_agent`, `chat` or `execute_tool` |
+| `gen_ai.agent.id`, `gen_ai.agent.name` | `invoke_agent` | Agent id and name |
+| `gen_ai.provider.name` | `invoke_agent`, `chat` | Provider id as registered with the kernel |
+| `gen_ai.request.model` | `invoke_agent`, `chat` | Model the session was created for |
+| `gen_ai.response.model` | `chat` | Model that answered, when reported |
+| `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens` | `invoke_agent`, `chat` | Token usage |
+| `gen_ai.conversation.id` | `invoke_agent` | Conversation id |
+| `gen_ai.tool.name`, `gen_ai.tool.call.id` | `execute_tool` | Tool and call id |
+| `error.type` | any failed span | Bounded error class; span status is `Error` |
+| `starlings.gate.decision` | `execute_tool` | `allowed`, `denied`, `approval_required`, ... |
+| `starlings.gate.reason` | `execute_tool` | Reason for a call that was not allowed; resources are hashed |
+| `starlings.policy.version` | `invoke_agent` | Digest of the MAC policy and capability set in force |
+| `starlings.tool.required_capabilities` | `execute_tool` | Capabilities the tool declaration requires |
+| `starlings.tool.approval_used` | `execute_tool` | Approval policy that applied to an allowed call |
+| `starlings.tool_call.tier` | `invoke_agent` | Tool-call tier of the model |
+| `starlings.tool_call.malformed` | `invoke_agent` | Malformed tool calls in the turn |
+| `starlings.budget.steps`, `.tool_calls`, `.tokens`, `.cost_micro_usd` | `invoke_agent` | Budget consumed by the turn |
+| `starlings.stop.reason` | `invoke_agent` | Why the turn ended (same value as the receipt) |
+| `starlings.request.id` | `invoke_agent` | Request id of the turn |
+| `starlings.receipt.id`, `starlings.receipt.stored` | `invoke_agent` | Signed run receipt for the turn and whether it was stored |
+| `starlings.parent.agent.id` | `invoke_agent` | Clone parent, when there is one |
+| `gen_ai.input.messages`, `gen_ai.output.messages`, `gen_ai.tool.call.arguments`, `gen_ai.tool.call.result` | `chat`, `execute_tool` | Content. **Only with `capture_content = true`** |
+
+### Privacy defaults
+
+No prompt, completion, tool argument or tool result is put on a span unless
+`[otel] capture_content = true`. Resource identifiers in gate reasons (paths,
+URLs) are replaced by an opaque hash. Agent ids, agent names, tool names, model
+and provider ids are exported: treat the collector as a system that holds
+agent metadata. Turning `capture_content` on sends conversation content to the
+collector and everything downstream of it.
+
+### Sending spans to a collector
+
+```toml
+[otel]
+enabled = true
+endpoint = "http://localhost:4318"   # OTLP/HTTP base; spans go to <endpoint>/v1/traces
+service_name = "starlings"
+capture_content = false
+max_queue_size = 2048                # spans buffered; more are dropped while full
+export_timeout_seconds = 10
+```
+
+The standard environment variables override the file:
+`OTEL_EXPORTER_OTLP_ENDPOINT` (setting it also enables export),
+`OTEL_EXPORTER_OTLP_HEADERS` (`key=value,key2=value2`; use this for collector
+credentials so they stay out of the config file) and `OTEL_SERVICE_NAME`.
+
+Any OpenTelemetry Collector with an `otlp` receiver that has the `http`
+protocol enabled (port 4318 by default) accepts the export:
+
+```yaml
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+exporters:
+  debug: {}
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      exporters: [debug]
+```
+
+The exporter speaks OTLP/HTTP with protobuf bodies only (no gRPC, no JSON
+encoding). Spans are queued in a bounded buffer and exported from a dedicated
+thread, so a slow or unreachable collector never delays or fails a turn; spans
+are dropped when the queue is full and the queue is flushed on kernel
+shutdown. The Prometheus metrics endpoint is unchanged by any of this.
+
+Verified only against in-process and local mock collectors. Export to a real
+collector, TLS collector endpoints and vendor backends have not been
+exercised.
+
+## Signed run receipts
+
+Every agent turn (`send_message`, streaming or not, and a resumed checkpoint)
+produces one signed receipt: a tamper-evident record of what ran, under which
+policy, and what the gate decided. Turns that fail, are cancelled or stop on a
+budget get a receipt too. Receipts are stored in the kernel database
+(`run_receipts`) and erased with the agent or tenant they belong to.
+
+The installation signs with an Ed25519 key held in
+`<data_dir>/receipt-signing-key.pk8` (owner-only). An in-memory kernel uses an
+ephemeral key that is lost on exit. The key id is the lowercase hex SHA-256 of
+the public key.
+
+### What a receipt contains
+
+| Field | Content |
+|---|---|
+| `schema_version` | `1` |
+| `receipt_id`, `request_id` | Receipt id; the caller's request id for streamed turns, otherwise generated |
+| `tenant_id` | Owning tenant |
+| `principal` | **Always `null` today**: the kernel does not know the delegating principal |
+| `agent` | `id`, `name`, `permission_profile`, `capabilities`, `parent_agent_id` (clone parent) |
+| `parent_receipt_id` | The clone parent's in-flight or latest receipt |
+| `provider_id`, `model_id`, `tool_call_tier` | Provider, model and tool-call tier used |
+| `started_at`, `ended_at` | RFC 3339 times |
+| `tool_calls[]` | In order: `name`, `call_id`, `arguments_digest`, `result_digest`, `decision`, `reason`, `duration_ms`, `required_capabilities`, `approval_used`, `executed` (`false` for a dry-run call that was evaluated but not run; absent in older receipts means `true`) |
+| `policy_version` | Digest of the MAC policy and capability set in force |
+| `stop` | `reason` (`final_answer`, `step_budget`, `tool_call_budget`, `wall_time_budget`, `cost_budget`, `paused`, `error`, `cancelled`), `summary_produced`, `detail` |
+| `usage` | Input/output/cached/total tokens, LLM requests, retries, tool calls, malformed tool calls, `estimated_cost_micro_usd` |
+| `files_changed[]` | One entry per workspace path the turn changed, sorted by path: `path`, `before_digest` (before the turn's first change, `null` if absent), `after_digest` (after its last change, `null` if deleted). Taken from the file checkpoint journal ([CHECKPOINTS.md](CHECKPOINTS.md)); paths that could not be hashed are omitted |
+| `mode` | `normal` or `dry_run`; absent in older receipts means `normal` |
+| `sequence`, `previous_receipt_hash` | Per-agent chain: position (from 1) and `sha256:<hex>` of the previous signed receipt |
+| `content` | Absent unless `[receipts] include_content = true`; then redacted, truncated previews |
+
+Receipts hold digests, not content. `approval_used` names the approval policy
+the tool declares; it is not a digest of the individual grant. A resumed
+checkpoint's receipt reports cumulative usage, and a failed or cancelled
+turn's usage carries tool-call counts only.
+
+The signed form is canonical JSON (sorted keys, no insignificant whitespace,
+integers only): `{algorithm, format, key_id, public_key_hex, receipt,
+signature_hex}`. The signature covers the domain
+`Starlings run receipt v1\0`, the key id and the canonical receipt bytes.
+Verification rejects any non-canonical encoding, an unknown key, and any other
+signing domain; there is no fallback.
+
+### Listing, exporting and verifying
+
+```bash
+starlingsctl receipt list AGENT_ID [--since RFC3339] [--until RFC3339] [--limit N]
+starlingsctl receipt show AGENT_ID RECEIPT_ID            # verified summary
+starlingsctl receipt export AGENT_ID RECEIPT_ID receipt.json
+starlingsctl receipt public-key receipt-key.json
+```
+
+Verification is offline. It needs the receipt file and the installation's
+public key file, and no server:
+
+```bash
+starlingsctl receipt verify receipt.json --public-key receipt-key.json
+```
+
+It prints a summary and exits non-zero if the receipt was altered, was signed
+by another key, or is not in canonical form. Without `--public-key` the
+command asks the connected server for its key instead. Obtain the public key
+over a channel you trust: a receipt verified against a key taken from the same
+untrusted place as the receipt proves nothing. From Rust, use
+`kernel::receipt::verify_receipt` and `verify_receipt_chain`; the latter also
+detects a removed or reordered receipt in an agent's chain.
+
+A receipt that could not be signed or stored never fails the turn: the failure
+is logged and counted in `starlings_receipt_write_failures_total`.
+
 ## Release-candidate SLO targets
 
 These are qualification targets, not a claim that the current release has
@@ -72,7 +264,7 @@ already met them:
 | Availability | `success / (success + failed + timed_out + cancelled)` | at least 99.5% | rolling 30 days |
 | Syscall latency | request histogram, split by bounded subsystem | non-agent/tool p95 below 1 second; agent p95 below 30 seconds with provider profile | rolling 24 hours |
 | Queue wait | turn/LLM wait-time deltas divided by admissions, plus waiting/capacity and starvation totals | mean below 250 ms and zero starvation increments under the qualified profile | rolling 24 hours |
-| LLM success | eligible `agent` request outcomes, provider health/circuit state, and exact live-provider qualification | at least 99% excluding policy/quota rejection | rolling 24 hours |
+| LLM success | eligible `starlings` request outcomes, provider health/circuit state, and exact live-provider qualification | at least 99% excluding policy/quota rejection | rolling 24 hours |
 | Tool success | eligible `tool` request outcomes and gate decisions | at least 99.5% after allowed admission | rolling 24 hours |
 | Auth and sandbox denial | rejected auth requests and bounded gate denial reasons | zero unexpected allows; denial volume has no success target | per release and incident |
 | Data durability | quota-ledger health, storage encryption state, signed-backup success/freshness, and restore drill | ledger healthy continuously; verified backup within 25 hours; restore drill passes | continuous/per release |
@@ -122,7 +314,7 @@ ineligible as proof of a human game day.
 ### Availability budget burn
 
 Confirm the contract version and deployment SHA, split
-`agentos_requests_total` by subsystem/outcome, inspect correlated JSON spans for
+`starlings_requests_total` by subsystem/outcome, inspect correlated JSON spans for
 the first failing subsystem, and check quota, queues, backup/storage health, and
 provider availability. Stop new admission or drain the node if failures are
 storage-integrity or isolation related. Do not retry non-retryable rejections.

@@ -123,6 +123,33 @@ pub const SQLITE_DATA_INVENTORY: &[StaticDataInventoryEntry] = &[
         "erase after facts with agent or tenant"
     ),
     sqlite_entry!(
+        "fact_history",
+        "agent",
+        "agents.tenant_id via agent_id",
+        "confidential archived memory versions and retraction reasons",
+        "until entry erasure, agent erasure, or tenant erasure",
+        "not encrypted; owner-only database file permissions",
+        "erase with fact, agent, or tenant"
+    ),
+    sqlite_entry!(
+        "memory_proposals",
+        "agent",
+        "agents.tenant_id via agent_id",
+        "pending memory consolidation proposals; may quote memory content",
+        "until agent or tenant erasure",
+        "not encrypted; owner-only database file permissions",
+        "erase with agent or tenant"
+    ),
+    sqlite_entry!(
+        "memory_consolidation_runs",
+        "agent",
+        "agents.tenant_id via agent_id",
+        "consolidation pass summaries; may quote memory content",
+        "until agent or tenant erasure",
+        "not encrypted; owner-only database file permissions",
+        "erase with agent or tenant"
+    ),
+    sqlite_entry!(
         "conversations",
         "agent",
         "agents.tenant_id via agent_id",
@@ -627,6 +654,15 @@ pub const SQLITE_DATA_INVENTORY: &[StaticDataInventoryEntry] = &[
         "retain"
     ),
     sqlite_entry!(
+        "run_receipts",
+        "agent+tenant",
+        "tenant_id; agents.tenant_id via agent_id",
+        "signed run audit records: agent identity, tool names, gate reasons and content digests; redacted content previews only when receipts.include_content is enabled",
+        "until agent or tenant erasure",
+        "not encrypted; owner-only database file permissions",
+        "erase with agent or tenant"
+    ),
+    sqlite_entry!(
         "deletion_receipts",
         "system",
         "none; receipts intentionally omit subject identifiers",
@@ -686,6 +722,28 @@ pub const NON_SQLITE_DATA_INVENTORY: &[StaticDataInventoryEntry] = &[
         "owner-only Unix permissions; raw key bytes never enter SQL text",
         "never embedded in or copied with database backups",
         "rotate offline; retire only after every dependent backup expires"
+    ),
+    boundary_entry!(
+        "file/receipt-signing-key",
+        "durable-file",
+        "system",
+        "none",
+        "Ed25519 private key that signs run receipts for this installation",
+        "for installation lifetime; receipts signed by a lost key stay verifiable with its exported public key",
+        "owner-only Unix permissions; never serialized over the wire",
+        "not copied with database backups; export the public key to verify receipts elsewhere",
+        "removing it starts a new signing identity on next use"
+    ),
+    boundary_entry!(
+        "file/checkpoints",
+        "durable-file",
+        "agent",
+        "none",
+        "prior content of workspace files an agent changed or deleted, plus step metadata",
+        "until evicted by the store or record limits, or erased with the agent or tenant",
+        "not encrypted; owner-only Unix permissions under the data directory",
+        "not copied with database backups",
+        "removed by agent or tenant erasure; bounded by oldest-first eviction"
     ),
     boundary_entry!(
         "file/operator-configuration",
@@ -871,7 +929,7 @@ pub const NON_SQLITE_DATA_INVENTORY: &[StaticDataInventoryEntry] = &[
         "metrics counters, bounded diagnostics, and audit broadcast events",
         "process lifetime unless an operator exports them",
         "process memory only; redaction and bounded-cardinality policy",
-        "not backed up by AI Agent OS",
+        "not backed up by Starlings",
         "process exit; exported copies follow sink policy"
     ),
     boundary_entry!(
@@ -904,7 +962,7 @@ pub const NON_SQLITE_DATA_INVENTORY: &[StaticDataInventoryEntry] = &[
         "tool inputs, outputs, repository content, and generated artifacts",
         "external workspace retention policy",
         "external transport and storage policy; outside kernel control",
-        "excluded from AI Agent OS backup",
+        "excluded from Starlings backup",
         "external workspace deletion policy; not erased by local hot-delete"
     ),
     boundary_entry!(
@@ -915,7 +973,7 @@ pub const NON_SQLITE_DATA_INVENTORY: &[StaticDataInventoryEntry] = &[
         "prompts, tool schemas, model outputs, and provider metadata",
         "provider contract and account policy",
         "provider transport/storage policy; outside kernel control",
-        "excluded from AI Agent OS backup",
+        "excluded from Starlings backup",
         "provider-side deletion/export policy; not erased by local hot-delete"
     ),
     boundary_entry!(
@@ -937,7 +995,7 @@ pub const NON_SQLITE_DATA_INVENTORY: &[StaticDataInventoryEntry] = &[
         "redacted operational telemetry",
         "external sink retention policy",
         "transport and storage policy of external sink",
-        "excluded from AI Agent OS backup",
+        "excluded from Starlings backup",
         "external sink deletion policy"
     ),
     boundary_entry!(
@@ -959,7 +1017,7 @@ pub const NON_SQLITE_DATA_INVENTORY: &[StaticDataInventoryEntry] = &[
         "tool inputs, outputs, sessions, cookies, and device state",
         "external integration policy",
         "external transport/storage policy",
-        "excluded from AI Agent OS backup",
+        "excluded from Starlings backup",
         "external integration deletion policy; not erased locally"
     ),
 ];

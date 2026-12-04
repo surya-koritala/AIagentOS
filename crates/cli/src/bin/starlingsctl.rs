@@ -3,109 +3,148 @@
 use std::io::{Read, Write};
 use std::time::Duration;
 
-use agent_cli::{policy, OperatorClient};
-use agent_sdk::ConnectionProfile;
+use starlings_cli::{policy, OperatorClient};
+use starlings_sdk::ConnectionProfile;
 
-/// Canonical `agentctl` usage text, shared by the usage-error and
+/// Canonical `starlingsctl` usage text, shared by the usage-error and
 /// explicit-help paths so the two can never drift apart.
-const USAGE: &str = "usage: agentctl [--addr HOST:PORT] [--token TOKEN] [--tenant TENANT_ID] \
-         <tenant-create|tenants|tenant-revoke|user-create|users|user-revoke|api-key-issue|api-keys|api-key-revoke|create|clone|list|inspect|message|stream|cancel|checkpoints|checkpoint-resume|checkpoint-delete|capabilities|vfs-mounts|vfs-open|vfs-invoke|vfs-close|vfs-data-open|vfs-kv-open|vfs-data-dup|vfs-data-read|vfs-data-write|vfs-data-list|vfs-data-stat|vfs-namespace-mounts|vfs-mount-entries|vfs-mount|vfs-unmount|vfs-workspace-mounts|vfs-workspace-open|vfs-open-at|vfs-dup|vfs-read|vfs-write|vfs-list|vfs-stat|providers|metrics|protocol|policy-validate|policy-explain|gate-stats|node-control-audit|cluster-membership-audit|cluster-certificate-rollout-audit|package-trust-key|package-revoke-key|package-publish|package-yank|package-fetch|package-search|package-install|package-rollback|package-remove|packages|package-run|pressure|tunables|tunable-set|tunable-rollback|tunable-history|status|pause|resume|stop|kill|wait|services|service-start|service-stop|service-restart|service-reload|service-history|backup-create|backup-retention|backup-status|data-inventory|backup-key-generate|backup-anchor-create|backup-verify|backup-restore|backup-disaster-recover|backup-corruption-recover|backup-remote-publish|backup-remote-fetch|storage-key-generate|storage-encrypt|storage-encrypt-recover|storage-key-rotate|storage-portable-export|storage-portable-verify|storage-portable-import|erase-agent|erase-user|erase-tenant> [ARGS...]\n\
+const USAGE: &str = "usage: starlingsctl [--addr HOST:PORT] [--token TOKEN] [--tenant TENANT_ID] \
+         <tenant-create|tenants|tenant-revoke|user-create|users|user-revoke|api-key-issue|api-keys|api-key-revoke|create|clone|list|inspect|message|stream|cancel|checkpoints|checkpoint-resume|checkpoint-delete|capabilities|vfs-mounts|vfs-open|vfs-invoke|vfs-close|vfs-data-open|vfs-kv-open|vfs-data-dup|vfs-data-read|vfs-data-write|vfs-data-list|vfs-data-stat|vfs-namespace-mounts|vfs-mount-entries|vfs-mount|vfs-unmount|vfs-workspace-mounts|vfs-workspace-open|vfs-open-at|vfs-dup|vfs-read|vfs-write|vfs-list|vfs-stat|providers|metrics|protocol|policy-validate|policy-explain|gate-stats|node-control-audit|cluster-membership-audit|cluster-certificate-rollout-audit|package-trust-key|package-revoke-key|package-publish|package-yank|package-fetch|package-search|package-install|package-rollback|package-remove|packages|package-run|pressure|tunables|tunable-set|tunable-rollback|tunable-history|status|pause|resume|stop|kill|wait|services|service-start|service-stop|service-restart|service-reload|service-history|backup-create|backup-retention|backup-status|data-inventory|backup-key-generate|backup-anchor-create|backup-verify|backup-restore|backup-disaster-recover|backup-corruption-recover|backup-remote-publish|backup-remote-fetch|storage-key-generate|storage-encrypt|storage-encrypt-recover|storage-key-rotate|storage-portable-export|storage-portable-verify|storage-portable-import|erase-agent|erase-user|erase-tenant|memory|skill> [ARGS...]\n\
          \n\
          public runtime commands:\n\
-           agentctl [SERVER OPTIONS] tenant-create NAME\n\
-           agentctl [SERVER OPTIONS] tenants\n\
-           agentctl [SERVER OPTIONS] tenant-revoke TENANT_ID --confirm TENANT_ID\n\
-           agentctl [SERVER OPTIONS] [--tenant TENANT_ID] user-create USERNAME EMAIL ROLE\n\
-           agentctl [SERVER OPTIONS] [--tenant TENANT_ID] users\n\
-           agentctl [SERVER OPTIONS] user-revoke USER_ID --confirm USER_ID\n\
-           agentctl [SERVER OPTIONS] [--tenant TENANT_ID] api-key-issue USER_ID NAME\n\
-           agentctl [SERVER OPTIONS] [--tenant TENANT_ID] api-keys\n\
-           agentctl [SERVER OPTIONS] api-key-revoke KEY_ID --confirm KEY_ID\n\
+           starlingsctl [SERVER OPTIONS] tenant-create NAME\n\
+           starlingsctl [SERVER OPTIONS] tenants\n\
+           starlingsctl [SERVER OPTIONS] tenant-revoke TENANT_ID --confirm TENANT_ID\n\
+           starlingsctl [SERVER OPTIONS] [--tenant TENANT_ID] user-create USERNAME EMAIL ROLE\n\
+           starlingsctl [SERVER OPTIONS] [--tenant TENANT_ID] users\n\
+           starlingsctl [SERVER OPTIONS] user-revoke USER_ID --confirm USER_ID\n\
+           starlingsctl [SERVER OPTIONS] [--tenant TENANT_ID] api-key-issue USER_ID NAME\n\
+           starlingsctl [SERVER OPTIONS] [--tenant TENANT_ID] api-keys\n\
+           starlingsctl [SERVER OPTIONS] api-key-revoke KEY_ID --confirm KEY_ID\n\
            --tenant is only for trusted-system bootstrap and inventory.\n\
            ROLE is admin, user, read_only, or operator (read_only alias).\n\
-           agentctl [SERVER OPTIONS] vfs-mounts AGENT_ID\n\
-           agentctl [SERVER OPTIONS] vfs-open AGENT_ID /tools/NAME\n\
-           agentctl [SERVER OPTIONS] vfs-invoke AGENT_ID HANDLE ARGUMENTS_JSON\n\
-           agentctl [SERVER OPTIONS] vfs-close AGENT_ID HANDLE\n\
-           agentctl [SERVER OPTIONS] vfs-data-open AGENT_ID MOUNT_PATH RIGHTS\n\
-           agentctl [SERVER OPTIONS] vfs-kv-open AGENT_ID KV_MOUNT KEY RIGHTS\n\
-           agentctl [SERVER OPTIONS] vfs-data-dup AGENT_ID HANDLE RIGHTS\n\
-           agentctl [SERVER OPTIONS] vfs-data-read AGENT_ID HANDLE [ARGUMENTS_JSON]\n\
-           agentctl [SERVER OPTIONS] vfs-data-write AGENT_ID HANDLE ARGUMENTS_JSON\n\
-           agentctl [SERVER OPTIONS] vfs-data-list AGENT_ID HANDLE\n\
-           agentctl [SERVER OPTIONS] vfs-data-stat AGENT_ID HANDLE\n\
-           agentctl [SERVER OPTIONS] vfs-namespace-mounts AGENT_ID\n\
-           agentctl [SERVER OPTIONS] vfs-mount-entries AGENT_ID MOUNT_PATH\n\
-           agentctl [SERVER OPTIONS] vfs-mount AGENT_ID TABLE_ID TABLE_GENERATION MOUNT_PATH <tools|workspace|memory|kv|ipc>\n\
-           agentctl [SERVER OPTIONS] vfs-unmount AGENT_ID TABLE_ID TABLE_GENERATION MOUNT_PATH MOUNT_ID\n\
-           agentctl [SERVER OPTIONS] vfs-workspace-mounts AGENT_ID\n\
-           agentctl [SERVER OPTIONS] vfs-workspace-open AGENT_ID PATH <file|directory> RIGHTS [--allow-missing]\n\
-           agentctl [SERVER OPTIONS] vfs-open-at AGENT_ID DIRECTORY_HANDLE RELATIVE_PATH <file|directory> RIGHTS [--allow-missing]\n\
-           agentctl [SERVER OPTIONS] vfs-dup AGENT_ID HANDLE RIGHTS\n\
-           agentctl [SERVER OPTIONS] vfs-read AGENT_ID HANDLE [OFFSET [MAX_BYTES]]\n\
-           agentctl [SERVER OPTIONS] vfs-write AGENT_ID HANDLE SOURCE_FILE_OR_DASH\n\
-           agentctl [SERVER OPTIONS] vfs-list AGENT_ID DIRECTORY_HANDLE\n\
-           agentctl [SERVER OPTIONS] vfs-stat AGENT_ID HANDLE\n\
-           agentctl [SERVER OPTIONS] create NAME TASK [PROVIDER [PROFILE [PRIORITY]]]\n\
-           agentctl [SERVER OPTIONS] clone PARENT_ID CHILD_UUID NAME [CAPABILITY_DROP_CSV]\n\
-           agentctl [SERVER OPTIONS] message AGENT_ID MESSAGE\n\
-           agentctl [SERVER OPTIONS] stream REQUEST_ID AGENT_ID MESSAGE\n\
-           agentctl [SERVER OPTIONS] cancel REQUEST_ID AGENT_ID\n\
-           agentctl [SERVER OPTIONS] checkpoints AGENT_ID\n\
-           agentctl [SERVER OPTIONS] checkpoint-resume AGENT_ID CHECKPOINT_ID\n\
-           agentctl [SERVER OPTIONS] checkpoint-delete AGENT_ID CHECKPOINT_ID\n\
-           agentctl [SERVER OPTIONS] capabilities AGENT_ID\n\
-           agentctl [SERVER OPTIONS] providers\n\
-           agentctl [SERVER OPTIONS] metrics\n\
-           agentctl [SERVER OPTIONS] protocol\n\
+           starlingsctl [SERVER OPTIONS] vfs-mounts AGENT_ID\n\
+           starlingsctl [SERVER OPTIONS] vfs-open AGENT_ID /tools/NAME\n\
+           starlingsctl [SERVER OPTIONS] vfs-invoke AGENT_ID HANDLE ARGUMENTS_JSON\n\
+           starlingsctl [SERVER OPTIONS] vfs-close AGENT_ID HANDLE\n\
+           starlingsctl [SERVER OPTIONS] vfs-data-open AGENT_ID MOUNT_PATH RIGHTS\n\
+           starlingsctl [SERVER OPTIONS] vfs-kv-open AGENT_ID KV_MOUNT KEY RIGHTS\n\
+           starlingsctl [SERVER OPTIONS] vfs-data-dup AGENT_ID HANDLE RIGHTS\n\
+           starlingsctl [SERVER OPTIONS] vfs-data-read AGENT_ID HANDLE [ARGUMENTS_JSON]\n\
+           starlingsctl [SERVER OPTIONS] vfs-data-write AGENT_ID HANDLE ARGUMENTS_JSON\n\
+           starlingsctl [SERVER OPTIONS] vfs-data-list AGENT_ID HANDLE\n\
+           starlingsctl [SERVER OPTIONS] vfs-data-stat AGENT_ID HANDLE\n\
+           starlingsctl [SERVER OPTIONS] vfs-namespace-mounts AGENT_ID\n\
+           starlingsctl [SERVER OPTIONS] vfs-mount-entries AGENT_ID MOUNT_PATH\n\
+           starlingsctl [SERVER OPTIONS] vfs-mount AGENT_ID TABLE_ID TABLE_GENERATION MOUNT_PATH <tools|workspace|memory|kv|ipc>\n\
+           starlingsctl [SERVER OPTIONS] vfs-unmount AGENT_ID TABLE_ID TABLE_GENERATION MOUNT_PATH MOUNT_ID\n\
+           starlingsctl [SERVER OPTIONS] vfs-workspace-mounts AGENT_ID\n\
+           starlingsctl [SERVER OPTIONS] vfs-workspace-open AGENT_ID PATH <file|directory> RIGHTS [--allow-missing]\n\
+           starlingsctl [SERVER OPTIONS] vfs-open-at AGENT_ID DIRECTORY_HANDLE RELATIVE_PATH <file|directory> RIGHTS [--allow-missing]\n\
+           starlingsctl [SERVER OPTIONS] vfs-dup AGENT_ID HANDLE RIGHTS\n\
+           starlingsctl [SERVER OPTIONS] vfs-read AGENT_ID HANDLE [OFFSET [MAX_BYTES]]\n\
+           starlingsctl [SERVER OPTIONS] vfs-write AGENT_ID HANDLE SOURCE_FILE_OR_DASH\n\
+           starlingsctl [SERVER OPTIONS] vfs-list AGENT_ID DIRECTORY_HANDLE\n\
+           starlingsctl [SERVER OPTIONS] vfs-stat AGENT_ID HANDLE\n\
+           starlingsctl [SERVER OPTIONS] create NAME TASK [PROVIDER [PROFILE [PRIORITY]]]\n\
+           starlingsctl [SERVER OPTIONS] clone PARENT_ID CHILD_UUID NAME [CAPABILITY_DROP_CSV]\n\
+           starlingsctl [SERVER OPTIONS] message AGENT_ID MESSAGE\n\
+           starlingsctl [SERVER OPTIONS] stream REQUEST_ID AGENT_ID MESSAGE\n\
+           starlingsctl [SERVER OPTIONS] cancel REQUEST_ID AGENT_ID\n\
+           starlingsctl [SERVER OPTIONS] checkpoints AGENT_ID\n\
+           starlingsctl [SERVER OPTIONS] checkpoint-resume AGENT_ID CHECKPOINT_ID\n\
+           starlingsctl [SERVER OPTIONS] checkpoint-delete AGENT_ID CHECKPOINT_ID\n\
+           starlingsctl [SERVER OPTIONS] capabilities AGENT_ID\n\
+           starlingsctl [SERVER OPTIONS] providers\n\
+           starlingsctl [SERVER OPTIONS] metrics\n\
+           starlingsctl [SERVER OPTIONS] protocol\n\
+         \n\
+         memory commands (entries carry source, confidence and trust; see docs/MEMORY.md):\n\
+           starlingsctl [SERVER OPTIONS] memory list AGENT_ID [--kind KIND] [--scope SCOPE]\n\
+           starlingsctl [SERVER OPTIONS] memory show AGENT_ID ENTRY_ID\n\
+           starlingsctl [SERVER OPTIONS] memory edit AGENT_ID ENTRY_ID [--content TEXT] [--confidence 0-100]\n\
+           starlingsctl [SERVER OPTIONS] memory retract AGENT_ID ENTRY_ID REASON\n\
+           starlingsctl [SERVER OPTIONS] memory confirm AGENT_ID ENTRY_ID\n\
+           starlingsctl [SERVER OPTIONS] memory restore AGENT_ID HISTORY_ID\n\
+           starlingsctl [SERVER OPTIONS] memory erase AGENT_ID ENTRY_ID --confirm ENTRY_ID\n\
+           starlingsctl [SERVER OPTIONS] memory export AGENT_ID [OUTPUT_FILE]\n\
+           starlingsctl [SERVER OPTIONS] memory import AGENT_ID FILE_OR_DASH [--trusted]\n\
+           starlingsctl [SERVER OPTIONS] memory consolidate AGENT_ID [--dry-run] [--scope SCOPE]\n\
+           starlingsctl [SERVER OPTIONS] memory proposals list AGENT_ID\n\
+           starlingsctl [SERVER OPTIONS] memory proposals apply AGENT_ID PROPOSAL_ID [--keep ENTRY_ID]\n\
+           starlingsctl [SERVER OPTIONS] memory proposals reject AGENT_ID PROPOSAL_ID\n\
+           starlingsctl [SERVER OPTIONS] memory revert AGENT_ID CHANGE_ID\n\
+           starlingsctl [SERVER OPTIONS] memory summaries AGENT_ID\n\
+           KIND is fact, preference, procedure, project_note, lesson or instruction.\n\
+           SCOPE is agent, global, project or project:KEY. export and import use JSON lines.\n\
+         \n\
+         skill commands (local files and data directory; see docs/SKILLS.md):\n\
+           starlingsctl skill keygen PUBLISHER KEY_ID PRIVATE_KEY_FILE PUBLIC_KEY_FILE\n\
+           starlingsctl skill pack SKILL_DIR --key PRIVATE_KEY_FILE --publisher PUBLISHER --key-id KEY_ID [--out FILE]\n\
+           starlingsctl skill verify ARCHIVE [--public-key PUBLIC_KEY_FILE]\n\
+           starlingsctl skill trust-key PUBLISHER KEY_ID PUBLIC_KEY_FILE\n\
+           starlingsctl skill install ARCHIVE_OR_DIR [--scope SCOPE]\n\
+           starlingsctl skill list\n\
+           starlingsctl skill show|enable|disable|trust|untrust|remove NAME [--scope SCOPE]\n\
+           starlingsctl skill export NAME OUTPUT_FILE [--scope SCOPE]\n\
+           Store commands accept [--data-dir DIR] [--skill-tenant TENANT_ID]. SCOPE is global, project:KEY or agent:AGENT_ID.\n\
          \n\
          policy authoring commands (offline, machine-readable):\n\
-           agentctl policy-validate POLICY_FILE\n\
-           agentctl policy-explain POLICY_FILE --subject SUBJECT --action ACTION --object OBJECT\n\
+           starlingsctl policy-validate POLICY_FILE\n\
+           starlingsctl policy-explain POLICY_FILE --subject SUBJECT --action ACTION --object OBJECT\n\
          \n\
          system audit commands:\n\
-           agentctl [SERVER OPTIONS] gate-stats\n\
-           agentctl [SERVER OPTIONS] node-control-audit [LIMIT]\n\
-           agentctl [SERVER OPTIONS] cluster-membership-audit [LIMIT]\n\
-           agentctl [SERVER OPTIONS] cluster-certificate-rollout-audit [LIMIT]\n\
+           starlingsctl [SERVER OPTIONS] gate-stats\n\
+           starlingsctl [SERVER OPTIONS] node-control-audit [LIMIT]\n\
+           starlingsctl [SERVER OPTIONS] cluster-membership-audit [LIMIT]\n\
+           starlingsctl [SERVER OPTIONS] cluster-certificate-rollout-audit [LIMIT]\n\
+         \n\
+         signed run receipt commands:\n\
+           starlingsctl [SERVER OPTIONS] receipt list AGENT_ID [--since RFC3339] [--until RFC3339] [--limit N]\n\
+           starlingsctl [SERVER OPTIONS] receipt show AGENT_ID RECEIPT_ID [--json]\n\
+           starlingsctl [SERVER OPTIONS] receipt export AGENT_ID <RECEIPT_ID|--request REQUEST_ID> OUTPUT_FILE\n\
+           starlingsctl [SERVER OPTIONS] receipt public-key [OUTPUT_FILE]\n\
+           starlingsctl receipt verify RECEIPT_FILE --public-key PUBLIC_KEY_FILE [--json]   (offline)\n\
+             (RECEIPT_FILE may also be an orchestrator verification-record.json)\n\
+           starlingsctl [SERVER OPTIONS] receipt verify RECEIPT_FILE [--json]\n\
          \n\
          signed package commands:\n\
-           agentctl [SERVER OPTIONS] package-trust-key PUBLISHER KEY_ID PUBLIC_KEY_FILE VALID_FROM [--valid-until RFC3339] [--supersedes KEY_ID]\n\
-           agentctl [SERVER OPTIONS] package-revoke-key KEY_ID --confirm KEY_ID\n\
-           agentctl [SERVER OPTIONS] package-publish ARCHIVE_FILE\n\
-           agentctl [SERVER OPTIONS] package-yank NAME VERSION --confirm NAME@VERSION\n\
-           agentctl [SERVER OPTIONS] package-fetch NAME VERSION OUTPUT_FILE\n\
-           agentctl [SERVER OPTIONS] package-search QUERY\n\
-           agentctl [SERVER OPTIONS] package-install NAME [REQUIREMENT]\n\
-           agentctl [SERVER OPTIONS] package-rollback NAME --confirm NAME\n\
-           agentctl [SERVER OPTIONS] package-remove NAME --confirm NAME\n\
-           agentctl [SERVER OPTIONS] packages\n\
-           agentctl [SERVER OPTIONS] package-run NAME\n\
+           starlingsctl [SERVER OPTIONS] package-trust-key PUBLISHER KEY_ID PUBLIC_KEY_FILE VALID_FROM [--valid-until RFC3339] [--supersedes KEY_ID]\n\
+           starlingsctl [SERVER OPTIONS] package-revoke-key KEY_ID --confirm KEY_ID\n\
+           starlingsctl [SERVER OPTIONS] package-publish ARCHIVE_FILE\n\
+           starlingsctl [SERVER OPTIONS] package-yank NAME VERSION --confirm NAME@VERSION\n\
+           starlingsctl [SERVER OPTIONS] package-fetch NAME VERSION OUTPUT_FILE\n\
+           starlingsctl [SERVER OPTIONS] package-search QUERY\n\
+           starlingsctl [SERVER OPTIONS] package-install NAME [REQUIREMENT]\n\
+           starlingsctl [SERVER OPTIONS] package-rollback NAME --confirm NAME\n\
+           starlingsctl [SERVER OPTIONS] package-remove NAME --confirm NAME\n\
+           starlingsctl [SERVER OPTIONS] packages\n\
+           starlingsctl [SERVER OPTIONS] package-run NAME\n\
          \n\
          storage commands:\n\
-           agentctl [SERVER OPTIONS] backup-create BACKUP_ROOT NAME\n\
-           agentctl [SERVER OPTIONS] backup-retention BACKUP_ROOT KEEP_LATEST MAX_AGE_SECONDS <--dry-run|--confirm>\n\
-           agentctl [SERVER OPTIONS] backup-status\n\
-           agentctl [SERVER OPTIONS] data-inventory\n\
-           agentctl backup-key-generate KEY_ID PRIVATE_KEY_FILE PUBLIC_TRUST_FILE\n\
-           agentctl backup-anchor-create BACKUP_DIR PUBLIC_TRUST_FILE ANCHOR_FILE [--storage-key KEY_FILE]\n\
-           agentctl backup-verify BACKUP_DIR [--storage-key KEY_FILE] [--require-signature PUBLIC_TRUST_FILE] [--require-anchor ANCHOR_FILE]\n\
-           agentctl backup-restore BACKUP_DIR DATABASE [--storage-key KEY_FILE] [--require-signature PUBLIC_TRUST_FILE] [--require-anchor ANCHOR_FILE] --confirm-offline\n\
-           agentctl backup-disaster-recover BACKUP_DIR CONFIG_FILE PUBLIC_TRUST_FILE ANCHOR_FILE --confirm-offline\n\
-           agentctl backup-corruption-recover BACKUP_DIR CONFIG_FILE PUBLIC_TRUST_FILE ANCHOR_FILE EXPECTED_INSTALLATION_ID --confirm-offline\n\
-           agentctl backup-remote-publish BACKUP_DIR PUBLIC_TRUST_FILE ANCHOR_FILE ENDPOINT BUCKET PREFIX RETAIN_UNTIL [--region REGION] [--storage-key KEY_FILE] [--allow-loopback-http] --confirm-compliance-lock\n\
-           agentctl backup-remote-fetch ENDPOINT BUCKET PREFIX PUBLICATION_REPORT DEST_BACKUP_DIR PUBLIC_TRUST_FILE ANCHOR_FILE [--region REGION] [--storage-key KEY_FILE] [--allow-loopback-http]\n\
-           agentctl storage-key-generate KEY_ID KEY_FILE\n\
-           agentctl storage-encrypt DATABASE KEY_FILE --confirm-offline\n\
-           agentctl storage-encrypt-recover DATABASE KEY_FILE --confirm-offline\n\
-           agentctl storage-key-rotate DATABASE CURRENT_KEY_FILE NEXT_KEY_FILE --confirm-offline\n\
-           agentctl storage-portable-export DATABASE BUNDLE_DIR [--storage-key KEY_FILE] --confirm-offline\n\
-           agentctl storage-portable-verify BUNDLE_DIR\n\
-           agentctl storage-portable-import BUNDLE_DIR DATABASE [--storage-key KEY_FILE] --confirm-offline\n\
-           agentctl [SERVER OPTIONS] kill AGENT_ID --confirm AGENT_ID\n\
-           agentctl [SERVER OPTIONS] erase-agent AGENT_ID --confirm AGENT_ID\n\
-           agentctl [SERVER OPTIONS] erase-user USER_ID --confirm USER_ID\n\
-           agentctl [SERVER OPTIONS] erase-tenant TENANT_ID --confirm TENANT_ID";
+           starlingsctl [SERVER OPTIONS] backup-create BACKUP_ROOT NAME\n\
+           starlingsctl [SERVER OPTIONS] backup-retention BACKUP_ROOT KEEP_LATEST MAX_AGE_SECONDS <--dry-run|--confirm>\n\
+           starlingsctl [SERVER OPTIONS] backup-status\n\
+           starlingsctl [SERVER OPTIONS] data-inventory\n\
+           starlingsctl backup-key-generate KEY_ID PRIVATE_KEY_FILE PUBLIC_TRUST_FILE\n\
+           starlingsctl backup-anchor-create BACKUP_DIR PUBLIC_TRUST_FILE ANCHOR_FILE [--storage-key KEY_FILE]\n\
+           starlingsctl backup-verify BACKUP_DIR [--storage-key KEY_FILE] [--require-signature PUBLIC_TRUST_FILE] [--require-anchor ANCHOR_FILE]\n\
+           starlingsctl backup-restore BACKUP_DIR DATABASE [--storage-key KEY_FILE] [--require-signature PUBLIC_TRUST_FILE] [--require-anchor ANCHOR_FILE] --confirm-offline\n\
+           starlingsctl backup-disaster-recover BACKUP_DIR CONFIG_FILE PUBLIC_TRUST_FILE ANCHOR_FILE --confirm-offline\n\
+           starlingsctl backup-corruption-recover BACKUP_DIR CONFIG_FILE PUBLIC_TRUST_FILE ANCHOR_FILE EXPECTED_INSTALLATION_ID --confirm-offline\n\
+           starlingsctl backup-remote-publish BACKUP_DIR PUBLIC_TRUST_FILE ANCHOR_FILE ENDPOINT BUCKET PREFIX RETAIN_UNTIL [--region REGION] [--storage-key KEY_FILE] [--allow-loopback-http] --confirm-compliance-lock\n\
+           starlingsctl backup-remote-fetch ENDPOINT BUCKET PREFIX PUBLICATION_REPORT DEST_BACKUP_DIR PUBLIC_TRUST_FILE ANCHOR_FILE [--region REGION] [--storage-key KEY_FILE] [--allow-loopback-http]\n\
+           starlingsctl storage-key-generate KEY_ID KEY_FILE\n\
+           starlingsctl storage-encrypt DATABASE KEY_FILE --confirm-offline\n\
+           starlingsctl storage-encrypt-recover DATABASE KEY_FILE --confirm-offline\n\
+           starlingsctl storage-key-rotate DATABASE CURRENT_KEY_FILE NEXT_KEY_FILE --confirm-offline\n\
+           starlingsctl storage-portable-export DATABASE BUNDLE_DIR [--storage-key KEY_FILE] --confirm-offline\n\
+           starlingsctl storage-portable-verify BUNDLE_DIR\n\
+           starlingsctl storage-portable-import BUNDLE_DIR DATABASE [--storage-key KEY_FILE] --confirm-offline\n\
+           starlingsctl [SERVER OPTIONS] kill AGENT_ID --confirm AGENT_ID\n\
+           starlingsctl [SERVER OPTIONS] erase-agent AGENT_ID --confirm AGENT_ID\n\
+           starlingsctl [SERVER OPTIONS] erase-user USER_ID --confirm USER_ID\n\
+           starlingsctl [SERVER OPTIONS] erase-tenant TENANT_ID --confirm TENANT_ID";
 
 /// Usage error. Diagnostics go to stderr with a non-zero exit so a mistyped
 /// command can never be mistaken for success by a script.
@@ -114,14 +153,14 @@ fn usage() -> ! {
     std::process::exit(2);
 }
 
-fn workspace_rights(value: &str) -> Vec<agent_sdk::WorkspaceRight> {
+fn workspace_rights(value: &str) -> Vec<starlings_sdk::WorkspaceRight> {
     value
         .split(',')
         .map(|right| match right {
-            "read" => agent_sdk::WorkspaceRight::Read,
-            "write" => agent_sdk::WorkspaceRight::Write,
-            "list" => agent_sdk::WorkspaceRight::List,
-            "stat" => agent_sdk::WorkspaceRight::Stat,
+            "read" => starlings_sdk::WorkspaceRight::Read,
+            "write" => starlings_sdk::WorkspaceRight::Write,
+            "list" => starlings_sdk::WorkspaceRight::List,
+            "stat" => starlings_sdk::WorkspaceRight::Stat,
             _ => usage(),
         })
         .collect()
@@ -130,10 +169,10 @@ fn workspace_rights(value: &str) -> Vec<agent_sdk::WorkspaceRight> {
 fn workspace_request(
     path: String,
     args: &mut impl Iterator<Item = String>,
-) -> agent_sdk::WorkspaceOpenRequest {
+) -> starlings_sdk::WorkspaceOpenRequest {
     let kind = match args.next().as_deref() {
-        Some("file") => agent_sdk::WorkspaceKind::File,
-        Some("directory") => agent_sdk::WorkspaceKind::Directory,
+        Some("file") => starlings_sdk::WorkspaceKind::File,
+        Some("directory") => starlings_sdk::WorkspaceKind::Directory,
         _ => usage(),
     };
     let rights = workspace_rights(&args.next().unwrap_or_else(|| usage()));
@@ -142,7 +181,7 @@ fn workspace_request(
         Some("--allow-missing") if args.next().is_none() => true,
         _ => usage(),
     };
-    agent_sdk::WorkspaceOpenRequest {
+    starlings_sdk::WorkspaceOpenRequest {
         path,
         kind,
         rights,
@@ -347,11 +386,11 @@ async fn main() {
 async fn run() {
     let argv: Vec<String> = std::env::args().collect();
     if argv.len() == 2 && matches!(argv[1].as_str(), "--version" | "-V") {
-        println!("agentctl {}", env!("CARGO_PKG_VERSION"));
+        println!("starlingsctl {}", env!("CARGO_PKG_VERSION"));
         return;
     }
     // Help must be answered before the connection profile is resolved. Reaching
-    // `OperatorClient::connect_profile` first made `agentctl --help` fail with a
+    // `OperatorClient::connect_profile` first made `starlingsctl --help` fail with a
     // transport error against a server the caller never asked to reach.
     if argv[1..]
         .iter()
@@ -362,7 +401,7 @@ async fn run() {
 
     let mut args = argv.into_iter().skip(1).peekable();
     let mut address_override = None;
-    let mut token = std::env::var("AGENT_SERVER_TOKEN").ok();
+    let mut token = std::env::var("STARLINGS_SERVER_TOKEN").ok();
     let mut tenant_override = None;
 
     while matches!(
@@ -392,13 +431,13 @@ async fn run() {
     // the way to `connect_profile`, which would report a transport failure for
     // what is really a typo.
     if command.starts_with('-') {
-        eprintln!("agentctl: unrecognized option '{command}'\n");
+        eprintln!("starlingsctl: unrecognized option '{command}'\n");
         usage();
     }
 
     if command == "user-create" {
         let role = args.clone().nth(2).unwrap_or_else(|| usage());
-        if agent_sdk::Role::parse(&role).is_none() {
+        if starlings_sdk::Role::parse(&role).is_none() {
             usage();
         }
     }
@@ -409,7 +448,7 @@ async fn run() {
     }
 
     let mut profile = ConnectionProfile::from_env().unwrap_or_else(|error| {
-        eprintln!("agentctl: {error}");
+        eprintln!("starlingsctl: {error}");
         std::process::exit(2);
     });
     if let Some(address) = address_override {
@@ -419,7 +458,7 @@ async fn run() {
         .await
         .unwrap_or_else(|error| {
             eprintln!(
-                "agentctl: could not connect to {}: {error}",
+                "starlingsctl: could not connect to {}: {error}",
                 profile.address
             );
             std::process::exit(1);
@@ -430,8 +469,228 @@ async fn run() {
 
 type CommandArgs = std::iter::Peekable<std::iter::Skip<std::vec::IntoIter<String>>>;
 
+/// Print a verified receipt: the human summary, or the signed body as JSON.
+fn print_verified_receipt(verified: &starlings_sdk::VerifiedReceipt, json: bool) {
+    if json {
+        print_json(&verified.receipt, "run receipt");
+    } else {
+        print!("{}", starlings_sdk::summarize_receipt(&verified.receipt));
+        println!("signature OK (key {})", verified.key_id);
+        println!("hash      {}", verified.receipt_hash);
+    }
+}
+
+fn verify_receipt_or_exit(
+    bytes: &[u8],
+    key: starlings_sdk::TrustedReceiptKey,
+) -> starlings_sdk::VerifiedReceipt {
+    starlings_sdk::verify_receipt(bytes, &[key])
+        .unwrap_or_else(|error| fail_operator(format!("receipt verification FAILED: {error}")))
+}
+
+fn parse_receipt_key(bytes: &[u8]) -> starlings_sdk::TrustedReceiptKey {
+    starlings_sdk::TrustedReceiptKey::from_json(bytes)
+        .unwrap_or_else(|error| fail_operator(error.to_string()))
+}
+
+const MAX_RECEIPT_FILE_BYTES: usize = 4 * 1024 * 1024;
+
+/// `receipt verify FILE --public-key KEY [--json]`: needs no server.
+fn run_receipt_verify_offline(arguments: &[String]) -> bool {
+    if arguments.first().map(String::as_str) != Some("verify") {
+        return false;
+    }
+    let mut file = None;
+    let mut key_file = None;
+    let mut json = false;
+    let mut rest = arguments[1..].iter();
+    while let Some(argument) = rest.next() {
+        match argument.as_str() {
+            "--public-key" => key_file = Some(rest.next().unwrap_or_else(|| usage())),
+            "--json" => json = true,
+            value if file.is_none() && !value.starts_with('-') => file = Some(value),
+            _ => usage(),
+        }
+    }
+    let file = file.unwrap_or_else(|| usage());
+    let Some(key_file) = key_file else {
+        // No key given: the online path asks the server for its key.
+        return false;
+    };
+    let key = parse_receipt_key(&read_bounded_file(key_file, 4096, "receipt public key"));
+    let receipt = read_bounded_file(file, MAX_RECEIPT_FILE_BYTES, "receipt");
+    if is_verification_record(&receipt) {
+        print_verified_record(&receipt, key, json);
+    } else {
+        print_verified_receipt(&verify_receipt_or_exit(&receipt, key), json);
+    }
+    true
+}
+
+/// Whether `bytes` is a signed verification record (the orchestrator's
+/// `.starlings/session/verification-record.json`) rather than a run receipt.
+/// The two are signed under different domains, so each needs its own check.
+fn is_verification_record(bytes: &[u8]) -> bool {
+    serde_json::from_slice::<serde_json::Value>(bytes)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("format")
+                .and_then(|format| format.as_str())
+                .map(|format| format == kernel::receipt::VERIFICATION_RECORD_FORMAT)
+        })
+        .unwrap_or(false)
+}
+
+/// Verify a signed verification record and print its verdict and checks, or
+/// the signed body as JSON.
+fn print_verified_record(bytes: &[u8], key: starlings_sdk::TrustedReceiptKey, json: bool) {
+    let verified =
+        kernel::receipt::verify_verification_record(bytes, &[key]).unwrap_or_else(|error| {
+            fail_operator(format!("verification record verification FAILED: {error}"))
+        });
+    if json {
+        print_json(&verified.record, "verification record");
+        return;
+    }
+    let record = &verified.record;
+    println!("verification record {}", record.record_id);
+    println!("agent     {}", record.agent_id);
+    println!(
+        "plan      version {} ({})",
+        record.plan_version, record.plan_digest
+    );
+    println!(
+        "verdict   {} after {} repair round(s)",
+        record.verdict, record.repair_rounds
+    );
+    for check in &record.checks {
+        println!(
+            "  {:<12} {} ({}{}): {}",
+            check.status,
+            check.id,
+            check.kind,
+            if check.manual { ", manual" } else { "" },
+            check.reason
+        );
+    }
+    println!("signature OK (key {})", verified.key_id);
+    println!("hash      {}", verified.record_hash);
+}
+
+async fn run_receipt_online(mut args: CommandArgs, mut client: OperatorClient) {
+    let subcommand = args.next().unwrap_or_else(|| usage());
+    match subcommand.as_str() {
+        "list" => {
+            let agent_id = args.next().unwrap_or_else(|| usage());
+            let (mut since, mut until, mut limit) = (None, None, None);
+            while let Some(option) = args.next() {
+                let value = args.next().unwrap_or_else(|| usage());
+                match option.as_str() {
+                    "--since" => since = Some(value),
+                    "--until" => until = Some(value),
+                    "--limit" => limit = Some(value.parse::<u32>().unwrap_or_else(|_| usage())),
+                    _ => usage(),
+                }
+            }
+            let receipts = client
+                .list_receipts(agent_id, since, until, limit)
+                .await
+                .unwrap_or_else(|error| fail(error));
+            print_json(&receipts, "run receipts");
+        }
+        "show" => {
+            let agent_id = args.next().unwrap_or_else(|| usage());
+            let receipt_id = args.next().unwrap_or_else(|| usage());
+            let json = match args.next().as_deref() {
+                None => false,
+                Some("--json") => true,
+                Some(_) => usage(),
+            };
+            let key = parse_receipt_key(
+                &client
+                    .receipt_public_key()
+                    .await
+                    .unwrap_or_else(|error| fail(error)),
+            );
+            let receipt = client
+                .export_receipt(agent_id, receipt_id)
+                .await
+                .unwrap_or_else(|error| fail(error));
+            print_verified_receipt(&verify_receipt_or_exit(&receipt, key), json);
+        }
+        "export" => {
+            let agent_id = args.next().unwrap_or_else(|| usage());
+            let selector = args.next().unwrap_or_else(|| usage());
+            let mut receipt = if selector == "--request" {
+                let request_id = args.next().unwrap_or_else(|| usage());
+                client.receipt_for_request(agent_id, request_id).await
+            } else {
+                client.export_receipt(agent_id, selector).await
+            }
+            .unwrap_or_else(|error| fail(error));
+            let output = args.next().unwrap_or_else(|| usage());
+            if args.next().is_some() {
+                usage();
+            }
+            receipt.push(b'\n');
+            std::fs::write(&output, &receipt).unwrap_or_else(|error| {
+                fail_operator(format!("failed to write receipt {output}: {error}"))
+            });
+            println!("{output}");
+        }
+        "public-key" => {
+            let key = client
+                .receipt_public_key()
+                .await
+                .unwrap_or_else(|error| fail(error));
+            match args.next() {
+                Some(output) => {
+                    if args.next().is_some() {
+                        usage();
+                    }
+                    std::fs::write(&output, &key).unwrap_or_else(|error| {
+                        fail_operator(format!("failed to write public key {output}: {error}"))
+                    });
+                    println!("{output}");
+                }
+                None => print!("{}", String::from_utf8_lossy(&key)),
+            }
+        }
+        "verify" => {
+            let file = args.next().unwrap_or_else(|| usage());
+            let json = match args.next().as_deref() {
+                None => false,
+                Some("--json") => true,
+                Some(_) => usage(),
+            };
+            let key = parse_receipt_key(
+                &client
+                    .receipt_public_key()
+                    .await
+                    .unwrap_or_else(|error| fail(error)),
+            );
+            let receipt = read_bounded_file(&file, MAX_RECEIPT_FILE_BYTES, "receipt");
+            print_verified_receipt(&verify_receipt_or_exit(&receipt, key), json);
+        }
+        _ => usage(),
+    }
+}
+
 async fn run_offline(command: &str, args: &mut CommandArgs) -> bool {
     match command {
+        "receipt" => {
+            let arguments: Vec<String> = args.clone().collect();
+            run_receipt_verify_offline(&arguments)
+        }
+        "skill" => {
+            let arguments: Vec<String> = args.collect();
+            match starlings_cli::skill_commands::run(&arguments) {
+                Ok(result) => print_json(&result, "skill command result"),
+                Err(error) => fail_operator(error.to_string()),
+            }
+            true
+        }
         "policy-validate" => {
             let path = args.next().unwrap_or_else(|| usage());
             if args.next().is_some() {
@@ -923,7 +1182,14 @@ async fn run_online(
     mut client: OperatorClient,
     tenant_override: Option<String>,
 ) {
+    if command == "receipt" {
+        return run_receipt_online(args, client).await;
+    }
     let result = match command {
+        "memory" => {
+            run_memory(&mut args, &mut client).await;
+            return;
+        }
         "tenant-create" => {
             let name = args.next().unwrap_or_else(|| usage());
             if args.next().is_some() {
@@ -951,7 +1217,7 @@ async fn run_online(
             let target = args.next().unwrap_or_else(|| usage());
             require_target_confirmation(&mut args, &target);
             let revoked = client
-                .revoke_tenant(target, agent_sdk::CONFIRM_IDENTITY_REVOCATION)
+                .revoke_tenant(target, starlings_sdk::CONFIRM_IDENTITY_REVOCATION)
                 .await
                 .unwrap_or_else(|error| fail(error));
             print_json(
@@ -963,7 +1229,7 @@ async fn run_online(
         "user-create" => {
             let username = args.next().unwrap_or_else(|| usage());
             let email = args.next().unwrap_or_else(|| usage());
-            let role = agent_sdk::Role::parse(&args.next().unwrap_or_else(|| usage()))
+            let role = starlings_sdk::Role::parse(&args.next().unwrap_or_else(|| usage()))
                 .unwrap_or_else(|| usage());
             if args.next().is_some() {
                 usage();
@@ -995,7 +1261,7 @@ async fn run_online(
             let target = args.next().unwrap_or_else(|| usage());
             require_target_confirmation(&mut args, &target);
             let revoked = client
-                .revoke_user(target, agent_sdk::CONFIRM_IDENTITY_REVOCATION)
+                .revoke_user(target, starlings_sdk::CONFIRM_IDENTITY_REVOCATION)
                 .await
                 .unwrap_or_else(|error| fail(error));
             print_json(
@@ -1037,7 +1303,7 @@ async fn run_online(
             let target = args.next().unwrap_or_else(|| usage());
             require_target_confirmation(&mut args, &target);
             let revoked = client
-                .revoke_api_key(target, agent_sdk::CONFIRM_IDENTITY_REVOCATION)
+                .revoke_api_key(target, starlings_sdk::CONFIRM_IDENTITY_REVOCATION)
                 .await
                 .unwrap_or_else(|error| fail(error));
             print_json(
@@ -1107,7 +1373,7 @@ async fn run_online(
             println!(
                 "{}",
                 serde_json::to_string_pretty(&snapshot).unwrap_or_else(|error| {
-                    fail(agent_sdk::SdkError::Kernel(format!(
+                    fail(starlings_sdk::SdkError::Kernel(format!(
                         "snapshot encoding failed: {error}"
                     )))
                 })
@@ -1397,11 +1663,11 @@ async fn run_online(
                 .unwrap_or_else(|_| usage());
             let path = args.next().unwrap_or_else(|| usage());
             let kind = match args.next().unwrap_or_else(|| usage()).as_str() {
-                "tools" => agent_sdk::MountKind::Tools,
-                "workspace" => agent_sdk::MountKind::Workspace,
-                "memory" => agent_sdk::MountKind::Memory,
-                "kv" => agent_sdk::MountKind::Kv,
-                "ipc" => agent_sdk::MountKind::Ipc,
+                "tools" => starlings_sdk::MountKind::Tools,
+                "workspace" => starlings_sdk::MountKind::Workspace,
+                "memory" => starlings_sdk::MountKind::Memory,
+                "kv" => starlings_sdk::MountKind::Kv,
+                "ipc" => starlings_sdk::MountKind::Ipc,
                 _ => usage(),
             };
             if args.next().is_some() {
@@ -1505,13 +1771,13 @@ async fn run_online(
                 std::io::stdin()
                     .take(limit)
                     .read_to_end(&mut bytes)
-                    .unwrap_or_else(|error| fail(agent_sdk::SdkError::Transport(error)));
+                    .unwrap_or_else(|error| fail(starlings_sdk::SdkError::Transport(error)));
             } else {
                 std::fs::File::open(source)
-                    .unwrap_or_else(|error| fail(agent_sdk::SdkError::Transport(error)))
+                    .unwrap_or_else(|error| fail(starlings_sdk::SdkError::Transport(error)))
                     .take(limit)
                     .read_to_end(&mut bytes)
-                    .unwrap_or_else(|error| fail(agent_sdk::SdkError::Transport(error)));
+                    .unwrap_or_else(|error| fail(starlings_sdk::SdkError::Transport(error)));
             }
             let written_bytes = client
                 .vfs_write_bytes(agent, handle, &bytes)
@@ -1783,7 +2049,7 @@ async fn run_online(
             println!(
                 "{}",
                 serde_json::to_string_pretty(&stats).unwrap_or_else(|error| {
-                    fail(agent_sdk::SdkError::Kernel(format!(
+                    fail(starlings_sdk::SdkError::Kernel(format!(
                         "pressure encoding failed: {error}"
                     )))
                 })
@@ -1798,7 +2064,7 @@ async fn run_online(
             println!(
                 "{}",
                 serde_json::to_string_pretty(&tunables).unwrap_or_else(|error| {
-                    fail(agent_sdk::SdkError::Kernel(format!(
+                    fail(starlings_sdk::SdkError::Kernel(format!(
                         "tunable encoding failed: {error}"
                     )))
                 })
@@ -1824,7 +2090,7 @@ async fn run_online(
             println!(
                 "{}",
                 serde_json::to_string_pretty(&tunable).unwrap_or_else(|error| {
-                    fail(agent_sdk::SdkError::Kernel(format!(
+                    fail(starlings_sdk::SdkError::Kernel(format!(
                         "tunable encoding failed: {error}"
                     )))
                 })
@@ -1850,7 +2116,7 @@ async fn run_online(
             println!(
                 "{}",
                 serde_json::to_string_pretty(&tunable).unwrap_or_else(|error| {
-                    fail(agent_sdk::SdkError::Kernel(format!(
+                    fail(starlings_sdk::SdkError::Kernel(format!(
                         "tunable encoding failed: {error}"
                     )))
                 })
@@ -1872,7 +2138,7 @@ async fn run_online(
             println!(
                 "{}",
                 serde_json::to_string_pretty(&entries).unwrap_or_else(|error| {
-                    fail(agent_sdk::SdkError::Kernel(format!(
+                    fail(starlings_sdk::SdkError::Kernel(format!(
                         "tunable audit encoding failed: {error}"
                     )))
                 })
@@ -1920,7 +2186,7 @@ async fn run_online(
                             backup_root,
                             keep_latest,
                             max_age_seconds,
-                            agent_sdk::CONFIRM_BACKUP_RETENTION,
+                            starlings_sdk::CONFIRM_BACKUP_RETENTION,
                         )
                         .await
                 }
@@ -1959,7 +2225,7 @@ async fn run_online(
                 .unwrap_or_else(|_| usage());
             require_target_confirmation(&mut args, &target);
             let receipt = client
-                .erase_agent_data(agent_id, agent_sdk::CONFIRM_DATA_ERASURE)
+                .erase_agent_data(agent_id, starlings_sdk::CONFIRM_DATA_ERASURE)
                 .await
                 .unwrap_or_else(|error| fail(error));
             print_json(&receipt, "deletion receipt");
@@ -1969,7 +2235,7 @@ async fn run_online(
             let user_id = args.next().unwrap_or_else(|| usage());
             require_target_confirmation(&mut args, &user_id);
             let receipt = client
-                .erase_user_data(user_id, agent_sdk::CONFIRM_DATA_ERASURE)
+                .erase_user_data(user_id, starlings_sdk::CONFIRM_DATA_ERASURE)
                 .await
                 .unwrap_or_else(|error| fail(error));
             print_json(&receipt, "deletion receipt");
@@ -1979,7 +2245,7 @@ async fn run_online(
             let tenant_id = args.next().unwrap_or_else(|| usage());
             require_target_confirmation(&mut args, &tenant_id);
             let receipt = client
-                .erase_tenant_data(tenant_id, agent_sdk::CONFIRM_DATA_ERASURE)
+                .erase_tenant_data(tenant_id, starlings_sdk::CONFIRM_DATA_ERASURE)
                 .await
                 .unwrap_or_else(|error| fail(error));
             print_json(&receipt, "deletion receipt");
@@ -2054,7 +2320,7 @@ async fn run_online(
             println!(
                 "{}",
                 serde_json::to_string_pretty(&history).unwrap_or_else(|error| {
-                    fail(agent_sdk::SdkError::Kernel(format!(
+                    fail(starlings_sdk::SdkError::Kernel(format!(
                         "service history encoding failed: {error}"
                     )))
                 })
@@ -2104,18 +2370,309 @@ async fn run_online(
     println!("{}", result.unwrap_or_else(|error| fail(error)));
 }
 
-fn fail(error: agent_sdk::SdkError) -> ! {
-    eprintln!("agentctl: {error}");
+/// Split `--name value` options (and bare `--flag`s named in `flags`) from
+/// positional arguments. An unknown option is a usage error.
+fn memory_options(
+    args: &mut CommandArgs,
+    valued: &[&str],
+    flags: &[&str],
+) -> (Vec<String>, std::collections::BTreeMap<String, String>) {
+    let mut positional = Vec::new();
+    let mut options = std::collections::BTreeMap::new();
+    while let Some(argument) = args.next() {
+        if valued.contains(&argument.as_str()) {
+            let value = args.next().unwrap_or_else(|| usage());
+            if options.insert(argument, value).is_some() {
+                usage();
+            }
+        } else if flags.contains(&argument.as_str()) {
+            options.insert(argument, String::new());
+        } else if argument.starts_with("--") {
+            usage();
+        } else {
+            positional.push(argument);
+        }
+    }
+    (positional, options)
+}
+
+/// Take exactly `N` positional arguments or exit with usage.
+fn exactly<const N: usize>(positional: Vec<String>) -> [String; N] {
+    positional.try_into().unwrap_or_else(|_| usage())
+}
+
+/// `starlingsctl memory ...`: inspect and correct the central memory store.
+/// Everything typed here is the operator acting for the user, so edits made
+/// with `edit` are recorded as user statements and `confirm` as the user's
+/// confirmation.
+async fn run_memory(args: &mut CommandArgs, client: &mut OperatorClient) {
+    use starlings_sdk::{MemoryConsolidateRequest, MemoryUpdateOptions};
+    let subcommand = args.next().unwrap_or_else(|| usage());
+    match subcommand.as_str() {
+        "list" | "export" => {
+            let (positional, options) = memory_options(args, &["--kind", "--scope"], &[]);
+            let exporting = subcommand == "export";
+            let (agent, output) = match (exporting, positional.len()) {
+                (_, 1) => (positional[0].clone(), None),
+                (true, 2) => (positional[0].clone(), Some(positional[1].clone())),
+                _ => usage(),
+            };
+            let entries = client
+                .memory_list(
+                    agent,
+                    options.get("--kind").map(|kind| vec![kind.clone()]),
+                    options.get("--scope").map(|scope| vec![scope.clone()]),
+                )
+                .await
+                .unwrap_or_else(|error| fail(error));
+            if !exporting {
+                print_json(&entries, "memory entries");
+                return;
+            }
+            // One entry per line, exactly as `import` reads it.
+            let mut lines = String::new();
+            for entry in entries.into_iter().filter_map(|summary| summary.entry) {
+                lines.push_str(&serde_json::to_string(&entry).unwrap_or_else(|error| {
+                    fail_operator(format!("memory entry encoding failed: {error}"))
+                }));
+                lines.push('\n');
+            }
+            match output {
+                Some(path) => std::fs::write(&path, lines).unwrap_or_else(|error| {
+                    fail_operator(format!("could not write {path}: {error}"))
+                }),
+                None => print!("{lines}"),
+            }
+        }
+        "show" => {
+            let [agent, entry] = exactly(memory_options(args, &[], &[]).0);
+            match client
+                .memory_show(agent, entry)
+                .await
+                .unwrap_or_else(|error| fail(error))
+            {
+                Some(found) => print_json(&found, "memory entry"),
+                None => fail_operator("no such memory entry is visible to this agent".into()),
+            }
+        }
+        "edit" => {
+            let (positional, options) = memory_options(args, &["--content", "--confidence"], &[]);
+            let [agent, entry] = exactly(positional);
+            let confidence = options.get("--confidence").map(|value| {
+                value
+                    .parse::<u8>()
+                    .ok()
+                    .filter(|confidence| *confidence <= 100)
+                    .unwrap_or_else(|| usage())
+            });
+            let content = options.get("--content").cloned().unwrap_or_default();
+            if content.is_empty() && confidence.is_none() {
+                usage();
+            }
+            let updated = client
+                .memory_update_with(
+                    agent,
+                    entry,
+                    content,
+                    MemoryUpdateOptions {
+                        confidence,
+                        user_stated: Some(true),
+                        ..MemoryUpdateOptions::default()
+                    },
+                )
+                .await
+                .unwrap_or_else(|error| fail(error));
+            print_json(&serde_json::json!({ "updated": updated }), "memory edit");
+        }
+        "retract" => {
+            let [agent, entry, reason] = exactly(memory_options(args, &[], &[]).0);
+            let retracted = client
+                .memory_retract(agent, entry, reason)
+                .await
+                .unwrap_or_else(|error| fail(error));
+            print_json(
+                &serde_json::json!({ "retracted": retracted }),
+                "memory retract",
+            );
+        }
+        "confirm" => {
+            let [agent, entry] = exactly(memory_options(args, &[], &[]).0);
+            let confirmed = client
+                .memory_confirm(agent, entry)
+                .await
+                .unwrap_or_else(|error| fail(error));
+            print_json(
+                &serde_json::json!({ "confirmed": confirmed }),
+                "memory confirm",
+            );
+        }
+        "restore" => {
+            let [agent, history] = exactly(memory_options(args, &[], &[]).0);
+            let history_id = history.parse::<i64>().unwrap_or_else(|_| usage());
+            let restored = client
+                .memory_update_with(
+                    agent,
+                    String::new(),
+                    String::new(),
+                    MemoryUpdateOptions {
+                        restore_history_id: Some(history_id),
+                        ..MemoryUpdateOptions::default()
+                    },
+                )
+                .await
+                .unwrap_or_else(|error| fail(error));
+            print_json(
+                &serde_json::json!({ "restored": restored }),
+                "memory restore",
+            );
+        }
+        "erase" => {
+            let (positional, options) = memory_options(args, &["--confirm"], &[]);
+            let [agent, entry] = exactly(positional);
+            // Erasure cannot be undone: require the id to be typed twice.
+            if options.get("--confirm") != Some(&entry) {
+                usage();
+            }
+            let erased = client
+                .memory_erase(agent, entry)
+                .await
+                .unwrap_or_else(|error| fail(error));
+            print_json(&serde_json::json!({ "erased": erased }), "memory erase");
+        }
+        "import" => {
+            let (positional, options) = memory_options(args, &[], &["--trusted"]);
+            let [agent, source] = exactly(positional);
+            let trusted = options.contains_key("--trusted");
+            let text = if source == "-" {
+                let mut text = String::new();
+                std::io::stdin()
+                    .take(64 * 1024 * 1024)
+                    .read_to_string(&mut text)
+                    .unwrap_or_else(|error| {
+                        fail_operator(format!("could not read standard input: {error}"))
+                    });
+                text
+            } else {
+                String::from_utf8(read_bounded_file(
+                    &source,
+                    64 * 1024 * 1024,
+                    "memory export",
+                ))
+                .unwrap_or_else(|_| fail_operator("memory export is not UTF-8".into()))
+            };
+            // Parse every line before storing any, so a bad file imports nothing.
+            let entries: Vec<serde_json::Value> = text
+                .lines()
+                .enumerate()
+                .filter(|(_, line)| !line.trim().is_empty())
+                .map(|(number, line)| {
+                    serde_json::from_str(line).unwrap_or_else(|error| {
+                        fail_operator(format!("line {}: invalid JSON: {error}", number + 1))
+                    })
+                })
+                .collect();
+            let mut imported = Vec::new();
+            for entry in entries {
+                imported.push(
+                    client
+                        .memory_import(agent.clone(), entry, trusted)
+                        .await
+                        .unwrap_or_else(|error| fail(error)),
+                );
+            }
+            print_json(
+                &serde_json::json!({ "imported": imported, "trusted": trusted }),
+                "memory import",
+            );
+        }
+        "consolidate" => {
+            let (positional, options) = memory_options(args, &["--scope"], &["--dry-run"]);
+            let [agent] = exactly(positional);
+            let report = client
+                .memory_consolidate(
+                    agent,
+                    "run",
+                    MemoryConsolidateRequest {
+                        dry_run: options.contains_key("--dry-run"),
+                        scope: options.get("--scope").cloned(),
+                        ..MemoryConsolidateRequest::default()
+                    },
+                )
+                .await
+                .unwrap_or_else(|error| fail(error));
+            print_json(&report, "memory consolidation report");
+        }
+        "proposals" => {
+            let action = args.next().unwrap_or_else(|| usage());
+            let (positional, options) = memory_options(args, &["--keep"], &[]);
+            let (agent, wire_action, request) = match action.as_str() {
+                "list" => {
+                    let [agent] = exactly(positional);
+                    (agent, "proposals", MemoryConsolidateRequest::default())
+                }
+                "apply" | "reject" => {
+                    let [agent, proposal] = exactly(positional);
+                    if action == "reject" && options.contains_key("--keep") {
+                        usage();
+                    }
+                    let request = MemoryConsolidateRequest {
+                        proposal_id: Some(proposal),
+                        keep: options.get("--keep").cloned(),
+                        ..MemoryConsolidateRequest::default()
+                    };
+                    (
+                        agent,
+                        if action == "apply" { "apply" } else { "reject" },
+                        request,
+                    )
+                }
+                _ => usage(),
+            };
+            let result = client
+                .memory_consolidate(agent, wire_action, request)
+                .await
+                .unwrap_or_else(|error| fail(error));
+            print_json(&result, "memory proposals");
+        }
+        "revert" => {
+            let [agent, change] = exactly(memory_options(args, &[], &[]).0);
+            let result = client
+                .memory_consolidate(
+                    agent,
+                    "revert",
+                    MemoryConsolidateRequest {
+                        change_id: Some(change),
+                        ..MemoryConsolidateRequest::default()
+                    },
+                )
+                .await
+                .unwrap_or_else(|error| fail(error));
+            print_json(&result, "memory revert");
+        }
+        "summaries" => {
+            let [agent] = exactly(memory_options(args, &[], &[]).0);
+            let result = client
+                .memory_consolidate(agent, "summaries", MemoryConsolidateRequest::default())
+                .await
+                .unwrap_or_else(|error| fail(error));
+            print_json(&result, "memory consolidation summaries");
+        }
+        _ => usage(),
+    }
+}
+
+fn fail(error: starlings_sdk::SdkError) -> ! {
+    eprintln!("starlingsctl: {error}");
     std::process::exit(1);
 }
 
 fn fail_storage(error: kernel::ContextError) -> ! {
-    eprintln!("agentctl: {error}");
+    eprintln!("starlingsctl: {error}");
     std::process::exit(1);
 }
 
 fn fail_operator(message: String) -> ! {
-    eprintln!("agentctl: {message}");
+    eprintln!("starlingsctl: {message}");
     std::process::exit(1);
 }
 
@@ -2123,7 +2680,7 @@ fn print_json(value: &impl serde::Serialize, label: &str) {
     println!(
         "{}",
         serde_json::to_string_pretty(value).unwrap_or_else(|error| fail(
-            agent_sdk::SdkError::Kernel(format!("{label} encoding failed: {error}"))
+            starlings_sdk::SdkError::Kernel(format!("{label} encoding failed: {error}"))
         ))
     );
 }

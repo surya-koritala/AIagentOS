@@ -95,7 +95,7 @@ REVIEW_CHECK_IDS = (
     "no_open_findings",
 )
 RESERVED_REVIEWER_IDS = frozenset(
-    {"github-actions", "agentos", "qualification-harness", "unknown"}
+    {"github-actions", "starlings", "qualification-harness", "unknown"}
 )
 
 

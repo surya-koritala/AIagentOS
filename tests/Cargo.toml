@@ -11,12 +11,21 @@ path = "src/lib.rs"
 
 [features]
 wasm = ["kernel/wasm"]
+# Browser-control tests against a real Chromium (tests/src/browser_chromium.rs).
+# Off by default; the tests also skip, with a printed reason, when no browser
+# executable is found.
+browser = ["resources/browser"]
+# Desktop-control tests against a real AT-SPI session
+# (tests/src/desktop_atspi.rs): Xvfb, a private session bus and a small GTK
+# application. Off by default; the tests also skip, with a printed reason,
+# when one of those is missing.
+desktop = ["resources/desktop"]
 
 [dependencies]
-kernel = { path = "../crates/kernel", version = "=0.4.0-rc.1" }
-agent-sdk = { path = "../crates/sdk", version = "=0.4.0-rc.1" }
-adapters = { path = "../crates/adapters", version = "=0.4.0-rc.1" }
-resources = { path = "../crates/resources", version = "=0.4.0-rc.1" }
+kernel = { package = "starlings-kernel", path = "../crates/kernel", version = "=0.4.0-rc.1" }
+starlings-sdk = { path = "../crates/sdk", version = "=0.4.0-rc.1" }
+adapters = { package = "starlings-adapters", path = "../crates/adapters", version = "=0.4.0-rc.1" }
+resources = { package = "starlings-resources", path = "../crates/resources", version = "=0.4.0-rc.1" }
 tokio = { workspace = true }
 async-trait = { workspace = true }
 serde = { workspace = true }
@@ -28,9 +37,10 @@ uuid = { workspace = true }
 semver = { workspace = true }
 
 [dev-dependencies]
-agent-cli = { path = "../crates/cli", version = "=0.4.0-rc.1" }
-agent-tui = { path = "../crates/tui", version = "=0.4.0-rc.1" }
+starlings-cli = { path = "../crates/cli", version = "=0.4.0-rc.1" }
+starlings-tui = { path = "../crates/tui", version = "=0.4.0-rc.1" }
 tauri-app = { path = "../crates/tauri-app", version = "=0.4.0-rc.1", default-features = false }
+coding-agent = { path = "../crates/coding-agent", version = "=0.4.0-rc.1" }
 proptest = { workspace = true }
 wiremock = { workspace = true }
 futures = "0.3"

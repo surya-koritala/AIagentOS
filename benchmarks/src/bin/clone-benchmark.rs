@@ -5,10 +5,10 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::Instant;
 
-use agent_sdk::KernelClient;
 use kernel::connector::StandardMessage;
 use kernel::syscall_server::SyscallServer;
 use kernel::{AgentConfig, AgentKernelImpl, Priority};
+use starlings_sdk::KernelClient;
 
 fn resident_bytes() -> Option<u64> {
     #[cfg(target_os = "linux")]
@@ -63,7 +63,7 @@ fn history(messages: usize) -> Vec<StandardMessage> {
 }
 
 async fn worker(strategy: &str, messages: usize, branches: usize) -> serde_json::Value {
-    let root = std::env::temp_dir().join(format!("agentos-clone-bench-{}", uuid::Uuid::new_v4()));
+    let root = std::env::temp_dir().join(format!("starlings-clone-bench-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&root).unwrap();
     let path = root.join("store.db");
     let kernel = Arc::new(AgentKernelImpl::with_db_path(&path).unwrap());

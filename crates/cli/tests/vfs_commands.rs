@@ -5,7 +5,7 @@ use std::{process::Command, sync::Arc};
 
 async fn command(addr: std::net::SocketAddr, args: Vec<String>) -> Value {
     let output = tokio::task::spawn_blocking(move || {
-        Command::new(env!("CARGO_BIN_EXE_agentctl"))
+        Command::new(env!("CARGO_BIN_EXE_starlingsctl"))
             .arg("--addr")
             .arg(addr.to_string())
             .args(args)
@@ -23,8 +23,8 @@ async fn command(addr: std::net::SocketAddr, args: Vec<String>) -> Value {
 }
 
 #[tokio::test]
-async fn agentctl_vfs_open_invoke_and_close_use_the_public_server() {
-    let root = std::env::temp_dir().join(format!("agentos-cli-vfs-{}", uuid::Uuid::new_v4()));
+async fn starlingsctl_vfs_open_invoke_and_close_use_the_public_server() {
+    let root = std::env::temp_dir().join(format!("starlings-cli-vfs-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(root.join("proof.txt"), "CLI governed proof").unwrap();
     let kernel = Arc::new(AgentKernelImpl::new().unwrap());
@@ -127,8 +127,9 @@ async fn agentctl_vfs_open_invoke_and_close_use_the_public_server() {
 }
 
 #[tokio::test]
-async fn agentctl_workspace_handles_drive_real_binary_io_and_rights() {
-    let root = std::env::temp_dir().join(format!("agentos-cli-workspace-{}", uuid::Uuid::new_v4()));
+async fn starlingsctl_workspace_handles_drive_real_binary_io_and_rights() {
+    let root =
+        std::env::temp_dir().join(format!("starlings-cli-workspace-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(root.join("project")).unwrap();
     std::fs::write(root.join("project/file.bin"), b"old").unwrap();
     std::fs::write(root.join("source.bin"), [0u8, 255, 42]).unwrap();
@@ -229,7 +230,7 @@ async fn agentctl_workspace_handles_drive_real_binary_io_and_rights() {
 }
 
 #[tokio::test]
-async fn agentctl_data_handles_store_read_stat_duplicate_and_close_through_wire() {
+async fn starlingsctl_data_handles_store_read_stat_duplicate_and_close_through_wire() {
     let kernel = Arc::new(AgentKernelImpl::new().unwrap());
     let actor = kernel
         .create_agent_full(AgentConfig {

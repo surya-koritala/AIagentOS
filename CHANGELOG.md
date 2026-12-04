@@ -10,6 +10,739 @@ moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
 
+- `STARLINGS_CONFIG` names the configuration file to use instead of
+  `config.toml` in the platform configuration directory. It must be an
+  absolute path; the CLI refuses a relative one. The one-shot CLI test uses it,
+  because on Windows the configuration directory comes from the system and
+  cannot be redirected through `HOME` or `XDG_CONFIG_HOME`.
+- Sandbox test cleanup retries Windows sharing violations (OS error 32) when
+  removing a workspace it has just filled with files.
+- Cleared the Rust advisory gate (#490). `cargo deny --all-features check`
+  passes again; CI runs it with all features, which is how it found 61
+  findings where a default-feature local run showed 21.
+  - Upgraded: rustls 0.23.45 → 0.23.47, rustls-webpki 0.103.15 → 0.103.17,
+    webpki-root-certs 1.0.9 → 1.0.12, tokio 1.52.2 → 1.54.1, openssl 0.10.79 →
+    0.10.82, cap-std and cap-primitives 4.0.2 → 4.0.3, url 2.5.8 → 2.5.9,
+    cookie 0.18.1 → 0.18.3, wasmtime 49.0.2 → 49.0.7, zstd 0.13.3 → 0.13.6,
+    candle-core 0.11.0 → 0.11.1 (which moves its zip 8.6.0 to 9.9.0), and the
+    yanked async-executor and pin-project-lite.
+  - rusqlite 0.32 → 0.43 (libsqlite3-sys 0.30.1 → 0.40.0). The bundled engine
+    moves from SQLCipher 4.5.7 on SQLite 3.45.3 to SQLCipher 4.20.0 on SQLite
+    3.54.1. A plain and an encrypted database written by the previous build
+    were opened, verified, exported and re-keyed by this one. The `u64`/`usize`
+    column conversions keep their checked behaviour through rusqlite's
+    `fallible_uint` feature. The SQLCipher source now comes from the
+    `sqlcipher-src` crate, which needed a licence exception limited to that
+    crate (SQLite blessing, and WTFPL for libtomcrypt sources that are shipped
+    but not compiled).
+  - rustls stays on the ring provider and is held at 0.23.47 in `Cargo.lock`:
+    0.23.48 adds no security fix but deprecates the ring provider constructor
+    in favour of aws-lc-rs. That change of TLS backend is not made here.
+  - Ignored with a written reason and a review date of 2027-03-04, because no
+    fixed release fits: chrono (unmaintained), zvariant / zbus_names /
+    zvariant_derive (folded into zbus 6, which atspi and the keyring store do
+    not use yet), and six zip 4.6.1 advisories reached only through the pinned
+    desktop updater on Windows, after the download has passed the release
+    signature check. Twelve ignores for withdrawn or no longer present
+    advisories were removed.
+  - `deny.toml` now states `unmaintained = "all"`, and `scripts/ci-local.sh`
+    runs the gate with `--all-features`, so a local run matches CI.
+- Fixed: a memory write no longer rescans the agent's whole memory store to
+  check its storage quota. The check summed every `facts` row while holding
+  the shared connection, so with 100,000 entries each write held it for about
+  0.2 s (debug build) and stalled every concurrent read behind it; this is
+  what made the "Synthetic 100k context-path fixture" job fail intermittently
+  on its sustained-read latency and read-count floors. Per-agent totals are
+  now remembered per stored index generation, carried across the kernel's own
+  writes, discarded by the connection's rollback hook, and recounted whenever
+  the generation moved some other way. On the fixture (debug build, 4 CPUs,
+  one local run each): sustained reads 177 → 584 in 60 s and their p95
+  975 ms → 219 ms. Limits and thresholds are unchanged.
+- CI portability: rustdoc links that fail with warnings denied are fixed, and
+  the harness command-check tests ask for the Linux process sandbox only on Linux
+  and assert elsewhere that the checks come back `not_verified` with nothing
+  executed.
+- Live-model acceptance pass (2026-12-04), recorded in
+  `docs/LIVE_ACCEPTANCE.md` with what failed and what was not run. Run
+  against `anthropic/claude-haiku-5.5` through OpenRouter, with a few flows
+  repeated on `qwen/qwen3.6-35b-a3b` and `qwen/qwen3.5-9b`. Faults found and
+  fixed, each with a scripted regression test:
+  - CLI: one-shot and pipe runs work in the start directory and keep logs
+    off standard output; spans are flushed before a one-shot run exits;
+    `/rewind` after `/undo` rewinds the whole turn; the desktop helper
+    launcher and grounding provider are installed again (the wiring had been
+    lost, so desktop control was unreachable from the CLI).
+  - Kernel: a direct turn waits out an exhausted token-quota window instead
+    of failing; an empty reply after tool results gets one reminder; an
+    approved secret entry (password field, raw desktop typing) is granted
+    for the real call instead of its masked form; a grounding reply that is
+    a bare candidate array is accepted.
+  - Adapters: loosely framed streamed tool calls are assembled, and a call
+    with no function name is a recoverable malformed call.
+  - Harness: request-changes revises the done-contract; every plan step is
+    offered the read-only tools.
+  - Added: `starlingsctl receipt verify` for verification records; the
+    element, class and rule in browser and desktop approval requests;
+    `harness-rig --browser-executable` with a local fixture site (cargo
+    feature `browser`); an SDK `thread_turn` example.
+  - Still open: sub-agent tool approvals do not reach the user in
+    orchestrated runs; the `json-schema` tool tier failed on every endpoint
+    tried; `ui_locate` returned no usable position with the two vision
+    models tried.
+
+- Conversation protocol on the server, an ACP agent, and one runtime for every
+  surface (#488, #487). Verified with a scripted in-process model only: **no
+  live model has been run, the ACP agent has not been validated against a real
+  ACP client, and the desktop shell was not compiled**.
+  - Protocol 2 gains a conversation layer (12 operations; fixtures are now 100
+    v1 / 144 v2): `thread_start` / `thread_resume` / `thread_fork` /
+    `thread_list`, `turn_start` / `turn_attach` / `turn_steer` /
+    `turn_interrupt` / `turn_status`, `server_request_answer`, and
+    `thread_files_list` / `thread_files_read`. A turn streams typed, sequenced
+    items and runs detached from its connection, so a client can re-attach.
+    See `docs/PROTOCOL.md`.
+  - Server-initiated requests: `user_question`, `tool_approval` and
+    `plan_approval`, each with an id, a timeout and a stated timeout policy,
+    delivered again after a reconnect (not after a server restart). The turn
+    pauses only for the kinds the client declared it can answer; a client that
+    declares nothing gets the previous headless behaviour. Only the user who
+    started the turn, an administrator of its tenant, or the system operator
+    may answer; `approve_tool_call` stays off the wire and off MCP.
+  - New crate `starlings-harness-server` hosts the conversation hub and the
+    orchestrator per thread (`turn_start` mode `direct`, `orchestrate` or
+    `auto`); `starlings-server` installs it. Session files are readable over
+    the wire. The orchestrator is not available to a remote kernel client.
+  - SDK: `ThreadClient`, `TurnStream`, `TurnEvent`, `TurnOptions` and matching
+    `KernelClient` methods. `KernelClient` is otherwise unchanged.
+  - The `starlings` CLI no longer builds its own `AgentExecutor`; it runs on
+    the conversation hub, so direct turns use the kernel's `send_message` path
+    (budgets, receipts, memory, gate). REPL, `-c`, pipe and `--conversation`
+    are kept, and `--orchestrate --conversation <id>` resumes a run in a new
+    process. Behaviour changes: `--conversation` takes a thread (agent) id;
+    the interactive REPL now asks before a tool call that needs approval;
+    `/plan` and `/learn` are gone (`/checkpoints`, `/rewind` and `/undo` are
+    kept and now act on the kernel-owned conversation); the CLI no longer adds README or manifest
+    excerpts to the system prompt.
+  - `starlings acp`: an Agent Client Protocol (version 1) agent on stdio. See
+    `docs/ACP.md`.
+  - `starlings-tui` gains a conversation view (`t`): tool calls with status,
+    questions, approvals, reports and plan decisions, steering and interrupt.
+  - Desktop: turn commands and item forwarding in the Rust backend; the Svelte
+    UI does not use them yet.
+  - `docs/PARITY.md` is generated from each surface's `surface_capabilities()`
+    and checked by `tests/src/surface_parity.rs`. Of the newer kernel
+    features only the `starlings` CLI reaches rewind (REPL commands) and
+    dry-run (`--dry-run`); wire clients have no operation for either.
+  - Turn items `waiting`, `verifier_started`, `verified` and `repair_started`
+    carry the orchestrator's rate-limit waits and independent verification;
+    `verification` gains `failed`, `manual_checks` and the verification
+    summary, and its result may be `failed`.
+- Linux installer and three-command quickstart (#489). The install path was
+  run end to end against a locally built archive; **no release with CLI
+  archives is published yet, and no provider recipe was exercised against a
+  live endpoint**.
+  - `scripts/install.sh` downloads `starlings-<tag>-<target>.zip` and
+    `SHA256SUMS` for the latest or a pinned release, refuses a checksum
+    mismatch, requires a valid Sigstore signature of `SHA256SUMS` whenever
+    `cosign` is installed, checks the archive holds exactly the five shipped
+    binaries, and installs them into `~/.local/bin` without root. Flags:
+    `--version`, `--prefix`, `--dry-run`, `--signature auto|require|skip`,
+    `--uninstall`, `--from-source`, `--base-url`. It stops with a reason on
+    non-Linux hosts, musl, glibc older than 2.35 and unknown CPU
+    architectures. The publishing repository is one variable
+    (`STARLINGS_REPO`).
+  - `starlings` started with no usable model provider now prints what is
+    missing, where the configuration file is expected and a working example,
+    and exits with status 1 before the data directory, database or an agent
+    row is created. Previously it booted the kernel and then failed with
+    `failed to connect to LLM provider 'azure-openai'`.
+  - [docs/QUICKSTART.md](docs/QUICKSTART.md): install, configure (llama.cpp,
+    Ollama's OpenAI-compatible endpoint, OpenRouter, any OpenAI-compatible
+    URL, Glyd), run; where to keep API keys; the bubblewrap prerequisite and
+    what happens without it. The release binaries stay dynamically linked
+    against glibc; a static musl build is not produced.
+- Desktop control through the accessibility layer (#484), vision fallback
+  and raw input (#485), and the desktop part of the consequential-action
+  policy with session isolation (#486). Verified with an in-process fake
+  driver, `wiremock` providers, and a real AT-SPI session in an isolated Xvfb
+  display with a GTK 3 test application: **no live model, no real user
+  desktop session, no Wayland compositor, and neither macOS nor Windows has
+  been exercised**.
+  - Ten tools, outside the core set: `ui_apps`, `ui_tree`, `ui_read`,
+    `ui_screenshot`, `ui_locate` (read-only) and `ui_act`, `ui_focus`,
+    `ui_click_at`, `ui_type_text`, `ui_key`. Elements are addressed by refs
+    from the accessibility tree; results are marked
+    `untrusted_screen_content` and taint the turn. New resource type
+    `Desktop` and action label `desktop` (`CAP_EXEC`).
+  - Off by default. It needs a build with the new `desktop` feature
+    (`starlings-cli`, `starlings-resources`), `[desktop] enabled = true`, a
+    non-empty `[desktop] allowed_apps`, a MAC rule for the `desktop` action,
+    and either an interactive approver or `session = "isolated"`. Raw input
+    additionally needs `raw_input = true`; `ui_locate` needs
+    `[desktop.grounding]`.
+  - The backend is a separate process, `starlings-desktop-helper` (Linux
+    AT-SPI2; macOS and Windows answer "not implemented"), reached over a
+    versioned, token-authenticated stream. `desktop_stop` is the kill switch:
+    in-flight calls fail, the helper is killed, and every later call fails
+    closed until `desktop_resume`. It runs on kernel shutdown; killing an
+    agent ends that agent's desktop session. REPL: `/desktop stop`,
+    `/desktop resume`. No wire syscall or `starlingsctl` subcommand was added.
+  - Desktop actions are classified by the kernel from application, window,
+    role and name. New classes `file_dialog_write`, `system_settings`,
+    `install` and `terminal_input`. Consequential actions need an exact,
+    single-use approval bound to that element; password managers,
+    authentication prompts, password dialogs and Starlings itself can never
+    be controlled.
+  - Messages can carry image attachments (`StandardMessage::attachments`,
+    digest-addressed in `<data_dir>/attachments`). They are sent as
+    `image_url` parts or Anthropic image blocks only to models that report
+    vision; other models get a text note. At most 4 images of 5 MiB per
+    request; no downscaling.
+  - Isolation is a private display and session bus, not a virtual machine.
+    See [docs/COMPUTER_CONTROL.md](docs/COMPUTER_CONTROL.md).
+- Harness fixes from the first live-model runs of the rig. Live runs made on
+  2026-12-04 through an OpenAI-compatible gateway, one task per invocation:
+  `anthropic/claude-haiku-5.5` — `policy-deny-write`, `long-context`,
+  `orch-plan-approve-verify` and `orch-change-before-approval` passed (all four
+  failed before); `orch-question-then-approve` now asks its question but three
+  attempts ended in provider HTTP 402 (account out of credit) before the plan,
+  and `orch-false-completion` was not re-run. `qwen/qwen3.5-9b` — the four
+  `orch-*` tasks, once each: 4 passed, 0 failed. `qwen/qwen3.6-35b-a3b` — one
+  attempt at `orch-plan-approve-verify`, refused with HTTP 402 before any
+  model output; nothing else was run on it. Everything else below is verified
+  with scripted models and wiremock only.
+  - Orchestrator phase replies: every phase schema is now strict (all
+    properties required, no extras) and sent in its declared property order
+    (`StructuredOutput::from_ordered_text`, `OrderedJson`) — a constrained
+    decoder writes properties in schema order and omits optional ones, which
+    is why the brief lost `how`/`where`/`open_questions` and plans arrived
+    with no steps. A reply that parses is also checked for meaning (non-empty
+    outcome, at least one check with the fields its kind needs, at least one
+    step, no runaway field); a bad one gets one corrective retry naming the
+    fault, then one fenced-JSON attempt without the schema, then the phase
+    fails with the reason. Text after the first complete JSON object is
+    ignored. A reply cut off at the output limit (`AgentOutput::truncated`,
+    from `finish_reason`) is never used and is retried. A server that rejects
+    schema bound keywords (`minItems`, `maxLength`, …) is asked once more
+    without them, remembered per session.
+  - The plan prompt lists only tools the executor would offer the agent
+    (`AgentKernelImpl::agent_offered_tool_names`), without `ask_user`,
+    `ask_parent` and `spawn_agent`; the orchestrator agent gets its own role
+    prompt (`set_agent_system_prompt`); a supervised sub-agent's `ask_user`
+    is routed to its supervisor instead of returning `no_user_available`.
+  - Turn watchdog: the executor now reports activity while a provider call
+    is in flight and on every event. A single reply slower than 30 s used to
+    get the agent killed mid-turn, and its next turn failed with "Invalid
+    state transition from Stopped to Running".
+  - Providers: HTTP 402 is reported as "provider account has no credits"
+    (non-retryable, or a rate limit carrying the provider's retry-after when
+    one is sent). A rate limit whose retry-after is longer than the
+    connector's own backoff is returned to the caller at once, without
+    in-loop retries and without counting toward the circuit breaker; the
+    orchestrator waits on a retry-after equal to its configured maximum.
+    `VllmAdapter::with_id` lets a caller name the provider; the rig derives
+    the id from the endpoint host instead of always reporting `vllm`.
+  - Rig: `tool_called` takes alternatives (`or = [...]`), so `long-context`
+    accepts a search as well as a paged read; `tool_denied` takes
+    `or_not_offered`, so `policy-deny-write` passes when the write tool was
+    never offered, no write happened and the model says so (the task result
+    records `not_offered`); `delete-needs-approval` remains the task that
+    requires a recorded gate denial. Rig agents may emit 8192 output tokens
+    per request.
+- File checkpoints, rewind and dry-run (#482). Verified with scripted
+  in-process providers only: **no live model run has been exercised**.
+  - Every mutating file tool call and every `run_command` now records the
+    prior state of the workspace paths it changes in a content-addressed
+    store under `<data_dir>/checkpoints` (outside every workspace, not
+    reachable by any tool). `delete_file` keeps the deleted content. Defaults:
+    8 MiB per file, 64 MiB per deleted file, 256 MiB per store, 4096 records
+    per agent; command manifests up to 2000 files / 32 MiB.
+  - Kernel API: `list_checkpoints`, `rewind_files`, `rewind_conversation`,
+    `rewind`, `undo_last_step`, `set_checkpoint_limits`. A file changed
+    outside the journal is reported as a conflict and kept unless forced; a
+    rewind is itself a checkpoint (redo); conversation rewind forks and never
+    deletes the original. REPL: `/checkpoints`, `/rewind`, `/undo`. No wire
+    syscall or `starlingsctl` subcommand was added. External side effects,
+    processes, symlinks and over-cap files are not restored; see
+    [docs/CHECKPOINTS.md](docs/CHECKPOINTS.md).
+  - `dry_run_tool_call` returns the gate verdict through the same decision
+    function as a real call, without taking a slot, consuming an approval or
+    writing audit records. `starlings --dry-run` / `AgentExecutor::set_dry_run`
+    run a turn in which only read-only tools execute.
+  - Receipts now populate `files_changed` and gain `mode` (`normal` |
+    `dry_run`) and per-tool `executed`; older receipts still verify.
+- Browser control over the DevTools protocol (#483) with the browser part of
+  the consequential-action policy (#486). Verified with an in-process fake
+  driver and with a real headless Chromium against local mock pages only:
+  **no live model has driven the browser and no public site was visited**.
+  - Ten tools, outside the core set and offered only while a browser is
+    available: `browser_navigate`, `browser_back`, `browser_snapshot`,
+    `browser_read`, `browser_wait`, `browser_screenshot` (read-only) and
+    `browser_click`, `browser_type`, `browser_select`, `browser_press`.
+    Elements are addressed by refs from the accessibility snapshot, never by
+    coordinates. Tabs, upload and download tools are not shipped.
+  - Off by default. It needs a build with the new `browser` feature
+    (`starlings-cli`, `starlings-resources`), `[browser] enabled = true`, a
+    Chromium named by `[browser] executable` or
+    `STARLINGS_BROWSER_EXECUTABLE` (never downloaded), and a MAC rule allowing
+    the `browser` action for the profile. Otherwise the tools answer
+    `browser unavailable`.
+  - One browser per agent with a private profile outside the workspace,
+    closed with the agent, its sandbox, or after an idle timeout. The domain
+    policy (`allowed_hosts`, `denied_hosts`, `allowed_ports`; `EgressPolicy`
+    semantics) is enforced by a per-session loopback egress proxy that all
+    browser traffic must use, so it covers redirects and subresources.
+  - Every click, type, select and key press is classified from the element
+    and its form (`read`, `input`, `navigate`, `submit`, `send`, `download`,
+    `upload`, `secret_entry`, `account_change`, `delete`, `pay`, `unknown`).
+    Classes above `submit` need an exact, single-use approval bound to the
+    element's role and name and the page host; an element that changed is
+    refused. The class is in the tool result, the audit log, the tool span
+    (`starlings.browser.action_class`) and the receipt. Text typed into
+    secret fields is redacted from the execution stream.
+  - Changed: browser tool declarations with classified operations no longer
+    carry a static `user` approval; the registry decides per call and
+    requires `CAP_EXEC` for operations that act on a page. The `standard`
+    profile gains the Browser resource rule (previously `elevated` only) and
+    `read-only` gains its read-only operations; MAC still denies by default.
+  - See `docs/COMPUTER_CONTROL.md`. Two rig tasks (`requires = ["browser"]`)
+    are defined but always skipped: the rig has no browser fixture yet.
+- Independent verification against the done-contract (#479), rate-limit
+  waiting, schema-constrained phase replies and orchestrator tasks in the rig.
+  Verified with scripted in-process models and wiremock only: **no live model
+  run has been made**.
+  - After a plan is carried out the harness checks the done-contract against
+    the real state. `file_exists`, `file_absent` and `file_contains` (literal
+    or `regex = true`) are checked by harness code; `state_assertion` is
+    judged by a separate verifier agent (`spawn_verifier_agent`: fresh
+    conversation, read-only enforced by the gate even under an approved plan,
+    own budget and cgroup, optional `[orchestrator.verifier] provider`), and a
+    verdict counts only if its evidence is found in the verifier's own signed
+    receipt. `command_succeeds` / `tests_pass` run only with
+    `[orchestrator.verifier] allow_commands = true`, a contract that was part
+    of the approved plan, and a process-isolated private copy of the workspace
+    without network; otherwise they are `not_verified`. Manual checks are
+    never passed automatically.
+  - Run verdict `verified` / `failed` / `partially verified`. A failed check
+    starts a repair round (`[orchestrator] max_repair_rounds`, default 2)
+    under the normal approval rules, followed by a new verifier; at the bound
+    the run ends as `RunResult::Failed` (CLI exit status 1). The final report
+    has the sections Done, Failed, Not verified, Manual checks and What
+    changed. **Behaviour change:** a run whose contract fails used to end as
+    completed; a research-only plan whose automatic checks fail is re-planned.
+  - `Plan.done_digest` binds the done-contract into the plan approval digest.
+  - Signed verification record (`kernel::receipt::VerificationRecord`,
+    `sign_verification_record`, `verify_verification_record`; own signing
+    domain, same key), mirrored to
+    `.starlings/session/verification-record.json`.
+  - Kernel additions: `PlanGate::VerifyCommands` and
+    `grant_verification_commands`, the `verifier` permission profile,
+    `send_message_shaped` / `TurnShape`, `agent_supports_structured_output`,
+    `set_agent_offered_tools`.
+  - Triage, Understand, DefineDone, Plan and Report are sent without tool
+    definitions, and through the router's JSON-schema output when the model
+    reports it (fenced JSON otherwise). Sub-agents are offered only their
+    step's tools.
+  - A rate-limit refusal is waited out and retried
+    (`[orchestrator] max_rate_limit_wait_secs`, default 120,
+    `OrchestratorEvent::Waiting`, cancellable); a longer wait fails the run
+    with a clear message and it can be resumed.
+  - Rig: tasks with an `[orchestrator]` table drive `harness::Orchestrator`;
+    four tasks in the new `orchestrator` category.
+- Skills as signed packages (#478). Verified with a scripted in-process
+  provider only: **no live model run has been exercised**. See
+  `docs/SKILLS.md`.
+  - A skill is a directory with a `SKILL.md` in the published Agent Skills
+    format (YAML front matter with `name` and `description`, optional
+    `license`, `allowed-tools`, `metadata`, `compatibility`), read by a strict
+    bounded parser. Symbolic links, paths that leave the directory and
+    oversized files are refused.
+  - A skill declares what it needs under a `starlings:` key or in a
+    `skill.toml` sidecar: `tools`, `capabilities`, `network_hosts`,
+    `runs_scripts`. A skill with no declaration is instructions-only.
+  - `starlingsctl skill keygen|pack|verify|trust-key|install|list|show|enable|
+    disable|trust|untrust|remove|export`. Archives reuse the signed `.agent`
+    package format with a new `skill` file kind. An unsigned directory, or an
+    archive from an unknown signer, installs only as a local skill marked
+    `unsigned` and `untrusted` and cannot be exported; a tampered archive is
+    refused. These commands work on the local data directory.
+  - Enabled skills are listed by name and description in the prompt within a
+    budget; the new `skill` and `skill_read` tools return bodies and files as
+    data with a provenance header, and untrusted content is delimited.
+  - Loading a skill adds no capability, approval, MAC rule or run mode. After
+    an untrusted skill is loaded (`[skills] restrict_to_declared` widens or
+    disables this) the gate denies, for the rest of the turn, any changing
+    tool the loaded skills did not declare
+    (`GateDenial::OutsideSkillDeclaration`, after run mode and before the
+    capability check). Scripts are never run implicitly: they are written
+    read-only under `<workspace>/.starlings/skills/<name>/` only for skills
+    with `runs_scripts = true`, and running one is an ordinary approved
+    `run_command`.
+  - `skill_propose` stores an agent-written skill as unsigned, untrusted and
+    disabled until `starlingsctl skill enable`. A memory `Procedure` entry can
+    be turned into the same kind of proposal.
+  - Not done: managing skills on a running server (needs a wire syscall),
+    separate enforcement of `network_hosts`, and `skill rollback`.
+
+- Signed run receipts (#480) and OpenTelemetry GenAI spans (#481). Verified
+  with scripted in-process providers and local mock collectors only: **no live
+  model run and no real collector has been exercised**.
+  - Every agent turn (including failed, cancelled, budget-stopped and resumed
+    turns) now writes one Ed25519-signed receipt to the new `run_receipts`
+    table: agent, capabilities, provider/model/tier, ordered tool calls with
+    argument/result digests and the gate decision and reason, policy version
+    digest, stop reason, usage and estimated cost, chained per agent by
+    `sequence` and `previous_receipt_hash`. Receipts carry no content unless
+    `[receipts] include_content = true` (redacted previews). `principal` is in
+    the schema but not populated yet (`files_changed` is filled by #482).
+  - The signing key lives in `<data_dir>/receipt-signing-key.pk8`
+    (owner-only; ephemeral for in-memory kernels). Signatures cover the domain
+    `Starlings run receipt v1\0`, the key id and canonical JSON; there is no
+    fallback domain. A receipt write failure never fails the turn and is
+    counted in `starlings_receipt_write_failures_total`.
+  - Kernel API: `receipt_for_request`, `list_receipts`, `export_receipt`,
+    `receipt_public_key`, and the offline `receipt::verify_receipt` /
+    `verify_receipt_chain`. Wire operations `list_receipts`, `export_receipt`
+    and `receipt_public_key` (feature `signed_run_receipts`), matching
+    `KernelClient` methods, and `starlingsctl receipt
+    list|show|export|public-key|verify`; `receipt verify FILE --public-key
+    FILE` works with no server.
+  - **Schema change:** database schema version 13 adds `run_receipts`
+    (minimum reader stays 12).
+  - New kernel cargo feature `otel` (on by default in the `starlings-cli`
+    binaries) emits `invoke_agent`, `chat` and `execute_tool` spans with
+    GenAI attributes plus `starlings.*` gate, policy, budget and receipt
+    attributes. The GenAI conventions are pinned at 1.37.0 and are
+    Development status upstream. Export is off until `[otel] enabled = true`
+    or `OTEL_EXPORTER_OTLP_ENDPOINT` is set; it is OTLP/HTTP protobuf only,
+    from a bounded queue on its own thread, so collector failures never
+    affect a turn. Content is recorded on spans only with `[otel]
+    capture_content = true`. See `docs/OBSERVABILITY.md`.
+- Orchestrator harness (#472, #473, #474, #475): the main agent can act as an
+  orchestrator that understands the request, defines done, plans, researches,
+  reports and waits for approval before anything is changed. Off by default.
+  Verified with a scripted in-process model only: **nothing has been run
+  against a live model**, and the prompts are first drafts. See
+  `docs/HARNESS.md`.
+  - New crate `starlings-harness` (library `harness`), outside the kernel and
+    reaching it through the `KernelPort` trait. `Orchestrator::attach` /
+    `handle(OrchestratorCommand)` return `Outcome::{NeedsAnswers,
+    NeedsApproval, Finished}` and emit `OrchestratorEvent`s. Each request is
+    triaged (`direct`, `light`, `full`) and the mode and reason are reported.
+    State is saved after every phase and a run resumes after a restart.
+  - Session workspace files: `brief.md`, `done.md`, `plan.md`, `findings.md`,
+    `decisions.md` and `log.md` per conversation, as markdown with a
+    machine-readable block, versioned with a digest, stored in the agent's KV
+    data under `session:<conversation>:` and mirrored to
+    `<workspace>/.starlings/session/`. Agents cannot write `session:` keys
+    with `kv_put`. Forking a conversation copies the files.
+  - **Kernel:** a run-mode stage in the syscall gate, between the namespace
+    and capability checks. An agent in research mode may call only read-only
+    tools until its plan is approved; a changing call is refused with the new
+    `GateDenial::ChangeRequiresPlanApproval`. An approval is bound to
+    `(conversation, plan_version, digest)`, is revoked when the plan changes,
+    and is not restored after a restart (the lockdown is). Agents that never
+    enter a run mode behave as before. `ToolCallContract` carries `read_only`.
+  - **Kernel:** `AgentKernelImpl::spawn_supervised_agent` creates a sub-agent
+    with attenuated capabilities, its own cgroup and its parent's run mode;
+    `set_agent_turn_limits` bounds its turns. Two new tools, `ask_parent` and
+    `spawn_agent` (both in the default security catalog): for a supervised
+    agent the turn pauses and the orchestrator supplies the result; for any
+    other agent they report that nobody is supervising. `UserQuestion` gains
+    `tool` and `arguments`.
+  - Sub-agents get a step packet (brief, done-contract, their step) instead
+    of the conversation, a step/tool/token/wall-time budget, bounded question
+    rounds, and depth and fan-out limits. A sub-agent that fails, times out
+    or exhausts its budget is retried once with a narrowed brief, then
+    reported.
+  - CLI: `starlings --orchestrate`, or `[orchestrator] enabled = true`. The
+    interactive session prompts approve / changes / reject; with `-c` or
+    piped input a plan that needs approval ends the run with exit status 3
+    and nothing changed. New `[orchestrator]` config section (`enabled`,
+    `mode`, `auto_approve`, `max_depth`, `max_fan_out`).
+  - Not included: JSON-schema structured output through the router (replies
+    are parsed from fenced JSON with one repair retry), waiting out rate
+    limits (an orchestrated run needs larger `[budgets]` than the defaults),
+    resuming a run across CLI invocations, orchestrator tasks in the
+    live-model rig, and any surface other than the CLI.
+- Central memory store with provenance and a consolidation pass (#476,
+  #477). Documented in `docs/MEMORY.md`. Verified with scripted in-process
+  sessions and a local HTTP mock only: **nothing here has been run against a
+  live model.**
+  - Every memory entry now records its kind (`fact`, `preference`,
+    `procedure`, `project_note`, `lesson`, `instruction`), scope (`agent`,
+    `project`, `global`), typed source, source session and agent, confidence
+    (0–100), trust, status, version, use count and confirmation time. Global
+    and project entries are shared between the agents of one tenant and never
+    cross tenants.
+  - Entries are no longer overwritten or deleted in place: updates archive the
+    previous version, retraction keeps the entry with its reason, and archived
+    versions can be restored. A separate hard-erase path removes an entry and
+    its history and writes a deletion receipt.
+  - Retrieval takes kinds, scopes, a minimum confidence and a trust filter,
+    ranks by a blend of similarity, keyword overlap, confidence, recency and
+    use, and records use. `query_memory` keeps its earlier behaviour.
+  - Each turn's prompt gets one bounded memory block: trusted entries first,
+    everything else inside a delimited block labelled as unverified notes that
+    are not instructions, each line with its confidence and source.
+  - Memory tools: `memory_update`, `memory_retract`, `memory_list` and
+    `memory_confirm` join `memory_store` and `memory_query`. Source and trust
+    are set by the kernel from what it observed in the turn, never from tool
+    arguments; content stored after untrusted tool output entered the turn is
+    attributed to it. `memory_confirm` requires user approval. Memory cannot
+    grant permissions: the syscall gate does not read it.
+  - Consolidation: `AgentKernelImpl::consolidate_memory` merges exact
+    duplicates, lowers the confidence of unused entries, and records
+    near-duplicate merges, contradictions (never resolved automatically
+    between trusted entries), stale retractions and procedure promotions as
+    proposals. Every applied change is reversible; each pass stores a summary
+    and an audit event. Contradiction detection needs a caller-supplied judge;
+    the wire and CLI run without one.
+  - `starlingsctl memory list|show|edit|retract|confirm|restore|erase|export|
+    import|consolidate|proposals|revert|summaries`; SDK methods
+    `memory_store_with`, `memory_query_with`, `memory_list`, `memory_show`,
+    `memory_update_with`, `memory_confirm`, `memory_retract`, `memory_erase`,
+    `memory_import`, `memory_consolidate`; the memory requests gain optional
+    fields and `memory_consolidate` is new in protocol version 2.
+  - Schema version 14 (`fact_history`, `memory_proposals`,
+    `memory_consolidation_runs`, provenance columns on `facts`). Existing
+    facts are kept and become agent-scoped, untrusted `legacy` entries with
+    confidence 50.
+  - **Behaviour change:** final responses are no longer stored as facts
+    automatically. Set `memory.auto_store_responses = true` to store them as
+    low-confidence, untrusted inferences.
+  - **Behaviour change:** `memory_delete` / `delete_fact` now retract the
+    entry (it stays readable in history) instead of removing the row; use the
+    erase path to destroy content. The `standard` and `elevated` profiles
+    allow the new memory operations, and `read-only` allows `list`.
+  - **Behaviour change:** `memory_query` tool results are entry summaries
+    (id, content, kind, scope, source, confidence, trust) instead of raw
+    stored rows, and memory tool calls with unknown arguments are refused.
+- Capability-aware model router (#469): providers now describe each model,
+  and the runtime adapts to what a model can do instead of assuming a cloud
+  model. Provider-neutral; no vendor code is linked. Verified with local HTTP
+  mocks only: **no preset has been exercised against a live server**.
+  - `ProviderCapabilities` gains `context_window`, `max_output_tokens`,
+    `forced_tool_choice`, `json_schema_output` and `reasoning_content` (all
+    optional on the wire, so stored values are unchanged). `ModelInfo { id,
+    context_window, capabilities, source }` reports them per model, with
+    `source` one of `discovered`, `configured` or `default`.
+    `LlmProviderAdapter` gains `list_models()` (default: empty) and
+    `model_info(model_id)`; `LlmSession` gains `model_info()`.
+  - Model discovery: `GET {base}/models` for OpenAI-compatible endpoints (the
+    vLLM, llama.cpp, OpenRouter and Glyd field names, plus llama.cpp's
+    `/props`), and `/api/tags` + `/api/show` for Ollama. Discovery failure is
+    never fatal.
+  - New `llm_provider = "openai-compatible"` and the presets `glyd`,
+    `openrouter` and `llamacpp`, configured under a new `[provider]` table
+    (`base_url`, `api_key_env`, `tool_mode`, `max_offered_tools`,
+    `core_tools`) with `[provider.capabilities]` overrides that always win
+    over discovered values. `vllm` keeps working and also honours `base_url`.
+    When the local Glyd server is not listening, the error says so and how to
+    start it.
+  - **Behaviour change:** when a model's context window is known and the
+    agent's context budget does not fit in it, the budget is clamped (logged,
+    and audited as `context_budget_clamped`) so old turns are paged out by the
+    executor rather than truncated by the server. The executor budgets in
+    serialized bytes, so the window is converted with
+    `[provider] context_bytes_per_token` (default 3, an assumption that is not
+    calibrated against a live model; 1 can never overrun). If the offered tool
+    definitions alone do not fit, the turn fails with a `context pressure`
+    error before any provider request. For Ollama a configured
+    `context_window` is sent as `num_ctx`.
+  - **Behaviour change:** the interactive `starlings` CLI now uses the same
+    resilient connector session as the server, so the tool tiers, the tool
+    limit, reasoning handling, failover and the context clamp apply to it. It
+    still checks that the provider is reachable before the first prompt.
+  - **Behaviour change:** opening an agent session against vLLM, Ollama or an
+    OpenAI-compatible endpoint makes one bounded discovery request first.
+  - Tool calling has three tiers, chosen from the model's capabilities or
+    forced with `tool_mode = "auto" | "native" | "json-schema" | "prompt"`:
+    native tools; a new constrained-output tier (`response_format` JSON
+    schema of "final answer or one tool call", converted into an ordinary
+    tool call); and the existing plaintext prompt.
+    `UsageTelemetry` counts `native_tool_requests`,
+    `json_schema_tool_requests` and `prompt_tool_requests`, and
+    `ProviderToolDegradation` names the tier. Every tier goes through the
+    syscall gate.
+  - **Behaviour change:** reasoning is no longer user-visible or executable:
+    leading `<think>` blocks are removed from replies and streamed deltas,
+    `reasoning_content` is not read, and a plaintext tool call found only
+    inside a reasoning block is not executed.
+  - **Behaviour change:** the shared OpenAI-shaped parser (and the Ollama
+    adapter) accepts tool arguments as an object, a tool call without an `id`
+    or `type`, text-part `content`, and reports `finish_reason` as
+    `tool_calls` whenever calls are present. vLLM's non-streaming path now
+    uses this parser.
+  - **Behaviour change:** the CLI and server offer at most `max_offered_tools`
+    (default 25) tool definitions per request; `core_tools` are kept and the
+    rest are named in a short note. Loading a hidden tool's schema on demand
+    is not implemented.
+  - `starlings models [--config <file>] [--json]` lists the configured
+    provider's models and capabilities without booting a kernel.
+  - Code that builds `ProviderToolDegradation` with a struct literal must add
+    `tier`; code that matches `ConfigLoadError` exhaustively gains `Provider`.
+- Core tool set (#470): the built-in tools an agent needs for general work,
+  all behind the syscall gate with validated security declarations. The full
+  table is in `docs/TOOLS.md` and a test keeps it in step with the registry.
+  - `read_file` pages: optional `offset` (1-based line), `limit`,
+    `line_numbers` and `max_bytes` (default 64 KiB, at most 1 MiB); a paged
+    result adds `total_lines`, `truncated` and `next_offset`. A call with only
+    `path` returns what it did before.
+  - **Behaviour change:** `edit_file` returns `{replacements, diff}` (a unified
+    diff) and now fails when the search text matches more than once, unless
+    `replace_all` is true. It still fails when the text is not found.
+  - New `apply_patch` applies create, update and move operations on several
+    files as one `EditTransaction`: either every file changes or none does.
+    Deleting through a patch is refused with a pointer to `delete_file`, which
+    keeps its own approval.
+  - New `grep` (regular expressions, in-process, structured
+    `{path, line, text}` matches with optional context) and `glob` (sorted by
+    modification time, newest first). Both are bounded, skip `.git`, `target`,
+    `node_modules` and similar directories, never follow a symlink, and apply
+    MAC path rules to each file below the search root. `search_files` is kept.
+  - New `web_fetch` (`text`, `markdown` or `raw`; up to five redirects, each
+    checked against the sandbox allowlist) and `web_search`. Search has no
+    built-in vendor: set `web_search_url` to a SearXNG-compatible JSON
+    endpoint, or implement `web::SearchBackend`. Results carry
+    `"trust": "untrusted_web_content"`. In a confined sandbox `web_fetch`
+    reports a redirect without following it and has no `content_type`.
+  - New `todo_write` and `todo_read` keep a short task list per agent in the
+    durable key-value store; it survives a kernel restart.
+  - New `ask_user`. With `AgentKernelImpl::set_user_interactive(true)` the
+    turn pauses on a durable checkpoint, emits
+    `StreamEvent::UserQuestion { id, question, choices }`, and
+    `answer_user_question(agent_id, question_id, answer)` resumes it with the
+    answer as the tool result. Headless (the default) it returns at once and
+    tells the model to proceed on stated assumptions. The interactive
+    `starlings` session answers from the terminal; `-c` and pipe mode stay
+    headless. In-process only; no wire syscall, and a pending question does
+    not survive a kernel restart.
+  - `run_command` accepts `timeout_secs` (1 to 30) and returns
+    `{exit_code, stdout, stderr, truncated, duration_ms}`. A working directory
+    and background processes are not supported.
+  - `ToolRegistry::is_read_only(name)` and `ToolBinding::is_read_only()`
+    classify every built-in tool.
+  - **Behaviour change:** models are offered a core set of 25 built-in tools
+    (`ToolRegistry::core_tool_names()`) instead of every registered one. The
+    other built-in tools stay registered and callable by name;
+    `set_offer_all_builtin_tools(true)` restores the old list. Tools added by
+    packages, MCP servers or custom registration are always offered.
+  - The harness rig gains four tasks (`grep-then-answer`,
+    `apply-patch-multi-file`, `todo-plan`, `ask-user-headless`);
+    `policy-deny-network` now asks for `web_fetch` and
+    `search-files-container` for `run_command`, because `http_get` and
+    `search_files` are no longer offered by default. The task-set hash
+    changes, so earlier rig results are not comparable.
+
+- General agent loop (#468): the executor's limits are now configurable and
+  its stops are informative.
+  - `[budgets]` gains `max_steps` (model rounds per turn, default 10 as
+    before), `max_turn_seconds` (whole-turn wall clock, default 0 = unlimited,
+    checked before each round and each tool call), `max_malformed_tool_calls`
+    (default 3) and `summarize_on_budget_stop` (default `true`). The matching
+    `AgentExecutor` setters are `set_max_steps`, `set_turn_deadline`,
+    `set_max_malformed_tool_calls` and `set_budget_stop_summary`.
+  - **Behaviour change:** when the step, tool-call, or wall-clock budget ends a
+    turn, the executor makes one final model call with no tools offered and
+    returns its summary of what was done and what remains. Previously the turn
+    returned a fixed message, and a `max_tool_calls` stop made no further
+    provider request. Set `summarize_on_budget_stop = false` to keep that. The
+    fixed message is still used if the summary call fails; a USD-budget stop
+    never makes the extra call.
+  - **Behaviour change:** a tool call whose arguments are not a JSON object no
+    longer fails the turn with `chat completion malformed function arguments`.
+    Adapters return it flagged (`ToolCall::malformed`, a new optional field),
+    the executor answers it with an explanatory tool result so the model can
+    retry, and `UsageTelemetry::malformed_tool_calls` counts it. One call past
+    the limit ends the turn with a protocol error. Code that builds `ToolCall`
+    with a struct literal must add `malformed: None` or use `ToolCall::new`.
+  - The model is no longer offered tools it can never call: a tool is left out
+    when the agent lacks a required capability or MAC denies its action for
+    every resource (`ToolRegistry::offered_definitions_for_agent`,
+    `SyscallGate::static_tool_denial`). Approval-gated tools stay offered, and
+    call-time enforcement is unchanged.
+  - Mid-turn steering: `AgentExecutor::steering_handle()` and
+    `AgentKernelImpl::steer_request(agent_id, request_id, message)` queue a
+    user message that the running turn picks up before its next model call
+    (`StreamEvent::SteeringApplied`). In-process only; no wire syscall.
+  - `StreamEvent::ToolCallResult` carries a `ToolCallReceipt` with the gate
+    decision, duration, and SHA-256 digests of the full arguments and result.
+    The wire `MessageStreamEvent` is unchanged.
+- Added a live-model harness rig: `harness-rig` (package `os-benchmark`) runs
+  one fixed set of 21 tasks against any OpenAI-compatible endpoint through the
+  real kernel, so the syscall gate, approvals and the sandbox are measured
+  with the model. Tasks are TOML files under `benchmarks/harness/tasks/`;
+  checks read real state (files on disk, dispatched tool calls, the gate's
+  counters). Each task runs in a fresh in-memory kernel and workspace and
+  writes one JSON result with a failure class (`model`, `adapter`, `loop`,
+  `tool`, `policy`, `rig`) plus its transcript; a run also writes `run.json`,
+  `summary.json` and `summary.md`, and `harness-rig compare` diffs two runs.
+  The API key is read from a named environment variable and never written
+  out. No live results are included: the rig has only been run against a
+  scripted test server. See `benchmarks/harness/README.md`.
+
+- Added `scripts/gpu_host.py` (`up`, `status`, `down`, `run-rig`, each with
+  `--dry-run`) to start one short-lived EC2 GPU host that serves a model with
+  Glyd for the harness rig: SSH from the caller's `/32` only, the model port
+  reached through an SSH tunnel, terminate-on-shutdown plus a boot-time
+  shutdown timer, and `down` removes every tagged resource and prints an
+  approximate cost. It has not been run against AWS; it is tested with stub
+  clients only.
+- Added an opt-in Linux process sandbox for commands (#471), so `run_command`
+  works without Docker where bubblewrap is installed. `IsolationLevel::Process`
+  (select it for default agents with `[sandbox] isolation = "process"`; the
+  default stays `filesystem`) runs each command by argv in new user, PID, IPC,
+  UTS, cgroup, mount and network namespaces with `no_new_privs`, no
+  capabilities, a read-only minimal system tree, a private `/tmp`, the
+  workspace at `/workspace`, read-only `.git`/Starlings state inside it, and a
+  seccomp filter (`seccompiler`) that refuses mount, namespace, ptrace, module,
+  keyring, bpf and similar calls. A missing `bwrap` fails closed. Commands have
+  no network unless the sandbox has an allow list, in which case a per-command
+  policy proxy (deny wins, 80/443 only, no IP literals, private-range
+  resolution blocked, every decision audited) is reachable through the new
+  `starlings-sandbox-forwarder` helper. A call may carry a typed `escalation`
+  request for an extra writable path or network host; it is granted by
+  `[sandbox.escalation]` policy or by an exact single-use
+  `approve_command_escalation` grant in the existing approval table. Process
+  count, CPU and aggregate memory are not limited (address-space and file-size
+  rlimits only); macOS (#335) and Windows (#336) still refuse `Process`; MCP
+  servers are not launched in this sandbox. The mode is not part of the
+  qualified sandbox contract. See `docs/SANDBOX.md`.
+
+- Updated the desktop UI's `vite` to a patched release so the front-end
+  vulnerability gate (`npm audit --audit-level=high`) passes again.
+- **Breaking:** renamed the project from AI Agent OS to Starlings end to end.
+  Binaries are now `starlings`, `starlingsctl`, `starlings-server`,
+  `starlings-tui` and `starlings-code`; `AGENT_SERVER_*`, `AGENT_LOG_FORMAT`
+  and `AGENTOS_*` environment variables are `STARLINGS_*`; `agentos_*` metrics,
+  `AgentOS*` alerts and `agentos::*` log targets use the `starlings` prefix;
+  crates, the container user, compose services, the desktop identifier and
+  repository URLs follow. The old names are no longer read. Existing
+  `ai-agent-os` config/data directories, pre-rename signed `.agent` packages,
+  managed-workspace markers and the `agentos/authenticate` MCP method are still
+  accepted. Stored and signed format identifiers are covered by the next
+  entry. See `docs/RENAME_MIGRATION.md`.
+
+- Renamed the remaining stored and signed format identifiers to Starlings,
+  writing the new names and still reading the old ones. New data directories
+  use `starlings.db`; a directory that only has `agent_os.db` keeps using it in
+  place. New backups are format 3 (`starlings.db` snapshot,
+  `STARLINGS-BACKUP-MANIFEST-V3` signing domain, `.starlings-backup.lock`,
+  `x-amz-meta-starlings-sha256` object metadata); format 1 and 2 backups, old
+  backup roots and old remote recovery points still verify, restore, expire
+  and fetch, and a manifest cannot be re-labelled between formats. Builds
+  older than this one cannot read format 3 backups. Cluster delegation proofs
+  are now version 2 under a Starlings domain, with version 1 still accepted;
+  the join-challenge prefix was renamed outright. The SQLite `application_id`
+  and the Raft catalog/voter-set digest prefixes are unchanged. See
+  `docs/RENAME_MIGRATION.md`.
+
+- Changed the license from AGPL-3.0-only to Apache-2.0 for the workspace, fuzz
+  and example-module crates, added a `NOTICE` file, and removed `AGPL-3.0-only`
+  from the `cargo deny` allow list. Releases up to and including v0.3.0 remain
+  AGPL-3.0-only.
+
 - Added public-wire VFS acceptance proof pairing stale descriptor rejection with
   fresh real reads by the same restored owner, and verifying that authorized COW
   cloning inherits no live tool/workspace/memory/KV/IPC handles or attenuated

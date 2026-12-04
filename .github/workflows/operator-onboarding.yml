@@ -66,13 +66,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cargo test -p kernel identity_admin_tests --locked -- --nocapture 2>&1 | tee operator-wire.log
-          cargo test -p kernel wire_contract --locked 2>&1 | tee operator-contract.log
+          cargo test -p starlings-kernel identity_admin_tests --locked -- --nocapture 2>&1 | tee operator-wire.log
+          cargo test -p starlings-kernel wire_contract --locked 2>&1 | tee operator-contract.log
       - name: First operator, multiple isolated agents, quotas, and process restart
         shell: bash
         run: |
           set -euo pipefail
-          cargo test -p agent-cli --test identity_commands --locked -- --nocapture 2>&1 | tee operator-binaries.log
+          cargo test -p starlings-cli --test identity_commands --locked -- --nocapture 2>&1 | tee operator-binaries.log
           cargo test -p integration-tests capability_registry --locked 2>&1 | tee operator-capabilities.log
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()

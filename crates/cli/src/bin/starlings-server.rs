@@ -1,4 +1,4 @@
-//! `agent-server` — run the kernel as a long-lived syscall server.
+//! `starlings-server` — run the kernel as a long-lived syscall server.
 //!
 //! Boots the kernel from config, registers the configured LLM provider, and
 //! serves the JSON syscall API (see `kernel::syscall_server`): agent lifecycle,
@@ -7,20 +7,20 @@
 //! backend; with none, the non-LLM syscalls still work (keyless boot).
 //!
 //! Usage:
-//!   agent-server \[ADDR\]               # TCP, default 127.0.0.1:7777
-//!   agent-server --version              # Print the exact build version and exit
-//!   AGENT_SERVER_UNIX=/path.sock agent-server   # Unix-domain socket instead
-//!   AGENT_SERVER_TOKEN=secret agent-server      # require auth before any syscall
-//!   AGENT_SERVER_TLS_CERT=cert.pem AGENT_SERVER_TLS_KEY=key.pem agent-server
+//!   starlings-server \[ADDR\]               # TCP, default 127.0.0.1:7777
+//!   starlings-server --version              # Print the exact build version and exit
+//!   STARLINGS_SERVER_UNIX=/path.sock starlings-server   # Unix-domain socket instead
+//!   STARLINGS_SERVER_TOKEN=secret starlings-server      # require auth before any syscall
+//!   STARLINGS_SERVER_TLS_CERT=cert.pem STARLINGS_SERVER_TLS_KEY=key.pem starlings-server
 //!                                       # terminate TLS (rustls) on the TCP bind
-//!   AGENT_SERVER_TLS_CLIENT_CA=cluster-ca.pem
+//!   STARLINGS_SERVER_TLS_CLIENT_CA=cluster-ca.pem
 //!                                       # require trusted client certificates
-//!   AGENT_SERVER_TLS_CLIENT_CRL=clients.crl.pem
+//!   STARLINGS_SERVER_TLS_CLIENT_CRL=clients.crl.pem
 //!                                       # reject individually revoked clients
-//!   AGENT_SERVER_TLS_RELOAD_TRIGGER=/run/agentos/tls.reload
+//!   STARLINGS_SERVER_TLS_RELOAD_TRIGGER=/run/starlings/tls.reload
 //!                                       # atomically trigger live TLS reload
-//!   AGENT_SERVER_ALLOW_INSECURE_REMOTE=1 # explicit development-only override
-//!   AGENT_SERVER_CONFIG=/etc/agentos/config.toml
+//!   STARLINGS_SERVER_ALLOW_INSECURE_REMOTE=1 # explicit development-only override
+//!   STARLINGS_SERVER_CONFIG=/etc/starlings/config.toml
 //!                                       # explicit absolute operator config
 
 #[path = "../logging.rs"]
@@ -28,11 +28,11 @@ mod logging;
 use std::sync::Arc;
 use std::time::Duration;
 
-use agent_cli::providers::register_providers;
 use kernel::cluster_runtime::start_configured_cluster_runtime;
 use kernel::config::Config;
 use kernel::syscall_server::{SyscallServer, TlsReloadHandle};
 use kernel::AgentKernelImpl;
+use starlings_cli::providers::register_providers;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
@@ -81,7 +81,7 @@ impl TlsMaterial {
 async fn main() {
     let argv: Vec<String> = std::env::args().collect();
     if argv.len() == 2 && matches!(argv[1].as_str(), "--version" | "-V") {
-        println!("agent-server {}", env!("CARGO_PKG_VERSION"));
+        println!("starlings-server {}", env!("CARGO_PKG_VERSION"));
         return;
     }
 
@@ -91,17 +91,17 @@ async fn main() {
         .get(1)
         .cloned()
         .unwrap_or_else(|| "127.0.0.1:7777".to_string());
-    let unix_path = std::env::var("AGENT_SERVER_UNIX").ok();
-    let token = std::env::var("AGENT_SERVER_TOKEN")
+    let unix_path = std::env::var("STARLINGS_SERVER_UNIX").ok();
+    let token = std::env::var("STARLINGS_SERVER_TOKEN")
         .ok()
         .filter(|t| !t.is_empty());
     // TLS is enabled only when both cert and key paths are provided. A partial
     // configuration is an error; silently falling back to plaintext is unsafe.
     let tls = match (
-        std::env::var("AGENT_SERVER_TLS_CERT")
+        std::env::var("STARLINGS_SERVER_TLS_CERT")
             .ok()
             .filter(|s| !s.is_empty()),
-        std::env::var("AGENT_SERVER_TLS_KEY")
+        std::env::var("STARLINGS_SERVER_TLS_KEY")
             .ok()
             .filter(|s| !s.is_empty()),
     ) {
@@ -109,66 +109,66 @@ async fn main() {
         (None, None) => None,
         _ => {
             eprintln!(
-                "agent-server: AGENT_SERVER_TLS_CERT and AGENT_SERVER_TLS_KEY must be set together"
+                "starlings-server: STARLINGS_SERVER_TLS_CERT and STARLINGS_SERVER_TLS_KEY must be set together"
             );
             std::process::exit(1);
         }
     };
-    let allow_insecure_remote = std::env::var("AGENT_SERVER_ALLOW_INSECURE_REMOTE")
+    let allow_insecure_remote = std::env::var("STARLINGS_SERVER_ALLOW_INSECURE_REMOTE")
         .ok()
         .is_some_and(|value| matches!(value.as_str(), "1" | "true" | "yes"));
-    let tls_client_ca = std::env::var("AGENT_SERVER_TLS_CLIENT_CA")
+    let tls_client_ca = std::env::var("STARLINGS_SERVER_TLS_CLIENT_CA")
         .ok()
         .filter(|value| !value.is_empty());
-    let tls_client_crl = std::env::var("AGENT_SERVER_TLS_CLIENT_CRL")
+    let tls_client_crl = std::env::var("STARLINGS_SERVER_TLS_CLIENT_CRL")
         .ok()
         .filter(|value| !value.is_empty());
-    let tls_reload_trigger = std::env::var("AGENT_SERVER_TLS_RELOAD_TRIGGER")
+    let tls_reload_trigger = std::env::var("STARLINGS_SERVER_TLS_RELOAD_TRIGGER")
         .ok()
         .filter(|value| !value.is_empty());
     let tls_reload_interval = match parse_tls_reload_interval(
-        std::env::var("AGENT_SERVER_TLS_RELOAD_INTERVAL_SECONDS")
+        std::env::var("STARLINGS_SERVER_TLS_RELOAD_INTERVAL_SECONDS")
             .ok()
             .as_deref(),
         tls_reload_trigger.is_some(),
     ) {
         Ok(interval) => interval,
         Err(error) => {
-            eprintln!("agent-server: {error}");
+            eprintln!("starlings-server: {error}");
             std::process::exit(1);
         }
     };
     if tls_client_ca.is_some() && tls.is_none() {
         eprintln!(
-            "agent-server: AGENT_SERVER_TLS_CLIENT_CA requires AGENT_SERVER_TLS_CERT and AGENT_SERVER_TLS_KEY"
+            "starlings-server: STARLINGS_SERVER_TLS_CLIENT_CA requires STARLINGS_SERVER_TLS_CERT and STARLINGS_SERVER_TLS_KEY"
         );
         std::process::exit(1);
     }
     if tls_client_ca.is_some() && unix_path.is_some() {
         eprintln!(
-            "agent-server: AGENT_SERVER_TLS_CLIENT_CA applies only to TCP TLS and cannot be combined with AGENT_SERVER_UNIX"
+            "starlings-server: STARLINGS_SERVER_TLS_CLIENT_CA applies only to TCP TLS and cannot be combined with STARLINGS_SERVER_UNIX"
         );
         std::process::exit(1);
     }
     if tls_client_crl.is_some() && tls_client_ca.is_none() {
-        eprintln!("agent-server: AGENT_SERVER_TLS_CLIENT_CRL requires AGENT_SERVER_TLS_CLIENT_CA");
+        eprintln!("starlings-server: STARLINGS_SERVER_TLS_CLIENT_CRL requires STARLINGS_SERVER_TLS_CLIENT_CA");
         std::process::exit(1);
     }
     if tls_client_crl.is_some() && unix_path.is_some() {
         eprintln!(
-            "agent-server: AGENT_SERVER_TLS_CLIENT_CRL applies only to TCP TLS and cannot be combined with AGENT_SERVER_UNIX"
+            "starlings-server: STARLINGS_SERVER_TLS_CLIENT_CRL applies only to TCP TLS and cannot be combined with STARLINGS_SERVER_UNIX"
         );
         std::process::exit(1);
     }
     if tls_reload_trigger.is_some() && tls.is_none() {
         eprintln!(
-            "agent-server: AGENT_SERVER_TLS_RELOAD_TRIGGER requires AGENT_SERVER_TLS_CERT and AGENT_SERVER_TLS_KEY"
+            "starlings-server: STARLINGS_SERVER_TLS_RELOAD_TRIGGER requires STARLINGS_SERVER_TLS_CERT and STARLINGS_SERVER_TLS_KEY"
         );
         std::process::exit(1);
     }
     if tls_reload_trigger.is_some() && unix_path.is_some() {
         eprintln!(
-            "agent-server: AGENT_SERVER_TLS_RELOAD_TRIGGER applies only to TCP TLS and cannot be combined with AGENT_SERVER_UNIX"
+            "starlings-server: STARLINGS_SERVER_TLS_RELOAD_TRIGGER applies only to TCP TLS and cannot be combined with STARLINGS_SERVER_UNIX"
         );
         std::process::exit(1);
     }
@@ -176,19 +176,19 @@ async fn main() {
         if let Err(error) =
             validate_tcp_security(&addr, token.is_some(), tls.is_some(), allow_insecure_remote)
         {
-            eprintln!("agent-server: {error}");
+            eprintln!("starlings-server: {error}");
             std::process::exit(1);
         }
     }
 
-    let explicit_config = std::env::var_os("AGENT_SERVER_CONFIG")
+    let explicit_config = std::env::var_os("STARLINGS_SERVER_CONFIG")
         .filter(|path| !path.is_empty())
         .map(std::path::PathBuf::from);
     if explicit_config
         .as_deref()
         .is_some_and(|path| !path.is_absolute())
     {
-        eprintln!("agent-server: AGENT_SERVER_CONFIG must be an absolute path");
+        eprintln!("starlings-server: STARLINGS_SERVER_CONFIG must be an absolute path");
         std::process::exit(1);
     }
     let loaded_config = match explicit_config.as_deref() {
@@ -199,7 +199,7 @@ async fn main() {
         Ok(config) => config,
         Err(error) => {
             tracing::error!(error = %error, "failed to load configuration");
-            eprintln!("agent-server: failed to load configuration: {error}");
+            eprintln!("starlings-server: failed to load configuration: {error}");
             std::process::exit(1);
         }
     };
@@ -210,7 +210,7 @@ async fn main() {
         Ok(k) => Arc::new(k),
         Err(e) => {
             tracing::error!(error = %e, data_dir = %config.data_dir.display(), "failed to initialize kernel");
-            eprintln!("agent-server: failed to initialize kernel: {e}");
+            eprintln!("starlings-server: failed to initialize kernel: {e}");
             eprintln!(
                 "  (is the data dir writable? {})",
                 config.data_dir.display()
@@ -226,14 +226,16 @@ async fn main() {
             .iter()
             .find(|member| member.node_id == config.cluster_raft.node_id);
         let Some(local_member) = local_member else {
-            eprintln!("agent-server: local Raft member configuration disappeared after validation");
+            eprintln!(
+                "starlings-server: local Raft member configuration disappeared after validation"
+            );
             std::process::exit(1);
         };
         if local_member.application_node_id != identity.node_id
             || local_member.identity_public_key != identity.public_key
         {
             eprintln!(
-                "agent-server: local cluster_raft application identity does not match the durable node identity"
+                "starlings-server: local cluster_raft application identity does not match the durable node identity"
             );
             eprintln!(
                 "  configured application_node_id: {}",
@@ -252,17 +254,17 @@ async fn main() {
         Ok(runtime) => runtime,
         Err(error) => {
             tracing::error!(error = %error, "cluster Raft startup failed");
-            eprintln!("agent-server: cluster Raft startup failed: {error}");
+            eprintln!("starlings-server: cluster Raft startup failed: {error}");
             std::process::exit(1);
         }
     };
     if let Some(runtime) = cluster_runtime.as_ref() {
         if let Err(error) = kernel.install_cluster_authority(runtime.authority_handle()) {
-            eprintln!("agent-server: failed to install cluster authority: {error}");
+            eprintln!("starlings-server: failed to install cluster authority: {error}");
             std::process::exit(1);
         }
         eprintln!(
-            "agent-server: cluster Raft node {} listening on {}; voter generation {}; voters {:?}; transport trust generation {}; overlap expiration {:?}; transport catalog {}",
+            "starlings-server: cluster Raft node {} listening on {}; voter generation {}; voters {:?}; transport trust generation {}; overlap expiration {:?}; transport catalog {}",
             runtime.node_id(),
             runtime.local_addr(),
             runtime.voter_set_generation(),
@@ -277,24 +279,38 @@ async fn main() {
     if config.service_dir.is_some() {
         if let Err(error) = kernel.boot_services().await {
             tracing::error!(error = %error, "service boot failed; rolling back started services");
-            eprintln!("agent-server: service boot failed: {error}");
+            eprintln!("starlings-server: service boot failed: {error}");
             std::process::exit(1);
         }
     }
     // Background scheduler observer. Durable fixed-epoch quota needs no timer.
     let _runtime = kernel.start_runtime();
 
+    // The conversation layer (`thread_*`, `turn_*`, server requests) is
+    // served by a user-space host: it runs each thread's turns, including
+    // the orchestrator, on this kernel. Without it those operations answer
+    // "unavailable"; everything else on the wire is unaffected.
+    match harness_server::HubConfig::from_config(&config) {
+        Ok(hub_config) => {
+            harness_server::ConversationHub::install(&kernel, hub_config);
+        }
+        Err(error) => {
+            eprintln!("starlings-server: invalid [orchestrator] configuration: {error}");
+            std::process::exit(1);
+        }
+    }
+
     // Optional Prometheus scrape endpoint. Only started when explicitly
     // configured, so the default deployment opens no extra port. Shares the
     // same kernel Arc, so the exposition is always live.
-    if let Some(metrics_addr) = std::env::var("AGENT_SERVER_METRICS_ADDR")
+    if let Some(metrics_addr) = std::env::var("STARLINGS_SERVER_METRICS_ADDR")
         .ok()
         .filter(|s| !s.is_empty())
     {
         if !is_loopback_bind(&metrics_addr) && !allow_insecure_remote {
             eprintln!(
-                "agent-server: refusing non-loopback metrics bind {metrics_addr}; set \
-                 AGENT_SERVER_ALLOW_INSECURE_REMOTE=1 only behind a trusted network boundary"
+                "starlings-server: refusing non-loopback metrics bind {metrics_addr}; set \
+                 STARLINGS_SERVER_ALLOW_INSECURE_REMOTE=1 only behind a trusted network boundary"
             );
             std::process::exit(1);
         }
@@ -305,13 +321,13 @@ async fn main() {
                     .map(|a| a.to_string())
                     .unwrap_or_else(|_| metrics_addr.clone());
                 tracing::info!(addr = %bound, "metrics endpoint listening at http://{bound}/metrics");
-                eprintln!("agent-server: metrics at http://{bound}/metrics");
+                eprintln!("starlings-server: metrics at http://{bound}/metrics");
                 let metrics_kernel = kernel.clone();
                 tokio::spawn(serve_metrics_http(listener, metrics_kernel));
             }
             Err(e) => {
                 tracing::warn!(addr = %metrics_addr, error = %e, "failed to bind metrics endpoint");
-                eprintln!("agent-server: failed to bind metrics {metrics_addr}: {e}");
+                eprintln!("starlings-server: failed to bind metrics {metrics_addr}: {e}");
             }
         }
     }
@@ -324,7 +340,7 @@ async fn main() {
     });
     let initial_tls_reload_trigger = tls_reload_trigger.as_deref().map(|path| {
         read_tls_reload_trigger(path).unwrap_or_else(|error| {
-            eprintln!("agent-server: failed to read TLS reload trigger {path}: {error}");
+            eprintln!("starlings-server: failed to read TLS reload trigger {path}: {error}");
             std::process::exit(1);
         })
     });
@@ -336,13 +352,15 @@ async fn main() {
             SyscallServer::bind_unix(kernel, path)
                 .await
                 .unwrap_or_else(|e| {
-                    eprintln!("agent-server: failed to bind unix socket {path}: {e}");
+                    eprintln!("starlings-server: failed to bind unix socket {path}: {e}");
                     std::process::exit(1);
                 })
         }
         #[cfg(not(unix))]
         Some(_) => {
-            eprintln!("agent-server: AGENT_SERVER_UNIX is only supported on Unix platforms");
+            eprintln!(
+                "starlings-server: STARLINGS_SERVER_UNIX is only supported on Unix platforms"
+            );
             std::process::exit(1);
         }
         None => match &tls {
@@ -351,24 +369,24 @@ async fn main() {
                     .as_ref()
                     .expect("TLS paths exist when TLS is configured");
                 let material = read_tls_material(paths).unwrap_or_else(|error| {
-                    eprintln!("agent-server: failed to read TLS material: {error}");
+                    eprintln!("starlings-server: failed to read TLS material: {error}");
                     std::process::exit(1);
                 });
                 let config = material.server_config().unwrap_or_else(|e| {
-                    eprintln!("agent-server: invalid TLS configuration: {e}");
+                    eprintln!("starlings-server: invalid TLS configuration: {e}");
                     std::process::exit(1);
                 });
                 SyscallServer::bind_tls(kernel, addr.as_str(), config)
                     .await
                     .unwrap_or_else(|e| {
-                        eprintln!("agent-server: failed to bind TLS {addr}: {e}");
+                        eprintln!("starlings-server: failed to bind TLS {addr}: {e}");
                         std::process::exit(1);
                     })
             }
             None => SyscallServer::bind(kernel, addr.as_str())
                 .await
                 .unwrap_or_else(|e| {
-                    eprintln!("agent-server: failed to bind {addr}: {e}");
+                    eprintln!("starlings-server: failed to bind {addr}: {e}");
                     std::process::exit(1);
                 }),
         },
@@ -376,7 +394,7 @@ async fn main() {
 
     if let Some(token) = token {
         server = server.with_auth_token(token);
-        eprintln!("agent-server: authentication required (AGENT_SERVER_TOKEN set)");
+        eprintln!("starlings-server: authentication required (STARLINGS_SERVER_TOKEN set)");
     }
 
     if let Some(trigger_path) = tls_reload_trigger {
@@ -396,22 +414,22 @@ async fn main() {
             interval,
         ));
         eprintln!(
-            "agent-server: live TLS reload enabled (poll interval {}s)",
+            "starlings-server: live TLS reload enabled (poll interval {}s)",
             interval.as_secs()
         );
     }
 
     match &unix_path {
-        Some(path) => eprintln!("agent-server listening on unix:{path}"),
+        Some(path) => eprintln!("starlings-server listening on unix:{path}"),
         None => {
             let scheme = if tls.is_some() { "tls" } else { "tcp" };
             match server.local_addr() {
-                Ok(bound) => eprintln!("agent-server listening on {scheme}:{bound}"),
+                Ok(bound) => eprintln!("starlings-server listening on {scheme}:{bound}"),
                 // The socket is bound and serving; only the readback failed.
                 // Report the configured addr rather than aborting a live server.
                 Err(e) => {
                     tracing::warn!(error = %e, "could not read bound local addr");
-                    eprintln!("agent-server listening on {scheme}:{addr}");
+                    eprintln!("starlings-server listening on {scheme}:{addr}");
                 }
             }
         }
@@ -424,12 +442,12 @@ async fn main() {
     if let Some(runtime) = cluster_runtime {
         if let Err(error) = runtime.shutdown().await {
             tracing::error!(error = %error, "cluster Raft shutdown failed");
-            eprintln!("agent-server: cluster Raft shutdown failed: {error}");
+            eprintln!("starlings-server: cluster Raft shutdown failed: {error}");
             std::process::exit(1);
         }
     }
     if let Err(e) = serve_result {
-        eprintln!("agent-server: serve error: {e}");
+        eprintln!("starlings-server: serve error: {e}");
         std::process::exit(1);
     }
 }
@@ -457,7 +475,7 @@ fn parse_tls_reload_interval(
     if !trigger_configured {
         return match value {
             Some(_) => Err(
-                "AGENT_SERVER_TLS_RELOAD_INTERVAL_SECONDS requires AGENT_SERVER_TLS_RELOAD_TRIGGER"
+                "STARLINGS_SERVER_TLS_RELOAD_INTERVAL_SECONDS requires STARLINGS_SERVER_TLS_RELOAD_TRIGGER"
                     .into(),
             ),
             None => Ok(None),
@@ -465,13 +483,15 @@ fn parse_tls_reload_interval(
     }
     let seconds = match value {
         Some(value) => value.parse::<u64>().map_err(|_| {
-            "AGENT_SERVER_TLS_RELOAD_INTERVAL_SECONDS must be an integer between 1 and 3600"
+            "STARLINGS_SERVER_TLS_RELOAD_INTERVAL_SECONDS must be an integer between 1 and 3600"
                 .to_string()
         })?,
         None => DEFAULT_TLS_RELOAD_INTERVAL_SECONDS,
     };
     if !(1..=MAX_TLS_RELOAD_INTERVAL_SECONDS).contains(&seconds) {
-        return Err("AGENT_SERVER_TLS_RELOAD_INTERVAL_SECONDS must be between 1 and 3600".into());
+        return Err(
+            "STARLINGS_SERVER_TLS_RELOAD_INTERVAL_SECONDS must be between 1 and 3600".into(),
+        );
     }
     Ok(Some(Duration::from_secs(seconds)))
 }
@@ -636,12 +656,12 @@ fn validate_tcp_security(
     }
     if !has_token {
         return Err(format!(
-            "refusing unauthenticated non-loopback bind {addr}; configure AGENT_SERVER_TOKEN and TLS"
+            "refusing unauthenticated non-loopback bind {addr}; configure STARLINGS_SERVER_TOKEN and TLS"
         ));
     }
     if !has_tls {
         return Err(format!(
-            "refusing plaintext non-loopback bind {addr}; configure AGENT_SERVER_TLS_CERT and AGENT_SERVER_TLS_KEY"
+            "refusing plaintext non-loopback bind {addr}; configure STARLINGS_SERVER_TLS_CERT and STARLINGS_SERVER_TLS_KEY"
         ));
     }
     Ok(())
@@ -662,7 +682,7 @@ const METRICS_MAX_CONNECTIONS: usize = 16;
 /// that connects and never sends pins the task forever, and N such clients pin
 /// N tasks. The wire server bounds its connections the same way; the metrics
 /// listener must not be the soft spot, especially since
-/// `AGENT_SERVER_ALLOW_INSECURE_REMOTE=1` can expose it unauthenticated.
+/// `STARLINGS_SERVER_ALLOW_INSECURE_REMOTE=1` can expose it unauthenticated.
 const METRICS_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 
 async fn serve_metrics_http(listener: TcpListener, kernel: Arc<AgentKernelImpl>) {
@@ -768,7 +788,7 @@ mod tests {
         assert_eq!(parse_tls_reload_interval(None, false).unwrap(), None);
         assert!(parse_tls_reload_interval(Some("5"), false)
             .unwrap_err()
-            .contains("requires AGENT_SERVER_TLS_RELOAD_TRIGGER"));
+            .contains("requires STARLINGS_SERVER_TLS_RELOAD_TRIGGER"));
         assert_eq!(
             parse_tls_reload_interval(None, true).unwrap(),
             Some(Duration::from_secs(DEFAULT_TLS_RELOAD_INTERVAL_SECONDS))
@@ -786,8 +806,10 @@ mod tests {
     fn tls_reload_poll_publishes_only_after_trigger_change_and_validates_material() {
         let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
             .expect("generate TLS material");
-        let directory =
-            std::env::temp_dir().join(format!("agentos-tls-reload-test-{}", uuid::Uuid::new_v4()));
+        let directory = std::env::temp_dir().join(format!(
+            "starlings-tls-reload-test-{}",
+            uuid::Uuid::new_v4()
+        ));
         std::fs::create_dir(&directory).expect("create TLS test directory");
         let cert_path = directory.join("server.pem");
         let key_path = directory.join("server.key");
@@ -859,10 +881,10 @@ mod tests {
         let (status, body) = http_get(addr, "/metrics").await;
         assert!(status.contains("200 OK"), "status: {status}");
         assert!(
-            body.contains("# TYPE agentos_syscall_gate_total counter"),
+            body.contains("# TYPE starlings_syscall_gate_total counter"),
             "body:\n{body}"
         );
-        assert!(body.contains("agentos_agents"));
+        assert!(body.contains("starlings_agents"));
 
         // A query string is tolerated and still routes to /metrics.
         let (status, _) = http_get(addr, "/metrics?foo=bar").await;
@@ -878,7 +900,7 @@ mod tests {
     /// The endpoint previously did a single un-timed `read`, so a silent client
     /// pinned its task indefinitely and N of them pinned N tasks — unbounded,
     /// unauthenticated, and reachable off-loopback under
-    /// `AGENT_SERVER_ALLOW_INSECURE_REMOTE=1`. Without the read timeout the
+    /// `STARLINGS_SERVER_ALLOW_INSECURE_REMOTE=1`. Without the read timeout the
     /// first assertion below never completes.
     #[tokio::test]
     async fn metrics_endpoint_reaps_silent_clients_and_keeps_serving() {
@@ -903,6 +925,6 @@ mod tests {
         // Reaping a stuck client must not disturb ordinary scraping.
         let (status, body) = http_get(addr, "/metrics").await;
         assert!(status.contains("200 OK"), "status: {status}");
-        assert!(body.contains("agentos_agents"), "body:\n{body}");
+        assert!(body.contains("starlings_agents"), "body:\n{body}");
     }
 }

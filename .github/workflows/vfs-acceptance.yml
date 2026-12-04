@@ -79,15 +79,15 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cargo test -p agent-sdk --test vfs vfs_restart_never_restores_an_old_handle --locked -- --nocapture 2>&1 | tee vfs-acceptance-tool-restart.log
-          cargo test -p agent-sdk --test workspace_vfs workspace_handles_are_not_resurrected_after_durable_agent_restart --locked -- --nocapture 2>&1 | tee vfs-acceptance-workspace-restart.log
-          cargo test -p agent-sdk --test data_vfs persistent_data_survives_restart_and_old_descriptors_do_not --locked -- --nocapture 2>&1 | tee vfs-acceptance-data-restart.log
+          cargo test -p starlings-sdk --test vfs vfs_restart_never_restores_an_old_handle --locked -- --nocapture 2>&1 | tee vfs-acceptance-tool-restart.log
+          cargo test -p starlings-sdk --test workspace_vfs workspace_handles_are_not_resurrected_after_durable_agent_restart --locked -- --nocapture 2>&1 | tee vfs-acceptance-workspace-restart.log
+          cargo test -p starlings-sdk --test data_vfs persistent_data_survives_restart_and_old_descriptors_do_not --locked -- --nocapture 2>&1 | tee vfs-acceptance-data-restart.log
       - name: Authorized COW child cannot inherit any live descriptor family
         if: ${{ !cancelled() && steps.source.outcome == 'success' }}
         shell: bash
         run: |
           set -euo pipefail
-          cargo test -p agent-sdk --test durable_conversation clone_wire_enforces_tenants_roles_identity_and_fresh_vfs_handles --locked -- --nocapture 2>&1 | tee vfs-acceptance-clone.log
+          cargo test -p starlings-sdk --test durable_conversation clone_wire_enforces_tenants_roles_identity_and_fresh_vfs_handles --locked -- --nocapture 2>&1 | tee vfs-acceptance-clone.log
       - name: Generated actual-wire lifecycle rights and capacity invariants
         if: ${{ !cancelled() && steps.source.outcome == 'success' }}
         shell: bash
@@ -99,14 +99,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cargo test -p kernel --lib --locked vfs::process_crash::abrupt_process_crash_revokes_handles_and_reopens_committed_vfs_data -- --nocapture 2>&1 | tee vfs-acceptance-process-crash.log
+          cargo test -p starlings-kernel --lib --locked vfs::process_crash::abrupt_process_crash_revokes_handles_and_reopens_committed_vfs_data -- --nocapture 2>&1 | tee vfs-acceptance-process-crash.log
       - name: Public-wire provider deadlines reclaim admitted workspace operations
         if: ${{ !cancelled() && steps.source.outcome == 'success' }}
         shell: bash
         run: |
           set -euo pipefail
-          cargo test -p kernel --lib --locked public_wire_provider_deadline_reclaims_a_pending_workspace_open -- --nocapture 2>&1 | tee vfs-acceptance-open-deadline.log
-          cargo test -p kernel --lib --locked public_wire_disconnect_keeps_admitted_write_bounded_and_drainable -- --nocapture 2>&1 | tee vfs-acceptance-disconnected-write.log
+          cargo test -p starlings-kernel --lib --locked public_wire_provider_deadline_reclaims_a_pending_workspace_open -- --nocapture 2>&1 | tee vfs-acceptance-open-deadline.log
+          cargo test -p starlings-kernel --lib --locked public_wire_disconnect_keeps_admitted_write_bounded_and_drainable -- --nocapture 2>&1 | tee vfs-acceptance-disconnected-write.log
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:

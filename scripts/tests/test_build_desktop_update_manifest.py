@@ -37,7 +37,7 @@ class DesktopUpdateManifestTests(unittest.TestCase):
             self.dist,
             "1.2.3",
             "v1.2.3",
-            "surya-koritala/AIagentOS",
+            "surya-koritala/starlings",
             "Release notes",
             "2026-07-28T00:00:00Z",
         )
@@ -49,8 +49,8 @@ class DesktopUpdateManifestTests(unittest.TestCase):
         self.assertEqual(manifest["version"], "1.2.3")
         self.assertEqual(
             platforms["linux-x86_64-deb"]["url"],
-            "https://github.com/surya-koritala/AIagentOS/releases/download/"
-            "v1.2.3/agentos-v1.2.3-desktop-linux-x86_64.deb",
+            "https://github.com/surya-koritala/starlings/releases/download/"
+            "v1.2.3/starlings-v1.2.3-desktop-linux-x86_64.deb",
         )
         self.assertEqual(
             platforms["linux-x86_64"],
@@ -82,7 +82,7 @@ class DesktopUpdateManifestTests(unittest.TestCase):
         Path(f"{deb}.sig").write_text(
             SIGNATURE, encoding="utf-8"
         )
-        duplicate = self.dist / "agentos-v1.2.3-desktop-linux-aarch64-copy.deb"
+        duplicate = self.dist / "starlings-v1.2.3-desktop-linux-aarch64-copy.deb"
         duplicate.write_bytes(b"duplicate")
         Path(f"{duplicate}.sig").write_text(SIGNATURE, encoding="utf-8")
         with self.assertRaisesRegex(ManifestError, "exactly one"):

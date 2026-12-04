@@ -9,13 +9,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use agent_sdk::{
+use kernel::syscall_server::SyscallServer;
+use kernel::{AgentConfig, AgentKernelImpl, Priority};
+use starlings_sdk::{
     AgentMutationFenceProof, AgentMutationFenceState, ClusterClient, ClusterMaintenanceConfig,
     ClusterMemberState, ClusterOwnershipState, KernelClient, NodeAvailability, NodeProfile,
     Placement, PlacementConstraints, ReservedAgentIdentity, SdkError, WireErrorCode,
 };
-use kernel::syscall_server::SyscallServer;
-use kernel::{AgentConfig, AgentKernelImpl, Priority};
 use tokio::task::JoinHandle;
 
 struct TempDb(PathBuf);
@@ -23,7 +23,7 @@ struct TempDb(PathBuf);
 impl TempDb {
     fn new(label: &str) -> Self {
         Self(std::env::temp_dir().join(format!(
-            "agentos-cluster-{label}-{}.sqlite",
+            "starlings-cluster-{label}-{}.sqlite",
             uuid::Uuid::new_v4()
         )))
     }
@@ -408,7 +408,7 @@ async fn authenticated_cluster_construction_is_all_or_nothing() {
     };
     assert_eq!(
         error.wire_code(),
-        Some(agent_sdk::WireErrorCode::AuthenticationFailed)
+        Some(starlings_sdk::WireErrorCode::AuthenticationFailed)
     );
 
     let mut cluster = ClusterClient::connect_authenticated(&addrs, "cluster-secret")
@@ -478,7 +478,7 @@ async fn duplicate_durable_node_identity_fails_closed() {
     // durable node identity onto two hosts must still be rejected by cluster
     // discovery.
     let backup_root = std::env::temp_dir().join(format!(
-        "agentos-cluster-duplicate-backup-{}",
+        "starlings-cluster-duplicate-backup-{}",
         uuid::Uuid::new_v4()
     ));
     first

@@ -1,0 +1,7 @@
+# What this skill needs. It can never do more than this, and declaring a tool
+# grants nothing: the agent must already be allowed to use it.
+version = "1.0.0"
+tools = ["edit_file", "run_command"]
+capabilities = ["CAP_FILE_WRITE"]
+network_hosts = []
+runs_scripts = true

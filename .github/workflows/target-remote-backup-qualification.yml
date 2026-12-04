@@ -27,9 +27,9 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  AGENTOS_RELEASE_CANDIDATE: ${{ inputs.release_candidate }}
-  AGENTOS_QUALIFICATION_ENVIRONMENT: ${{ inputs.environment_id }}
-  AGENTOS_REMOTE_SERVICE_ID: ${{ inputs.service_id }}
+  STARLINGS_RELEASE_CANDIDATE: ${{ inputs.release_candidate }}
+  STARLINGS_QUALIFICATION_ENVIRONMENT: ${{ inputs.environment_id }}
+  STARLINGS_REMOTE_SERVICE_ID: ${{ inputs.service_id }}
 
 jobs:
   qualification-plan:
@@ -37,22 +37,22 @@ jobs:
     uses: ./.github/workflows/protected-qualification-plan.yml
     with:
       profile: target-remote-backup
-      enabled: ${{ vars.AGENTOS_CAPACITY_QUALIFICATION_ENABLED }}
+      enabled: ${{ vars.STARLINGS_CAPACITY_QUALIFICATION_ENABLED }}
 
   exact-release-candidate-target-recovery:
     name: Exact-RC target object-store recovery
     needs: qualification-plan
     if: needs.qualification-plan.outputs.ready == 'true'
-    runs-on: [self-hosted, linux, x64, agentos-capacity]
+    runs-on: [self-hosted, linux, x64, starlings-capacity]
     timeout-minutes: 30
     environment: capacity-qualification
     env:
-      AGENTOS_TARGET_REMOTE_ENDPOINT: ${{ vars.AGENTOS_TARGET_REMOTE_ENDPOINT }}
-      AGENTOS_TARGET_REMOTE_BUCKET: ${{ vars.AGENTOS_TARGET_REMOTE_BUCKET }}
-      AWS_REGION: ${{ vars.AGENTOS_TARGET_REMOTE_REGION }}
-      AWS_ACCESS_KEY_ID: ${{ secrets.AGENTOS_TARGET_REMOTE_ACCESS_KEY_ID }}
-      AWS_SECRET_ACCESS_KEY: ${{ secrets.AGENTOS_TARGET_REMOTE_SECRET_ACCESS_KEY }}
-      AWS_SESSION_TOKEN: ${{ secrets.AGENTOS_TARGET_REMOTE_SESSION_TOKEN }}
+      STARLINGS_TARGET_REMOTE_ENDPOINT: ${{ vars.STARLINGS_TARGET_REMOTE_ENDPOINT }}
+      STARLINGS_TARGET_REMOTE_BUCKET: ${{ vars.STARLINGS_TARGET_REMOTE_BUCKET }}
+      AWS_REGION: ${{ vars.STARLINGS_TARGET_REMOTE_REGION }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.STARLINGS_TARGET_REMOTE_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.STARLINGS_TARGET_REMOTE_SECRET_ACCESS_KEY }}
+      AWS_SESSION_TOKEN: ${{ secrets.STARLINGS_TARGET_REMOTE_SESSION_TOKEN }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -71,32 +71,32 @@ jobs:
           --bin remote-backup-qualification -- --validate
       - name: Bind the release-candidate tag to this exact commit
         run: |
-          [[ "$AGENTOS_RELEASE_CANDIDATE" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?$ ]]
-          test "$(git rev-parse "refs/tags/${AGENTOS_RELEASE_CANDIDATE}^{commit}")" = "$GITHUB_SHA"
+          [[ "$STARLINGS_RELEASE_CANDIDATE" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?$ ]]
+          test "$(git rev-parse "refs/tags/${STARLINGS_RELEASE_CANDIDATE}^{commit}")" = "$GITHUB_SHA"
       - name: Require protected target service configuration
         run: |
-          test -n "$AGENTOS_TARGET_REMOTE_ENDPOINT"
-          test -n "$AGENTOS_TARGET_REMOTE_BUCKET"
+          test -n "$STARLINGS_TARGET_REMOTE_ENDPOINT"
+          test -n "$STARLINGS_TARGET_REMOTE_BUCKET"
           test -n "$AWS_REGION"
           test -n "$AWS_ACCESS_KEY_ID"
           test -n "$AWS_SECRET_ACCESS_KEY"
-          [[ "$AGENTOS_TARGET_REMOTE_ENDPOINT" == https://* ]]
+          [[ "$STARLINGS_TARGET_REMOTE_ENDPOINT" == https://* ]]
       - name: Publish and recover exact locked versions from the target service
         run: |
           mkdir -p target/qualification
           cargo run --release --locked --package os-benchmark \
             --bin remote-backup-qualification -- \
             --mode target-service \
-            --endpoint "$AGENTOS_TARGET_REMOTE_ENDPOINT" \
-            --bucket "$AGENTOS_TARGET_REMOTE_BUCKET" \
-            --prefix "qualifications/${AGENTOS_RELEASE_CANDIDATE}/${GITHUB_SHA}/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
+            --endpoint "$STARLINGS_TARGET_REMOTE_ENDPOINT" \
+            --bucket "$STARLINGS_TARGET_REMOTE_BUCKET" \
+            --prefix "qualifications/${STARLINGS_RELEASE_CANDIDATE}/${GITHUB_SHA}/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
             --region "$AWS_REGION" \
             --state-dir target/qualification/target-remote-backup-state \
             --output target/qualification/target-remote-backup.json \
             --expected-commit "$GITHUB_SHA" \
-            --release-candidate "$AGENTOS_RELEASE_CANDIDATE" \
-            --environment-id "$AGENTOS_QUALIFICATION_ENVIRONMENT" \
-            --service-id "$AGENTOS_REMOTE_SERVICE_ID"
+            --release-candidate "$STARLINGS_RELEASE_CANDIDATE" \
+            --environment-id "$STARLINGS_QUALIFICATION_ENVIRONMENT" \
+            --service-id "$STARLINGS_REMOTE_SERVICE_ID"
       - name: Verify exact-RC bounded evidence
         run: |
           report=target/qualification/target-remote-backup.json
@@ -104,12 +104,12 @@ jobs:
           test "$(jq -r .qualification_class "$report")" = "target_remote_object_store_recovery"
           test "$(jq -r .proof_scope "$report")" = \
             "exact_release_candidate_target_service_compliance_lock_and_measured_recovery"
-          test "$(jq -r .release_candidate "$report")" = "$AGENTOS_RELEASE_CANDIDATE"
+          test "$(jq -r .release_candidate "$report")" = "$STARLINGS_RELEASE_CANDIDATE"
           test "$(jq -r .source.commit "$report")" = "$GITHUB_SHA"
           test "$(jq -r .source.dirty "$report")" = "false"
           test "$(jq -r .environment.qualification_mode "$report")" = "target-service"
-          test "$(jq -r .environment.environment_id "$report")" = "$AGENTOS_QUALIFICATION_ENVIRONMENT"
-          test "$(jq -r .environment.service_id "$report")" = "$AGENTOS_REMOTE_SERVICE_ID"
+          test "$(jq -r .environment.environment_id "$report")" = "$STARLINGS_QUALIFICATION_ENVIRONMENT"
+          test "$(jq -r .environment.service_id "$report")" = "$STARLINGS_REMOTE_SERVICE_ID"
           test "$(jq -r .environment.os "$report")" = "linux"
           test "$(jq -r .environment.architecture "$report")" = "x86_64"
           test "$(jq -r .passed "$report")" = "true"
@@ -136,9 +136,9 @@ jobs:
           {
             printf '### Exact-RC target remote backup qualification\n\n'
             printf -- '- Commit: `%s`\n' "$GITHUB_SHA"
-            printf -- '- Release candidate: `%s`\n' "$AGENTOS_RELEASE_CANDIDATE"
-            printf -- '- Environment: `%s`\n' "$AGENTOS_QUALIFICATION_ENVIRONMENT"
-            printf -- '- Service profile: `%s`\n' "$AGENTOS_REMOTE_SERVICE_ID"
+            printf -- '- Release candidate: `%s`\n' "$STARLINGS_RELEASE_CANDIDATE"
+            printf -- '- Environment: `%s`\n' "$STARLINGS_QUALIFICATION_ENVIRONMENT"
+            printf -- '- Service profile: `%s`\n' "$STARLINGS_REMOTE_SERVICE_ID"
             if test -f target/qualification/target-remote-backup.json; then
               printf -- '- Target proof eligible: `%s`\n' \
                 "$(jq -r .target_remote_recovery_proof_eligible target/qualification/target-remote-backup.json)"

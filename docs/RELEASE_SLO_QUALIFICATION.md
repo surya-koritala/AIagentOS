@@ -8,9 +8,9 @@ commit, or mixed environment into production evidence.
 
 ## Required evidence drop
 
-The protected `agentos-capacity` runner reads four regular, non-symlink JSON
+The protected `starlings-capacity` runner reads four regular, non-symlink JSON
 files from the fixed directory configured by the
-`AGENTOS_SLO_EVIDENCE_DIR` repository environment variable:
+`STARLINGS_SLO_EVIDENCE_DIR` repository environment variable:
 
 | File | Required origin |
 | --- | --- |

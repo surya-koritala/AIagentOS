@@ -229,8 +229,8 @@ async function installTauriFixture(page, { setupComplete = true } = {}) {
             });
           }
           if (command === 'install_update') {
-            window.__AIAgentOSRenderedTestCalls ??= [];
-            window.__AIAgentOSRenderedTestCalls.push({ command, args });
+            window.__StarlingsRenderedTestCalls ??= [];
+            window.__StarlingsRenderedTestCalls.push({ command, args });
             return Promise.resolve();
           }
           return Promise.reject(new Error(`Unexpected rendered-test command: ${command}`));
@@ -260,7 +260,7 @@ test('production dashboard, status, and settings views pass rendered WCAG checks
   await installTauriFixture(page);
   await page.goto('/');
 
-  await expect(page.getByRole('heading', { name: 'AI Agent OS' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Starlings' })).toBeVisible();
   await expectWcagAxeClean(page);
 
   await page.getByRole('button', { name: 'Agent status' }).click();
@@ -279,14 +279,14 @@ test('production dashboard, status, and settings views pass rendered WCAG checks
   await page.getByRole('button', { name: 'Confirm install 0.4.0' }).click();
   await expect(page.getByText('Signed update 0.4.0 installed')).toBeVisible();
   expect(
-    await page.evaluate(() => window.__AIAgentOSRenderedTestCalls),
+    await page.evaluate(() => window.__StarlingsRenderedTestCalls),
   ).toEqual([{ command: 'install_update', args: { expectedVersion: '0.4.0' } }]);
 });
 
 test('skip link and primary navigation are keyboard operable with visible focus', async ({ page }) => {
   await installTauriFixture(page);
   await page.goto('/');
-  await expect(page.getByRole('heading', { name: 'AI Agent OS' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Starlings' })).toBeVisible();
 
   await page.keyboard.press('Tab');
   const skipLink = page.getByRole('link', { name: 'Skip to main content' });
@@ -297,7 +297,7 @@ test('skip link and primary navigation are keyboard operable with visible focus'
   await expect(page.locator('#main-content')).toBeFocused();
 
   await page.reload();
-  await expect(page.getByRole('heading', { name: 'AI Agent OS' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Starlings' })).toBeVisible();
   await page.keyboard.press('Tab');
   await expect(skipLink).toBeFocused();
   await page.keyboard.press('Tab');
@@ -308,7 +308,7 @@ test('setup dialog is named, axe-clean, and contains keyboard focus', async ({ p
   await installTauriFixture(page, { setupComplete: false });
   await page.goto('/');
 
-  const dialog = page.getByRole('dialog', { name: 'Welcome to AI Agent OS' });
+  const dialog = page.getByRole('dialog', { name: 'Welcome to Starlings' });
   await expect(dialog).toBeVisible();
   const provider = page.getByRole('combobox', { name: 'Provider', exact: true });
   const continueButton = page.getByRole('button', { name: /Save & Continue/ });
@@ -325,7 +325,7 @@ test('dashboard reflows at a 320 CSS-pixel viewport without page-level horizonta
   await page.setViewportSize({ width: 320, height: 800 });
   await installTauriFixture(page);
   await page.goto('/');
-  await expect(page.getByRole('heading', { name: 'AI Agent OS' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Starlings' })).toBeVisible();
 
   const dimensions = await page.evaluate(() => ({
     viewport: window.innerWidth,

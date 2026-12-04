@@ -26,11 +26,11 @@ eligible evidence.
 
 | Profiles | Repository enable variable | Protected environment | Required runner label |
 | --- | --- | --- | --- |
-| Capacity baseline, resource soak, target remote backup, release SLO, game day, Phase 1 promotion | `AGENTOS_CAPACITY_QUALIFICATION_ENABLED` | `capacity-qualification` | `agentos-capacity` |
-| Phase 1 independent review | `AGENTOS_PHASE1_REVIEW_ENABLED` | `phase1-review` | `agentos-review` |
-| Real GGUF/on-device model | `AGENTOS_MODEL_QUALIFICATION_ENABLED` | `model-qualification` | `agentos-model` |
-| Destructive target-storage profile | `AGENTOS_DESTRUCTIVE_STORAGE_QUALIFICATION_ENABLED` | `destructive-storage-qualification` | `agentos-destructive-storage` |
-| External deletion and retention | `AGENTOS_EXTERNAL_DATA_QUALIFICATION_ENABLED` | `external-data-qualification` | `agentos-external-data` |
+| Capacity baseline, resource soak, target remote backup, release SLO, game day, Phase 1 promotion | `STARLINGS_CAPACITY_QUALIFICATION_ENABLED` | `capacity-qualification` | `starlings-capacity` |
+| Phase 1 independent review | `STARLINGS_PHASE1_REVIEW_ENABLED` | `phase1-review` | `starlings-review` |
+| Real GGUF/on-device model | `STARLINGS_MODEL_QUALIFICATION_ENABLED` | `model-qualification` | `starlings-model` |
+| Destructive target-storage profile | `STARLINGS_DESTRUCTIVE_STORAGE_QUALIFICATION_ENABLED` | `destructive-storage-qualification` | `starlings-destructive-storage` |
+| External deletion and retention | `STARLINGS_EXTERNAL_DATA_QUALIFICATION_ENABLED` | `external-data-qualification` | `starlings-external-data` |
 
 The retained preflight report lists the required environment variable and
 secret **names** for its selected profile. It never reads, renders, or uploads
@@ -50,8 +50,8 @@ secret values, model paths, evidence-directory contents, or credentials.
 7. Set the enable variable back to `false` when the runner or protected inputs
    are intentionally unavailable.
 
-The `phase1-review` environment and `agentos-review` runner are a separate
-trust boundary. Set `AGENTOS_PHASE1_REVIEW_DIR` to a reviewer-controlled
+The `phase1-review` environment and `starlings-review` runner are a separate
+trust boundary. Set `STARLINGS_PHASE1_REVIEW_DIR` to a reviewer-controlled
 directory containing only `phase1-review-observation.json`. The separately
 authenticated campaign workflow supplies the signed `campaign.json` and its
 bounded reports. The authenticated GitHub actor who dispatches the review must
@@ -78,7 +78,7 @@ python3 scripts/protected_qualification_plan.py \
   --profile capacity-baseline \
   --enabled false \
   --commit 0000000000000000000000000000000000000000 \
-  --output /tmp/agentos-protected-qualification-plan.json
+  --output /tmp/starlings-protected-qualification-plan.json
 ```
 
 The example must report `not_run`; it is not qualification evidence.

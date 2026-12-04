@@ -346,7 +346,7 @@ fn print_eval_table(outcomes: &[EvalOutcome]) {
 #[tokio::main]
 async fn main() {
     println!("════════════════════════════════════════════════════════════");
-    println!("  AI Agent OS — agent-task benchmark + eval harness");
+    println!("  Starlings — agent-task benchmark + eval harness");
     println!("  (offline / keyless: no LLM provider, no network, no API keys)");
     println!("════════════════════════════════════════════════════════════");
     println!();

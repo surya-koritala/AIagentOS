@@ -15,7 +15,7 @@ mod tests {
     async fn e2e_azure_openai_agent_with_tool_call() {
         let mock_server = MockServer::start().await;
         let test_path =
-            std::env::temp_dir().join(format!("e2e_test_agent_os_{}.txt", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("e2e_test_starlings_{}.txt", uuid::Uuid::new_v4()));
         let tool_arguments = serde_json::json!({
             "path": test_path.to_string_lossy()
         })

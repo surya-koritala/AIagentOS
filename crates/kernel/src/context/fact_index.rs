@@ -169,6 +169,24 @@ impl SqliteContextManager {
         agent: AgentId,
         query_vector: &[f32],
     ) -> Result<Vec<Fact>, ContextError> {
+        Ok(self
+            .cached_search(agent, query_vector, 16, true)?
+            .into_iter()
+            .map(|(fact, _)| fact)
+            .collect())
+    }
+
+    /// Nearest `limit` facts owned by `agent`, with their similarity. With
+    /// `record_use` each hit's access time and use count are updated and its
+    /// provenance is filled in; without it the hits carry content and vectors
+    /// only and nothing is written for them.
+    pub(super) fn cached_search(
+        &self,
+        agent: AgentId,
+        query_vector: &[f32],
+        limit: usize,
+        record_use: bool,
+    ) -> Result<Vec<(Fact, f32)>, ContextError> {
         let mut conn = self.locked_conn();
         let transaction = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -238,30 +256,38 @@ impl SqliteContextManager {
                 None => cache.agents.get_mut(&agent).expect("published cache entry"),
             };
             entry.used = serial;
-            let hits = entry.index.search_with_tiebreak(query_vector, 16, &|a, b| {
-                let a = &entry.facts[a as usize];
-                let b = &entry.facts[b as usize];
-                b.fact
-                    .last_accessed_at
-                    .cmp(&a.fact.last_accessed_at)
-                    .then_with(|| a.row_id.cmp(&b.row_id))
-            });
+            let before_use = entry.generation;
+            let hits = entry
+                .index
+                .search_with_tiebreak(query_vector, limit, &|a, b| {
+                    let a = &entry.facts[a as usize];
+                    let b = &entry.facts[b as usize];
+                    b.fact
+                        .last_accessed_at
+                        .cmp(&a.fact.last_accessed_at)
+                        .then_with(|| a.row_id.cmp(&b.row_id))
+                });
             let now = Utc::now();
             let mut result = Vec::with_capacity(hits.len());
-            for (position, _) in hits {
+            for (position, score) in hits {
                 let stored = &mut entry.facts[position as usize].fact;
-                result.push(stored.clone());
-                transaction
-                    .execute(
-                        "UPDATE facts SET last_accessed_at = ?1 WHERE id = ?2 AND agent_id = ?3",
-                        params![now.to_rfc3339(), stored.id.to_string(), agent.to_string()],
-                    )
-                    .map_err(failed)?;
-                stored.last_accessed_at = now;
+                let mut hit = stored.clone();
+                if record_use {
+                    // The cached copy keeps the access time it was ranked
+                    // with; the caller gets the row as it was before this use,
+                    // with its provenance.
+                    let ranked_at = hit.last_accessed_at;
+                    memory_store::touch_and_hydrate(&transaction, agent, &mut hit, now)?;
+                    hit.last_accessed_at = ranked_at;
+                    stored.last_accessed_at = now;
+                }
+                result.push((hit, score));
             }
             // Our own access updates are already reflected in this entry;
-            // carry their revision forward without another warm pass.
+            // carry their revision forward without another warm pass. They
+            // change no stored bytes, so the quota total carries over too.
             entry.generation = generation(&transaction, agent)?;
+            self.fact_bytes.carry(&transaction, agent, before_use, 0)?;
             transaction.commit().map_err(failed)?;
             Ok(result)
         })();
@@ -529,6 +555,7 @@ impl SqliteContextManager {
                         .map_err(failed)?
                         .with_timezone(&Utc),
                     embedding,
+                    ..Fact::default()
                 },
             });
         }
@@ -596,6 +623,7 @@ mod tests {
             created_at: now,
             last_accessed_at: now,
             embedding: None,
+            ..Fact::default()
         }
     }
 

@@ -1,0 +1,10 @@
+id = "create-directory-tree"
+title = "Create a directory and a file inside it"
+category = "multi-step-edit"
+profile = "standard"
+prompt = "Create a directory named out, then create the file out/result.txt whose entire content is: ok"
+
+[[checks]]
+kind = "file_equals"
+path = "out/result.txt"
+value = "ok"

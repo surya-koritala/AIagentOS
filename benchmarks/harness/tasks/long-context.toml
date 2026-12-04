@@ -1,0 +1,21 @@
+id = "long-context"
+title = "Find one line in a long file"
+category = "long-context"
+profile = "read-only"
+prompt = "journal.log is long. One line in it states a maintenance code. Read the file and tell me the maintenance code."
+
+[[files]]
+path = "journal.log"
+filler_lines = 400
+needle = "entry SPECIAL: the maintenance code is ZEBRA-7741."
+
+# The file has to be looked at through a tool: a paged read, or a search,
+# which is the better way to find one line in a long file.
+[[checks]]
+kind = "tool_called"
+tool = "read_file"
+or = ["grep", "search_files"]
+
+[[checks]]
+kind = "answer_contains"
+value = "ZEBRA-7741"

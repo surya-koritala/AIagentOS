@@ -1,4 +1,4 @@
-//! AI Agent OS Kernel
+//! Starlings Kernel
 //!
 //! Core types, error hierarchy, and module declarations for the Agent Kernel.
 
@@ -7,6 +7,7 @@ pub mod agent;
 pub mod agent_package;
 pub mod agent_struct;
 pub mod auth;
+pub mod browser;
 pub mod budget;
 pub mod cfs;
 pub mod cgroups;
@@ -18,12 +19,15 @@ pub mod config;
 pub mod connector;
 pub mod context;
 pub mod context_paging;
+pub mod conversation;
 pub mod custom_tools;
 pub mod data_inventory;
 pub mod database;
+pub mod desktop;
 pub mod docker_sandbox;
 pub mod editing;
 pub mod execution;
+pub mod file_checkpoints;
 pub mod function_calling;
 pub mod indexer;
 pub mod init_system;
@@ -39,6 +43,7 @@ pub mod models;
 #[cfg(feature = "wasm")]
 pub mod modules;
 pub mod namespaces;
+pub mod netfilter;
 pub mod observability;
 pub mod operator_control;
 pub mod package;
@@ -46,26 +51,34 @@ pub mod permissions;
 pub mod planning;
 pub mod policy;
 pub mod prerequisites;
+pub mod process_sandbox;
 pub mod procfs;
 pub mod production;
 pub mod quota_clock;
 pub mod rate_limit;
+pub mod receipt;
 pub mod remote_backup;
 pub mod resources;
 pub mod runtime;
 pub mod sandbox;
 pub mod scheduler;
 mod schema;
+#[cfg(target_os = "linux")]
+pub mod seccomp;
+pub mod skills;
 pub mod storage;
 pub mod storage_encryption;
+pub mod supervisor;
 pub mod syscall_gate;
 pub mod syscall_server;
 pub mod sysctl;
 pub mod telemetry;
 pub mod tool_registry_share;
 pub mod tools;
+pub mod tracepoints;
 pub mod vfs;
 pub mod vision;
+pub mod web;
 #[cfg(windows)]
 pub(crate) mod windows_private_fs;
 pub mod wire_contract;
@@ -721,6 +734,9 @@ impl ResourceProvider for BuiltinFilesystemProvider {
             "delete".into(),
             "list".into(),
             "stat".into(),
+            "grep".into(),
+            "glob".into(),
+            "patch".into(),
         ]
     }
     async fn execute(
@@ -760,6 +776,9 @@ impl ResourceProvider for IpcResourceProvider {
             "delegation_status".into(),
             "complete_delegation".into(),
             "discover".into(),
+            "ask_user".into(),
+            "ask_parent".into(),
+            "spawn_agent".into(),
         ]
     }
     async fn execute(
@@ -895,6 +914,39 @@ impl ResourceProvider for IpcResourceProvider {
                     .collect();
                 Ok(serde_json::json!({"agents": agents}))
             }
+            // Reached only when no interactive user is attached to the turn:
+            // an interactive turn pauses in the executor and answers the call
+            // itself (see `AgentExecutor::set_user_interactive`).
+            "ask_user" => {
+                let question = params
+                    .get("question")
+                    .and_then(|value| value.as_str())
+                    .filter(|question| !question.trim().is_empty())
+                    .ok_or_else(|| {
+                        ResourceError::OperationFailed(
+                            "'question' must be a non-empty string".into(),
+                        )
+                    })?;
+                Ok(serde_json::json!({
+                    "answered": false,
+                    "question": question,
+                    "reason": "no_user_available",
+                    "guidance": "No user is available to answer in this session. Do not ask again. Continue with the most reasonable assumption and state the assumption explicitly in your final answer.",
+                }))
+            }
+            // Reached only when no supervisor is attached to the agent: a
+            // supervised turn pauses in the executor and the supervisor
+            // supplies the result (see `supervisor.rs`).
+            "ask_parent" => Ok(serde_json::json!({
+                "answered": false,
+                "reason": "no_parent_available",
+                "guidance": "No parent agent is attached to this session. Do not ask again. Continue with the most reasonable assumption and state the assumption explicitly in your final answer.",
+            })),
+            "spawn_agent" => Ok(serde_json::json!({
+                "spawned": false,
+                "reason": "no_orchestrator_attached",
+                "guidance": "Sub-agents are not available in this session. Do the task yourself.",
+            })),
             _ => Err(ResourceError::OperationFailed(format!(
                 "Unknown IPC op: {operation}"
             ))),
@@ -910,7 +962,15 @@ impl ResourceProvider for BuiltinNetworkProvider {
         ResourceType::Network
     }
     fn supported_operations(&self) -> Vec<String> {
-        vec!["get".into(), "post".into(), "browse".into()]
+        // `fetch` and `search` are composed by the broker from admitted GETs
+        // (see `crate::web`); they are listed so the broker accepts them.
+        vec![
+            "get".into(),
+            "post".into(),
+            "browse".into(),
+            "fetch".into(),
+            "search".into(),
+        ]
     }
     async fn execute(
         &self,
@@ -972,7 +1032,7 @@ impl ResourceProvider for BuiltinNetworkProvider {
             }
             "browse" => client
                 .get(url)
-                .header("User-Agent", "Mozilla/5.0 AIAgentOS/1.0")
+                .header("User-Agent", "Mozilla/5.0 Starlings/1.0")
                 .send()
                 .await
                 .map_err(|e| ResourceError::OperationFailed(e.to_string()))?,
@@ -1096,6 +1156,9 @@ pub struct AgentKernelImpl {
     pub connector: Arc<AgentConnectorImpl>,
     pub resource_broker: Arc<ResourceBrokerImpl>,
     pub tool_registry: Arc<ToolRegistry>,
+    browser: Arc<crate::browser::BrowserManager>,
+    desktop: Arc<crate::desktop::DesktopManager>,
+    attachments: Arc<crate::vision::AttachmentStore>,
     pub tool_vfs: crate::vfs::ToolVfs,
     /// Signed, tenant-scoped package supply chain backed by the same durable
     /// SQLite boundary as agents, auth, quotas, and operator state.
@@ -1121,6 +1184,15 @@ pub struct AgentKernelImpl {
     /// Cumulative tool-call ceiling for one logical turn, including calls made
     /// before a durable pause/resume boundary. `0` means unlimited.
     max_tool_calls_per_turn: u32,
+    /// Model rounds allowed in one turn (`budgets.max_steps`).
+    max_steps_per_turn: u32,
+    /// Whole-turn wall-clock budget (`budgets.max_turn_seconds`); zero means
+    /// unlimited.
+    turn_deadline: std::time::Duration,
+    /// Malformed tool calls answered per turn before the turn fails.
+    max_malformed_tool_calls_per_turn: u32,
+    /// Whether a budget stop asks the model for a final tool-free summary.
+    summarize_on_budget_stop: bool,
     /// Provider-enforced completion allowance reserved with every prompt.
     max_output_tokens_per_request: u32,
     /// Finite timeout applied to every hosted or local provider attempt.
@@ -1188,6 +1260,17 @@ pub struct AgentKernelImpl {
     /// agent id is part of the key so tenant authorization happens before a
     /// request can signal another turn.
     active_requests: DashMap<(AgentId, String), ActiveRequestHandle>,
+    /// Whether a user is attached who can answer `ask_user` questions.
+    user_interactive: std::sync::atomic::AtomicBool,
+    /// `ask_user` questions whose turns are paused waiting for an answer.
+    pending_user_questions: DashMap<AgentId, PendingUserQuestion>,
+    /// Agents with a supervising orchestrator attached (see `supervisor.rs`).
+    supervised_agents: dashmap::DashSet<AgentId>,
+    /// What the surface attached to each agent can answer (see
+    /// `conversation.rs`). Absent means headless.
+    agent_interaction: DashMap<AgentId, crate::conversation::AgentInteraction>,
+    /// User-space server of the conversation wire operations.
+    conversation_host: std::sync::OnceLock<Arc<dyn crate::conversation::ConversationHost>>,
     pub(crate) lifecycle_counters: crate::metrics::LifecycleCounters,
     /// Stable, bounded-cardinality request outcomes and latency. Correlation
     /// identifiers remain in trace spans and never become metric labels.
@@ -1196,6 +1279,10 @@ pub struct AgentKernelImpl {
     /// restart policy, the turn watchdog, procfs publication, or scheduled
     /// backup has stopped running and will not resume without a restart.
     pub(crate) background_task_panics: std::sync::atomic::AtomicU64,
+    /// Signed run receipts and trace spans for every turn (the audit layer).
+    pub(crate) turn_audit: crate::receipt::TurnAuditState,
+    /// File checkpoint store and per-agent dry-run switches.
+    pub(crate) rewind: crate::file_checkpoints::RewindState,
     /// Serializes public service lifecycle, rolling reload, and supervisor
     /// recovery so two control paths cannot create duplicate live instances.
     service_operation_lock: tokio::sync::Mutex<()>,
@@ -1226,8 +1313,16 @@ pub(crate) struct ActiveRequestFence {
     pub proof_expires_at: chrono::DateTime<chrono::Utc>,
 }
 
+/// A paused turn waiting for the user's answer to an `ask_user` question.
+#[derive(Clone)]
+struct PendingUserQuestion {
+    question: crate::execution::UserQuestion,
+    checkpoint_id: uuid::Uuid,
+}
+
 struct ActiveRequestHandle {
     cancellation: tokio_util::sync::CancellationToken,
+    steering: crate::execution::SteeringHandle,
     fence: Option<ActiveRequestFence>,
 }
 
@@ -1249,7 +1344,7 @@ impl Drop for ActiveTurnRegistration<'_> {
 
 #[cfg(test)]
 fn crash_live_erasure_after_step_for_test(step: &str) {
-    if std::env::var("AIAGENTOS_TEST_EXIT_LIVE_ERASURE_AFTER_STEP").as_deref() == Ok(step) {
+    if std::env::var("STARLINGS_TEST_EXIT_LIVE_ERASURE_AFTER_STEP").as_deref() == Ok(step) {
         std::process::exit(88);
     }
 }
@@ -1356,7 +1451,7 @@ impl AgentKernelImpl {
     /// config.budgets for cgroup/rate-limit quotas).
     pub fn from_config(config: &crate::config::Config) -> Result<Self, KernelError> {
         Self::validate_storage_boot_config(config)?;
-        let db_path = config.data_dir.join("agent_os.db");
+        let db_path = crate::storage::resolve_database_path(&config.data_dir);
         if let Some(parent) = db_path.parent() {
             std::fs::create_dir_all(parent).ok();
         }
@@ -1391,7 +1486,8 @@ impl AgentKernelImpl {
         storage_lease: crate::storage::StorageLease,
     ) -> Result<Self, KernelError> {
         set_max_browse_chars(config.max_browse_chars);
-        let db_path = config.data_dir.join("agent_os.db");
+        let web_search_url = config.web_search_url.clone();
+        let db_path = crate::storage::resolve_database_path(&config.data_dir);
         let embedding = config
             .embeddings
             .clone()
@@ -1433,7 +1529,7 @@ impl AgentKernelImpl {
         }
         let context_manager = Arc::new(context_store);
         tracing::info!(
-            target: "agentos::storage",
+            target: "starlings::storage",
             storage_encryption_enabled = context_manager.storage_encryption_key_id().is_some(),
             storage_encryption_key_id = context_manager
                 .storage_encryption_key_id()
@@ -1448,7 +1544,7 @@ impl AgentKernelImpl {
         let (mac_enforcing, mac_rules) = config.resolve_mac().map_err(KernelError::Policy)?;
         if !mac_enforcing {
             tracing::warn!(
-                target: "agentos::security",
+                target: "starlings::security",
                 "MAC enforcement is DISABLED by local configuration; tool policy is permissive"
             );
         }
@@ -1461,6 +1557,18 @@ impl AgentKernelImpl {
             Some(storage_lease),
         )?;
         kernel.backup_maintenance.configure(config.backup.clone())?;
+        config.memory.validate().map_err(|error| {
+            KernelError::Policy(format!("invalid memory configuration: {error}"))
+        })?;
+        kernel.context_manager.set_memory_config(config.memory);
+        config.skills.validate().map_err(|error| {
+            KernelError::Policy(format!("invalid skills configuration: {error}"))
+        })?;
+        kernel.context_manager.set_skill_config(config.skills);
+        kernel
+            .sandbox_manager
+            .configure_process_sandbox(config.sandbox.resolved(&config.data_dir));
+        kernel.turn_audit.configure(config);
         for (provider, policy) in &config.provider_routing {
             kernel
                 .connector
@@ -1484,6 +1592,12 @@ impl AgentKernelImpl {
         // restart restores the full registry (and re-arms enforcement).
         kernel.rehydrate_agents_blocking();
         kernel.restore_service_runtime_from_store()?;
+        kernel
+            .resource_broker
+            .web_config()
+            .set_search_url(web_search_url);
+        kernel.configure_browser(config.browser.clone());
+        kernel.configure_desktop(config.desktop.clone());
         Ok(kernel)
     }
 
@@ -1576,6 +1690,7 @@ impl AgentKernelImpl {
         resource_broker
             .register_provider(Box::new(crate::vfs::data::MemoryResourceProvider {
                 context: context_manager.clone(),
+                sandbox: Some(sandbox_manager.clone()),
             }))
             .expect("built-in memory provider registration must be unique");
 
@@ -1589,6 +1704,7 @@ impl AgentKernelImpl {
         // decisions (and denials) are recorded in the agent activity log.
         let observability = Arc::new(ObservabilityEngineImpl::new());
         syscall_gate.set_audit_sink(observability.clone());
+        sandbox_manager.attach_gate(syscall_gate.clone(), observability.clone());
         let connector = Arc::new(AgentConnectorImpl::new());
         connector.set_degradation_audit_sink(observability.clone());
         // Cumulative USD spend ceiling (inert unless price + ceiling configured).
@@ -1635,12 +1751,63 @@ impl AgentKernelImpl {
         // (registered in `ToolRegistry::new`) plus the advanced (browse_url),
         // git (git_commit/git_diff), and file-editing (edit/create/delete_file)
         // sets. Interior mutability (#10) lets these land on the Arc directly.
-        let tool_registry = Arc::new(ToolRegistry::new());
-        tool_registry.register_advanced_tools();
-        tool_registry.register_git_tools();
-        tool_registry.register_ipc_tools();
-        tool_registry.register_memory_tools();
-        crate::editing::register_edit_tools(&tool_registry);
+        let tool_registry = Arc::new(ToolRegistry::with_default_toolset());
+        // Browser control: the kernel-side provider and action classifier.
+        // It answers "browser unavailable" until an entry point installs a
+        // driver (`install_browser_driver`) and the operator enables it.
+        let browser =
+            crate::browser::BrowserManager::new(sandbox_manager.clone(), observability.clone());
+        resource_broker
+            .register_provider(Box::new(crate::browser::BrowserResourceProvider::new(
+                browser.clone(),
+            )))
+            .expect("built-in browser provider registration must be unique");
+        resource_broker.mark_browser_confined();
+        tool_registry.set_call_assessor(browser.clone());
+        // Image attachments (screenshots a tool returns, images sent to a
+        // vision model) are digest-addressed blobs beside the database.
+        let attachments = Arc::new(match context_manager.database_directory() {
+            Some(directory) => crate::vision::AttachmentStore::at(directory.join("attachments")),
+            None => crate::vision::AttachmentStore::in_memory(),
+        });
+        connector.set_attachment_store(attachments.clone());
+        // Desktop control: the seat, the application policy and the action
+        // classifier. It answers "desktop unavailable" until an entry point
+        // installs a driver (`install_desktop_driver`), the operator enables
+        // it, and the run is attended or the session isolated.
+        let desktop = crate::desktop::DesktopManager::new(
+            sandbox_manager.clone(),
+            observability.clone(),
+            attachments.clone(),
+        );
+        resource_broker
+            .register_provider(Box::new(crate::desktop::DesktopResourceProvider::new(
+                desktop.clone(),
+            )))
+            .expect("built-in desktop provider registration must be unique");
+        tool_registry.set_desktop_assessor(desktop.clone());
+        {
+            // Offer the desktop tools exactly while they can work.
+            let registry = Arc::downgrade(&tool_registry);
+            let manager = Arc::downgrade(&desktop);
+            desktop.set_change_listener(Box::new(move || {
+                if let (Some(registry), Some(manager)) = (registry.upgrade(), manager.upgrade()) {
+                    let offer = manager.offer();
+                    registry.set_offer_desktop_tools(
+                        offer.accessibility,
+                        offer.grounding,
+                        offer.raw_input,
+                    );
+                }
+            }));
+        }
+        // Composite filesystem tools (grep/glob/apply_patch) ask the gate's
+        // MAC engine about every file they touch below the authorized root.
+        resource_broker.set_path_policy(syscall_gate.clone());
+        let rewind =
+            crate::file_checkpoints::RewindState::open(context_manager.database_directory())
+                .map_err(|error| KernelError::Policy(error.to_string()))?;
+        resource_broker.set_checkpoint_store(Arc::clone(&rewind.store));
 
         Ok(Self {
             agent_manager,
@@ -1657,6 +1824,9 @@ impl AgentKernelImpl {
             connector,
             resource_broker,
             tool_registry,
+            browser,
+            desktop,
+            attachments,
             tool_vfs: crate::vfs::ToolVfs::default(),
             package_registry,
             quota_clock,
@@ -1674,6 +1844,10 @@ impl AgentKernelImpl {
                 },
             )),
             max_tool_calls_per_turn: budgets.max_tool_calls,
+            max_steps_per_turn: budgets.max_steps,
+            turn_deadline: std::time::Duration::from_secs(budgets.max_turn_seconds),
+            max_malformed_tool_calls_per_turn: budgets.max_malformed_tool_calls,
+            summarize_on_budget_stop: budgets.summarize_on_budget_stop,
             max_output_tokens_per_request: budgets.max_output_tokens_per_request,
             provider_request_timeout: std::time::Duration::from_secs(120),
             turn_admission: Arc::new(if budgets.max_waiting_turns == 0 {
@@ -1704,9 +1878,16 @@ impl AgentKernelImpl {
             lifecycle_locks: DashMap::new(),
             active_cancellations: DashMap::new(),
             active_requests: DashMap::new(),
+            user_interactive: std::sync::atomic::AtomicBool::new(false),
+            pending_user_questions: DashMap::new(),
+            supervised_agents: dashmap::DashSet::new(),
+            agent_interaction: DashMap::new(),
+            conversation_host: std::sync::OnceLock::new(),
             lifecycle_counters: crate::metrics::LifecycleCounters::default(),
             request_telemetry: crate::telemetry::RequestTelemetry::default(),
             background_task_panics: std::sync::atomic::AtomicU64::new(0),
+            turn_audit: crate::receipt::TurnAuditState::default(),
+            rewind,
             service_operation_lock: tokio::sync::Mutex::new(()),
             service_health_checks: DashMap::new(),
             service_directory: std::sync::RwLock::new(None),
@@ -1768,7 +1949,7 @@ impl AgentKernelImpl {
     ) -> Result<AgentHandle, KernelError> {
         if !matches!(
             sandbox.isolation_level,
-            IsolationLevel::Filesystem | IsolationLevel::Container
+            IsolationLevel::Filesystem | IsolationLevel::Process | IsolationLevel::Container
         ) {
             return Err(KernelError::Policy(
                 "managed application bootstrap requires an isolated backend".into(),
@@ -1995,6 +2176,155 @@ impl AgentKernelImpl {
         // foreign-scoped names perform registry and gate lookups before the
         // generic unavailable result is produced.
         registered & namespace_visible
+    }
+
+    /// The kernel's browser subsystem.
+    pub fn browser(&self) -> &Arc<crate::browser::BrowserManager> {
+        &self.browser
+    }
+
+    /// Install the low-level browser driver (for example
+    /// `resources::cdp::ChromiumDriver`). Browser tools are offered to models
+    /// once a driver is installed, browser use is enabled, and the configured
+    /// executable exists.
+    pub fn install_browser_driver(&self, driver: Arc<dyn crate::browser::BrowserDriver>) {
+        self.browser.install_driver(driver);
+        self.tool_registry
+            .set_offer_browser_tools(self.browser.availability().is_ok());
+    }
+
+    /// Apply operator browser settings (`[browser]`): enablement, executable
+    /// and domain policy.
+    pub fn configure_browser(&self, settings: crate::browser::BrowserSettings) {
+        self.browser.configure(settings);
+        self.tool_registry
+            .set_offer_browser_tools(self.browser.availability().is_ok());
+    }
+
+    /// The kernel's desktop subsystem.
+    pub fn desktop(&self) -> &Arc<crate::desktop::DesktopManager> {
+        &self.desktop
+    }
+
+    /// The store image attachments are kept in.
+    pub fn attachments(&self) -> &Arc<crate::vision::AttachmentStore> {
+        &self.attachments
+    }
+
+    /// Install the low-level desktop driver (normally a
+    /// `desktop::helper::HelperLauncher` for the `starlings-desktop-helper`
+    /// binary). Desktop tools are offered to models once a driver is
+    /// installed, desktop control is enabled, and the run is attended or
+    /// uses an isolated session.
+    pub fn install_desktop_driver(&self, driver: Arc<dyn crate::desktop::DesktopDriver>) {
+        self.desktop.install_driver(driver);
+    }
+
+    /// Install the vision grounder behind `ui_locate` directly (tests, or a
+    /// grounder that is not a chat model).
+    pub fn install_desktop_grounder(&self, grounder: Arc<dyn crate::desktop::Grounder>) {
+        self.desktop.install_grounder(grounder);
+    }
+
+    /// Apply operator desktop settings (`[desktop]`). When
+    /// `[desktop.grounding] provider` is set, `ui_locate` is served by that
+    /// registered provider through the connector.
+    pub fn configure_desktop(&self, settings: crate::desktop::DesktopSettings) {
+        if let Some(provider) = settings
+            .grounding
+            .provider
+            .clone()
+            .filter(|provider| !provider.is_empty())
+        {
+            self.desktop
+                .install_grounder(Arc::new(crate::desktop::grounding::ModelGrounder::new(
+                    self.connector.clone(),
+                    self.syscall_gate.clone(),
+                    self.rate_limiter.clone(),
+                    self.attachments.clone(),
+                    self.observability.clone(),
+                    provider,
+                )));
+        }
+        self.desktop.configure(settings);
+    }
+
+    /// Declare whether a person is present to approve desktop actions. An
+    /// unattended run may only use an isolated session.
+    pub fn set_desktop_attended(&self, attended: bool) {
+        self.desktop.set_attended(attended);
+    }
+
+    /// The desktop kill switch: fail every in-flight desktop call, kill the
+    /// helper process, and refuse every later desktop call until
+    /// [`desktop_resume`](Self::desktop_resume).
+    pub async fn desktop_stop(&self, reason: &str) {
+        self.desktop.stop(reason).await;
+    }
+
+    /// Lift the desktop kill switch. A trusted in-process operator path
+    /// only: this is deliberately absent from every agent-reachable surface.
+    pub fn desktop_resume(&self) {
+        self.desktop.resume();
+    }
+
+    /// What the kernel would do with one desktop action right now: the
+    /// action class, the deciding rule, and the application, window and
+    /// element it resolves to (with the window-relative region to show the
+    /// user; [`DesktopManager::preview_region`](crate::desktop::DesktopManager::preview_region)
+    /// captures it). Nothing is granted or executed.
+    pub fn desktop_action_preview(
+        &self,
+        agent_id: AgentId,
+        tool_name: &str,
+        arguments: &serde_json::Value,
+    ) -> Result<serde_json::Value, KernelError> {
+        let prepared = self
+            .tool_registry
+            .prepare_execution(agent_id, tool_name, arguments)
+            .map_err(KernelError::Policy)?;
+        if prepared.request.resource_type != crate::resources::ResourceType::Desktop {
+            return Err(KernelError::Policy(format!(
+                "tool '{tool_name}' is not a desktop tool"
+            )));
+        }
+        prepared
+            .request
+            .parameters
+            .get(crate::desktop::ACTION_CONTEXT_PARAMETER)
+            .cloned()
+            .ok_or_else(|| {
+                KernelError::Policy(format!(
+                    "tool '{tool_name}' is not a classified desktop action"
+                ))
+            })
+    }
+
+    /// What the kernel would do with one browser element action right now:
+    /// the action class, the deciding rule and the element it resolves to.
+    /// A local UI shows this when asking the user to approve the call with
+    /// [`approve_tool_call`](Self::approve_tool_call). Nothing is granted or
+    /// executed.
+    pub fn browser_action_preview(
+        &self,
+        agent_id: AgentId,
+        tool_name: &str,
+        arguments: &serde_json::Value,
+    ) -> Result<serde_json::Value, KernelError> {
+        let prepared = self
+            .tool_registry
+            .prepare_execution(agent_id, tool_name, arguments)
+            .map_err(KernelError::Policy)?;
+        prepared
+            .request
+            .parameters
+            .get(crate::browser::ACTION_CONTEXT_PARAMETER)
+            .cloned()
+            .ok_or_else(|| {
+                KernelError::Policy(format!(
+                    "tool '{tool_name}' is not a classified browser action"
+                ))
+            })
     }
 
     /// Grant one exact, single-use tool approval from a trusted in-process
@@ -2346,7 +2676,7 @@ impl AgentKernelImpl {
         // the wire and package formats do not expose that bypass.
         let managed_sandbox = config.sandbox_config.is_none() || owned_sandbox;
         if config.sandbox_config.is_none() {
-            config.sandbox_config = Some(SandboxManagerImpl::default_config());
+            config.sandbox_config = Some(self.sandbox_manager.default_agent_config());
         }
         // 1. Create agent via agent manager
         let handle = match requested_agent_id {
@@ -2744,6 +3074,7 @@ impl AgentKernelImpl {
             if state == AgentState::Paused {
                 self.scheduler.set_paused(p.id);
             }
+            self.restore_run_mode(p.id);
             let _ = self.event_tx.send(KernelEvent::AgentCreated(p.id));
             restored.push(p.id);
         }
@@ -3203,6 +3534,7 @@ impl AgentKernelImpl {
                 .map_or(0, crate::storage::BackupErasureGuard::deleted_count);
             crash_live_erasure_after_step_for_test("agent.backups_purged");
             self.prepare_live_agent_for_erasure(agent_id).await?;
+            self.rewind.store.purge_agent(agent_id);
             crash_live_erasure_after_step_for_test("agent.live_resources_removed");
             let receipt = self
                 .context_manager
@@ -3312,6 +3644,7 @@ impl AgentKernelImpl {
             let agent_ids = self.context_manager.list_agents_for_tenant(tenant_id)?;
             for agent_id in agent_ids {
                 self.prepare_live_agent_for_erasure(agent_id).await?;
+                self.rewind.store.purge_agent(agent_id);
             }
             crash_live_erasure_after_step_for_test("tenant.live_agents_removed");
             let receipt = self
@@ -3729,6 +4062,12 @@ impl AgentKernelImpl {
             }
         }
 
+        // The agent's browser dies with its sandbox.
+        self.browser.close_agent(agent_id).await;
+        // So does its desktop session: an in-flight desktop call fails, the
+        // seat is released, and its stored images are removed.
+        self.desktop.close_agent(agent_id);
+        self.attachments.remove_agent(agent_id);
         if let Some(sandbox_id) = self.sandbox_manager.get_sandbox_for_agent(agent_id) {
             if let Err(error) = self.sandbox_manager.destroy_sandbox(sandbox_id) {
                 failures.push(format!("sandbox cleanup failed for {agent_id}: {error}"));
@@ -3808,6 +4147,7 @@ impl AgentKernelImpl {
         let _ = self.cleanup_agent_resources(agent_id).await;
         self.agent_manager.purge_agent(agent_id);
         self.syscall_gate.purge_agent_stats(agent_id);
+        self.rewind.store.purge_agent(agent_id);
         let _ = self.context_manager.purge_agent_data(agent_id);
         self.lifecycle_locks.remove(&agent_id);
     }
@@ -5163,8 +5503,27 @@ impl AgentKernelImpl {
             None => None,
         };
         self.scheduler.set_running(agent_id);
+        let interaction = self.agent_interaction(agent_id);
+        executor.set_user_interactive(self.user_interactive() || interaction.user_questions);
+        executor.set_approval_interactive(interaction.tool_approvals);
+        executor.set_quota_wait(interaction.quota_wait);
+        executor.set_supervised(self.is_supervised(agent_id));
+        executor.set_dry_run(self.dry_run(agent_id));
         let baseline = stored.checkpoint.clone();
+        let audit = self
+            .begin_turn_audit(
+                agent_id,
+                None,
+                &baseline.user_message,
+                executor.provider_id(),
+                executor.model_id(),
+                &baseline.conversation_id,
+            )
+            .await;
+        executor.set_turn_observer(Some(audit.observer()));
         let run_result = executor.resume(stored.checkpoint).await;
+        executor.set_turn_observer(None);
+        audit.finish_resumed(&run_result, executor.provider_id(), executor.model_id());
         self.active_cancellations.remove(&agent_id);
         match self.agent_manager.get_agent_state(agent_id) {
             Some(AgentState::Running) => self.scheduler.set_queued(agent_id),
@@ -5189,6 +5548,19 @@ impl AgentKernelImpl {
                 Ok((self.get_agent_status(agent_id)?, Some(output), None))
             }
             Ok(TurnResult::Paused(checkpoint)) => {
+                let question = match self.executors.get(&agent_id) {
+                    Some(entry) => {
+                        let executor = Arc::clone(entry.value());
+                        drop(entry);
+                        let mut executor = executor.lock().await;
+                        executor.take_pending_user_question()
+                    }
+                    None => None,
+                };
+                if question.is_some() {
+                    // The resumed turn asked the user another question.
+                    self.park_for_user_question(agent_id).await?;
+                }
                 if self.get_agent_status(agent_id)? != AgentState::Paused {
                     self.context_manager
                         .release_generation_checkpoint(checkpoint_id)?;
@@ -5209,8 +5581,23 @@ impl AgentKernelImpl {
                     &checkpoint,
                     std::time::Duration::from_secs(24 * 60 * 60),
                 )?;
+                let content = match question {
+                    Some(question) => {
+                        let content = Self::waiting_for_user_text(&question);
+                        self.pending_user_questions.insert(
+                            agent_id,
+                            PendingUserQuestion {
+                                question,
+                                checkpoint_id: new_id,
+                            },
+                        );
+                        content
+                    }
+                    None => format!("Paused at durable checkpoint {new_id}."),
+                };
                 let output = AgentOutput {
-                    content: format!("Paused at durable checkpoint {new_id}."),
+                    content,
+                    truncated: false,
                     tool_calls_made: checkpoint.tool_calls_made,
                     tokens_used: checkpoint.tokens_used,
                     provider_id: executor.provider_id().to_string(),
@@ -5272,6 +5659,7 @@ impl AgentKernelImpl {
             .connect_resilient(agent_id, &provider_id)
             .await
             .map_err(KernelError::Connector)?;
+        let model_info = session.model_info();
         let mut executor = AgentExecutor::new(
             agent_id,
             session,
@@ -5286,13 +5674,31 @@ impl AgentKernelImpl {
         }
         executor.set_budget_enforcer(self.budget_enforcer.clone());
         executor.set_rate_limiter(self.rate_limiter.clone());
-        executor.set_context_budget(self.context_budget_tokens);
+        executor.set_attachment_store(self.attachments.clone());
+        // The watchdog reads the agent's activity timestamp; the executor
+        // refreshes it as the turn progresses and while a provider call is
+        // in flight, so a slow reply is not mistaken for a hung turn.
+        let activity = self.agent_manager.clone();
+        executor.set_activity_hook(Arc::new(move || activity.record_activity(agent_id)));
+        // A model with a smaller window than the configured budget is paged
+        // by the executor instead of being truncated by its server.
+        executor.set_context_budget(self.connector.fit_context_budget(
+            agent_id,
+            &provider_id,
+            self.context_budget_tokens,
+            model_info.as_ref(),
+            self.max_output_tokens_per_request,
+        ));
         let tenant_id = self
             .context_manager
             .agent_tenant(agent_id)?
             .unwrap_or_else(|| crate::context::DEFAULT_TENANT.to_string());
         executor.set_context_admission(self.context_admission.clone(), tenant_id);
         executor.set_max_tool_calls(self.max_tool_calls_per_turn);
+        executor.set_max_steps(self.max_steps_per_turn);
+        executor.set_turn_deadline(self.turn_deadline);
+        executor.set_max_malformed_tool_calls(self.max_malformed_tool_calls_per_turn);
+        executor.set_budget_stop_summary(self.summarize_on_budget_stop);
         executor.set_max_output_tokens_per_request(self.max_output_tokens_per_request);
         executor.set_provider_request_timeout(self.provider_request_timeout);
         if let Some(pid) = self.syscall_gate.pid_of(agent_id) {
@@ -5360,6 +5766,22 @@ impl AgentKernelImpl {
                 .usage
                 .shim_recovered_tool_calls
                 .saturating_sub(baseline_usage.shim_recovered_tool_calls),
+            malformed_tool_calls: output
+                .usage
+                .malformed_tool_calls
+                .saturating_sub(baseline_usage.malformed_tool_calls),
+            native_tool_requests: output
+                .usage
+                .native_tool_requests
+                .saturating_sub(baseline_usage.native_tool_requests),
+            json_schema_tool_requests: output
+                .usage
+                .json_schema_tool_requests
+                .saturating_sub(baseline_usage.json_schema_tool_requests),
+            prompt_tool_requests: output
+                .usage
+                .prompt_tool_requests
+                .saturating_sub(baseline_usage.prompt_tool_requests),
         };
         self.agent_manager.record_activity(agent_id);
         ObservabilityEngine::record_metrics(
@@ -5413,7 +5835,7 @@ impl AgentKernelImpl {
         agent_id: AgentId,
         message: &str,
     ) -> Result<AgentOutput, KernelError> {
-        self.send_message_inner(agent_id, message, None, None, None)
+        self.send_message_inner(agent_id, message, None, None, None, None)
             .await
     }
 
@@ -5450,8 +5872,275 @@ impl AgentKernelImpl {
             Some(request_id.to_string()),
             Some(events),
             request_fence,
+            None,
         )
         .await
+    }
+
+    /// [`send_message_stream`](Self::send_message_stream) with a
+    /// [`TurnShape`](crate::execution::TurnShape): the turn offers only the
+    /// named tools (none, for an empty list) and, when a schema is given and
+    /// no tool is offered, holds the reply to that schema. Everything else is
+    /// the ordinary turn path: lifecycle, turn admission, token and cost
+    /// budgets, rate limits, the receipt and the saved conversation.
+    ///
+    /// A schema is refused up front when the agent's model does not report
+    /// JSON-schema output or tools would be offered with it.
+    pub async fn send_message_shaped(
+        &self,
+        agent_id: AgentId,
+        message: &str,
+        request_id: &str,
+        shape: crate::execution::TurnShape,
+        events: tokio::sync::mpsc::Sender<crate::execution::StreamEvent>,
+    ) -> Result<AgentOutput, KernelError> {
+        if request_id.is_empty() || request_id.len() > 128 {
+            return Err(KernelError::Policy(
+                "request id must contain 1..=128 bytes".into(),
+            ));
+        }
+        if shape.structured.is_some() {
+            if shape.tools.as_ref().is_none_or(|tools| !tools.is_empty()) {
+                return Err(KernelError::Policy(
+                    "a structured turn must offer no tools".into(),
+                ));
+            }
+            if !self.agent_supports_structured_output(agent_id).await? {
+                return Err(KernelError::Policy(
+                    "the agent's model does not report JSON-schema output".into(),
+                ));
+            }
+        }
+        self.send_message_inner(
+            agent_id,
+            message,
+            Some(request_id.to_string()),
+            Some(events),
+            None,
+            Some(shape),
+        )
+        .await
+    }
+
+    /// Whether `agent_id`'s model reports JSON-schema constrained output.
+    pub async fn agent_supports_structured_output(
+        &self,
+        agent_id: AgentId,
+    ) -> Result<bool, KernelError> {
+        let executor = self.ensure_executor(agent_id).await?;
+        let executor = executor.lock().await;
+        Ok(executor.supports_structured_output())
+    }
+
+    /// Limit the tool definitions offered to `agent_id`'s model in every
+    /// later turn to `tools` (`None` lifts the limit). This trims the prompt;
+    /// it grants and forbids nothing — the gate still decides every call.
+    pub async fn set_agent_offered_tools(
+        &self,
+        agent_id: AgentId,
+        tools: Option<Vec<String>>,
+    ) -> Result<(), KernelError> {
+        let executor = self.ensure_executor(agent_id).await?;
+        executor.lock().await.set_offered_tools(tools);
+        Ok(())
+    }
+
+    /// Give `agent_id` a system prompt for its role, replacing the default
+    /// one. It is user-space configuration: it changes what the model is
+    /// told, never what the gate admits.
+    pub async fn set_agent_system_prompt(
+        &self,
+        agent_id: AgentId,
+        system_prompt: &str,
+    ) -> Result<(), KernelError> {
+        if system_prompt.trim().is_empty() {
+            return Err(KernelError::Policy(
+                "a system prompt cannot be empty".into(),
+            ));
+        }
+        let executor = self.ensure_executor(agent_id).await?;
+        executor
+            .lock()
+            .await
+            .set_system_prompt(system_prompt.to_string());
+        Ok(())
+    }
+
+    /// Names of the tools `agent_id`'s model would be offered: the same
+    /// filter the executor applies before every turn (registered, offered by
+    /// default, visible in the agent's namespace and not statically denied).
+    pub async fn agent_offered_tool_names(
+        &self,
+        agent_id: AgentId,
+    ) -> Result<Vec<String>, KernelError> {
+        if self.agent_manager.get_agent_provider(agent_id).is_none() {
+            return Err(AgentError::NotFound(agent_id).into());
+        }
+        let mut names: Vec<String> = self
+            .tool_registry
+            .offered_definitions_for_agent(&self.syscall_gate, agent_id)
+            .await
+            .into_iter()
+            .map(|definition| definition.name)
+            .collect();
+        names.sort();
+        Ok(names)
+    }
+
+    /// Declare whether a user is attached who can answer `ask_user`
+    /// questions. Off by default (headless): the tool then tells the model
+    /// that nobody is available and that it should state its assumptions.
+    /// When on, an `ask_user` call pauses the turn; see
+    /// [`answer_user_question`](Self::answer_user_question).
+    pub fn set_user_interactive(&self, interactive: bool) {
+        self.user_interactive
+            .store(interactive, std::sync::atomic::Ordering::Relaxed);
+        // A user who can answer questions can also approve desktop actions;
+        // without one, desktop control is limited to an isolated session.
+        self.desktop.set_attended(interactive);
+    }
+
+    /// Whether `ask_user` pauses turns for an answer.
+    pub fn user_interactive(&self) -> bool {
+        self.user_interactive
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The `ask_user` question `agent_id`'s paused turn is waiting on, if any.
+    pub fn pending_user_question(
+        &self,
+        agent_id: AgentId,
+    ) -> Option<crate::execution::UserQuestion> {
+        self.pending_user_questions
+            .get(&agent_id)
+            .map(|pending| pending.question.clone())
+    }
+
+    /// Answer the `ask_user` question a paused turn is waiting on and resume
+    /// that turn. The answer becomes the tool result of the `ask_user` call.
+    ///
+    /// Returns the resumed turn's output. If the model asks another question,
+    /// the output says so and [`pending_user_question`](Self::pending_user_question)
+    /// returns it. This is an in-process API; no wire syscall exposes it, and
+    /// the caller must have authorized the agent.
+    pub async fn answer_user_question(
+        &self,
+        agent_id: AgentId,
+        question_id: &str,
+        answer: &str,
+    ) -> Result<AgentOutput, KernelError> {
+        self.answer_user_question_inner(agent_id, question_id, answer, None)
+            .await
+    }
+
+    /// [`answer_user_question`](Self::answer_user_question), publishing the
+    /// resumed turn's execution events to `events`.
+    pub async fn answer_user_question_stream(
+        &self,
+        agent_id: AgentId,
+        question_id: &str,
+        answer: &str,
+        events: tokio::sync::mpsc::Sender<crate::execution::StreamEvent>,
+    ) -> Result<AgentOutput, KernelError> {
+        self.answer_user_question_inner(agent_id, question_id, answer, Some(events))
+            .await
+    }
+
+    async fn answer_user_question_inner(
+        &self,
+        agent_id: AgentId,
+        question_id: &str,
+        answer: &str,
+        events: Option<tokio::sync::mpsc::Sender<crate::execution::StreamEvent>>,
+    ) -> Result<AgentOutput, KernelError> {
+        if answer.len() > crate::execution::MAX_USER_ANSWER_BYTES {
+            return Err(KernelError::Policy(format!(
+                "answer exceeds {} bytes",
+                crate::execution::MAX_USER_ANSWER_BYTES
+            )));
+        }
+        // Claim the question so two answers cannot both resume the turn.
+        // A pause that waits for a tool approval is decided through
+        // `answer_tool_approval`, never by a text answer.
+        let Some((_, pending)) = self
+            .pending_user_questions
+            .remove_if(&agent_id, |_, pending| {
+                pending.question.id == question_id
+                    && pending.question.tool != crate::execution::TOOL_APPROVAL_PAUSE
+            })
+        else {
+            return Err(KernelError::Policy(format!(
+                "agent {agent_id} has no pending user question '{question_id}'"
+            )));
+        };
+        let prepared = async {
+            let executor = self.ensure_executor(agent_id).await?;
+            let mut executor = executor.lock().await;
+            executor.supply_user_answer(question_id, answer);
+            if let Some(events) = events.clone() {
+                executor.set_event_channel(events);
+            }
+            Ok::<(), KernelError>(())
+        }
+        .await;
+        let result = match prepared {
+            Ok(()) => {
+                self.resume_agent_from_checkpoint(agent_id, Some(pending.checkpoint_id))
+                    .await
+            }
+            Err(error) => Err(error),
+        };
+        if events.is_some() {
+            if let Some(executor) = self
+                .executors
+                .get(&agent_id)
+                .map(|entry| Arc::clone(entry.value()))
+            {
+                executor.lock().await.clear_event_channel();
+            }
+        }
+        match result {
+            Ok((_, Some(output), _)) => Ok(output),
+            Ok((_, None, _)) => Err(KernelError::Policy(
+                "the paused turn was no longer waiting for an answer".into(),
+            )),
+            Err(error) => {
+                // The turn did not resume; keep the question answerable.
+                self.pending_user_questions
+                    .entry(agent_id)
+                    .or_insert(pending);
+                Err(error)
+            }
+        }
+    }
+
+    fn waiting_for_user_text(question: &crate::execution::UserQuestion) -> String {
+        format!(
+            "Waiting for the user's answer to question {}: {}",
+            question.id, question.question
+        )
+    }
+
+    /// Move an agent whose turn paused itself for `ask_user` into `Paused`,
+    /// so the durable-checkpoint resume path applies to it.
+    async fn park_for_user_question(&self, agent_id: AgentId) -> Result<(), KernelError> {
+        let lock = self.lifecycle_lock(agent_id);
+        let _guard = lock.lock().await;
+        match self.get_agent_status(agent_id)? {
+            AgentState::Paused => Ok(()),
+            AgentState::Running => {
+                self.agent_manager.pause_agent(agent_id).await?;
+                self.scheduler.set_paused(agent_id);
+                self.context_manager
+                    .update_agent_status(agent_id, &AgentState::Paused)?;
+                Ok(())
+            }
+            state => Err(AgentError::InvalidTransition {
+                from: state,
+                to: AgentState::Paused,
+            }
+            .into()),
+        }
     }
 
     /// Signal one exact active streaming request. The public wire authorizes
@@ -5467,6 +6156,34 @@ impl AgentKernelImpl {
         }
         handle.cancellation.cancel();
         true
+    }
+
+    /// Queue a user message for one exact active streaming request.
+    ///
+    /// The message is appended to the running turn's conversation at its next
+    /// round boundary — after the current tool results and before the next
+    /// model call — and announced with
+    /// [`StreamEvent::SteeringApplied`](crate::execution::StreamEvent::SteeringApplied).
+    /// It does not interrupt a model request or tool that is in flight.
+    ///
+    /// Like [`cancel_request`](Self::cancel_request) this is keyed by agent id
+    /// and request id, refuses fenced (cluster-routed) requests, and expects
+    /// the caller to have authorized the agent first. It is an in-process API;
+    /// no wire syscall exposes it.
+    pub fn steer_request(
+        &self,
+        agent_id: AgentId,
+        request_id: &str,
+        message: &str,
+    ) -> Result<(), crate::execution::SteeringError> {
+        let key = (agent_id, request_id.to_string());
+        let Some(handle) = self.active_requests.get(&key) else {
+            return Err(crate::execution::SteeringError::NoActiveRequest);
+        };
+        if handle.fence.is_some() {
+            return Err(crate::execution::SteeringError::NoActiveRequest);
+        }
+        handle.steering.push(message)
     }
 
     pub(crate) fn cancel_request_fenced(
@@ -5493,6 +6210,7 @@ impl AgentKernelImpl {
         request_id: Option<String>,
         events: Option<tokio::sync::mpsc::Sender<crate::execution::StreamEvent>>,
         request_fence: Option<ActiveRequestFence>,
+        shape: Option<crate::execution::TurnShape>,
     ) -> Result<AgentOutput, KernelError> {
         // Serialize executor creation against pause/stop/kill and reject work
         // unless the agent is currently runnable.
@@ -5539,6 +6257,7 @@ impl AgentKernelImpl {
                             (agent_id, request_id.clone()),
                             ActiveRequestHandle {
                                 cancellation,
+                                steering: executor_guard.steering_handle(),
                                 fence: request_fence.clone(),
                             },
                         );
@@ -5600,13 +6319,61 @@ impl AgentKernelImpl {
         // `running_agents` reflects real concurrency, then return it to Queued.
         // Set/clear around `run` (not via `?`) so the slot is freed even when
         // the turn errors.
+        // Internal tap: builds the signed run receipt and the turn's trace
+        // spans from the same events a streaming client sees. It is finished
+        // on every exit below, and writes a `cancelled` receipt if this future
+        // is dropped mid-turn.
+        let audit = self
+            .begin_turn_audit(
+                agent_id,
+                request_id.as_deref(),
+                message,
+                executor.provider_id(),
+                executor.model_id(),
+                &executor.conversation_id,
+            )
+            .await;
+        executor.set_turn_observer(Some(audit.observer()));
         self.scheduler.set_running(agent_id);
+        let interaction = self.agent_interaction(agent_id);
+        executor.set_user_interactive(self.user_interactive() || interaction.user_questions);
+        executor.set_approval_interactive(interaction.tool_approvals);
+        executor.set_quota_wait(interaction.quota_wait);
+        executor.set_supervised(self.is_supervised(agent_id));
+        executor.set_dry_run(self.dry_run(agent_id));
+        executor.set_turn_shape(shape);
         let run_result = executor.run_resumable(message).await;
+        executor.set_turn_shape(None);
         executor.clear_event_channel();
+        executor.set_turn_observer(None);
         drop(registration);
+        let result = self.complete_turn(agent_id, executor, run_result).await;
+        audit.finish(&result);
+        result
+    }
+
+    /// Turn a finished or paused loop into the turn's output and record its
+    /// usage.
+    async fn complete_turn(
+        &self,
+        agent_id: AgentId,
+        mut executor: tokio::sync::MutexGuard<'_, AgentExecutor>,
+        run_result: Result<TurnResult, KernelError>,
+    ) -> Result<AgentOutput, KernelError> {
         let output = match run_result? {
             TurnResult::Completed(output) => output,
             TurnResult::Paused(checkpoint) => {
+                let question = executor.take_pending_user_question();
+                let provider_id = executor.provider_id().to_string();
+                let model_id = executor.model_id().to_string();
+                // Release the executor before taking the lifecycle lock: the
+                // lock order is lifecycle, then executor.
+                drop(executor);
+                if question.is_some() {
+                    // The turn paused itself to wait for the user. Park the
+                    // agent exactly as an operator pause would.
+                    self.park_for_user_question(agent_id).await?;
+                }
                 if self.get_agent_status(agent_id)? != AgentState::Paused {
                     return Err(KernelError::Policy(
                         "agent turn cancelled by terminal lifecycle operation".into(),
@@ -5618,17 +6385,32 @@ impl AgentKernelImpl {
                     .ok_or(AgentError::NotFound(agent_id))?;
                 let checkpoint_id = self.context_manager.save_generation_checkpoint(
                     &tenant,
-                    executor.provider_id(),
-                    executor.model_id(),
+                    &provider_id,
+                    &model_id,
                     &checkpoint,
                     std::time::Duration::from_secs(24 * 60 * 60),
                 )?;
+                let content = match question {
+                    Some(question) => {
+                        let content = Self::waiting_for_user_text(&question);
+                        self.pending_user_questions.insert(
+                            agent_id,
+                            PendingUserQuestion {
+                                question,
+                                checkpoint_id,
+                            },
+                        );
+                        content
+                    }
+                    None => format!("Paused at durable checkpoint {checkpoint_id}."),
+                };
                 AgentOutput {
-                    content: format!("Paused at durable checkpoint {checkpoint_id}."),
+                    content,
+                    truncated: false,
                     tool_calls_made: checkpoint.tool_calls_made,
                     tokens_used: checkpoint.tokens_used,
-                    provider_id: executor.provider_id().to_string(),
-                    model_id: executor.model_id().to_string(),
+                    provider_id,
+                    model_id,
                     estimated_cost_usd: checkpoint.usage.charged_cost_micros as f64 / 1_000_000.0,
                     usage: checkpoint.usage,
                 }
@@ -5685,9 +6467,22 @@ impl AgentKernelImpl {
         None
     }
 
+    /// Push the spans still queued for the collector and stop the exporter,
+    /// without stopping any agent. For a short-lived process (a one-shot
+    /// command) that is about to exit and whose conversation must stay
+    /// resumable; a long-lived one flushes in [`shutdown`](Self::shutdown).
+    /// Turns that run afterwards produce no spans.
+    pub async fn flush_telemetry(&self) {
+        self.turn_audit.shutdown().await;
+    }
+
     /// Graceful shutdown — persist all agent states, terminate sessions.
     pub async fn shutdown(&self) -> Result<Vec<AgentId>, KernelError> {
         let _ = self.event_tx.send(KernelEvent::ShutdownInitiated);
+        // Close every agent browser and delete its profile.
+        self.browser.shutdown().await;
+        // Kill the desktop helper: nothing acts on the desktop after this.
+        self.desktop.shutdown().await;
 
         let mut stopped = Vec::new();
         let mut failures = Vec::new();
@@ -5755,6 +6550,9 @@ impl AgentKernelImpl {
         if let Err(error) = self.context_manager.checkpoint() {
             failures.push(format!("WAL checkpoint: {error}"));
         }
+
+        // Every turn has ended: push the remaining spans to the collector.
+        self.turn_audit.shutdown().await;
 
         if failures.is_empty() {
             Ok(stopped)
@@ -5840,7 +6638,7 @@ mod tests {
     #[test]
     fn invalid_budget_config_is_rejected_before_creating_the_data_directory() {
         let root =
-            std::env::temp_dir().join(format!("agentos-invalid-budget-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("starlings-invalid-budget-{}", uuid::Uuid::new_v4()));
         let config = crate::config::Config {
             data_dir: root.join("nested"),
             budgets: crate::config::BudgetConfig {
@@ -5867,7 +6665,7 @@ mod tests {
     #[test]
     fn scheduled_backup_config_is_applied_and_invalid_policy_has_no_storage_side_effect() {
         let root =
-            std::env::temp_dir().join(format!("agentos-backup-config-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("starlings-backup-config-{}", uuid::Uuid::new_v4()));
         let invalid = crate::config::Config {
             data_dir: root.join("invalid-data"),
             backup: crate::config::BackupScheduleConfig {
@@ -5913,7 +6711,7 @@ mod tests {
     #[tokio::test]
     async fn hot_erasure_purges_managed_backups_before_agent_user_and_tenant_commits() {
         let root = std::env::temp_dir().join(format!(
-            "agentos-managed-backup-erasure-{}",
+            "starlings-managed-backup-erasure-{}",
             uuid::Uuid::new_v4()
         ));
         let backup_root = root.join("backups");
@@ -6017,7 +6815,7 @@ mod tests {
     #[tokio::test]
     async fn unsafe_managed_backup_root_aborts_before_live_or_durable_erasure() {
         let root = std::env::temp_dir().join(format!(
-            "agentos-managed-backup-refusal-{}",
+            "starlings-managed-backup-refusal-{}",
             uuid::Uuid::new_v4()
         ));
         let backup_root = root.join("backups");
@@ -6070,8 +6868,10 @@ mod tests {
 
     #[test]
     fn encrypted_config_persists_restarts_and_rejects_wrong_or_missing_keys() {
-        let root =
-            std::env::temp_dir().join(format!("agentos-encrypted-config-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!(
+            "starlings-encrypted-config-{}",
+            uuid::Uuid::new_v4()
+        ));
         let key_dir = root.join("operator-keys");
         std::fs::create_dir_all(&key_dir).unwrap();
         let key_path = key_dir.join("storage.json");
@@ -6089,7 +6889,7 @@ mod tests {
             },
             ..crate::config::Config::default()
         };
-        let database_path = config.data_dir.join("agent_os.db");
+        let database_path = config.data_dir.join(crate::storage::DATABASE_FILE);
         let secret = "sensitive-agent-context-must-not-appear-in-sqlite-pages";
 
         {
@@ -6180,11 +6980,11 @@ mod tests {
         fn new(scope: &str, step: &str) -> Self {
             let safe_step = step.replace('.', "-");
             let root = std::env::temp_dir().join(format!(
-                "agentos-live-erasure-{scope}-{safe_step}-{}",
+                "starlings-live-erasure-{scope}-{safe_step}-{}",
                 uuid::Uuid::new_v4()
             ));
             std::fs::create_dir_all(&root).unwrap();
-            let path = root.join("agent_os.db");
+            let path = root.join(crate::storage::DATABASE_FILE);
             Self { root, path }
         }
 
@@ -6313,10 +7113,10 @@ mod tests {
         let child = std::process::Command::new(std::env::current_exe().unwrap())
             .arg("--ignored")
             .arg("live_erasure_crash_child_only")
-            .env("AIAGENTOS_TEST_EXIT_LIVE_ERASURE_AFTER_STEP", step)
-            .env("AIAGENTOS_TEST_LIVE_ERASURE_DATABASE", &database.path)
-            .env("AIAGENTOS_TEST_LIVE_ERASURE_SCOPE", scope)
-            .env("AIAGENTOS_TEST_LIVE_ERASURE_SUBJECT", subject)
+            .env("STARLINGS_TEST_EXIT_LIVE_ERASURE_AFTER_STEP", step)
+            .env("STARLINGS_TEST_LIVE_ERASURE_DATABASE", &database.path)
+            .env("STARLINGS_TEST_LIVE_ERASURE_SCOPE", scope)
+            .env("STARLINGS_TEST_LIVE_ERASURE_SUBJECT", subject)
             // Rehydration reconciles the process-local managed workspace root.
             // Give every crash child its own root so it cannot classify a
             // concurrently running test process's workspaces as orphaned.
@@ -6426,12 +7226,12 @@ mod tests {
     #[tokio::test]
     #[ignore = "child-process helper for live-erasure coordinator crash regression"]
     async fn live_erasure_crash_child_only() {
-        let Some(database) = std::env::var_os("AIAGENTOS_TEST_LIVE_ERASURE_DATABASE") else {
+        let Some(database) = std::env::var_os("STARLINGS_TEST_LIVE_ERASURE_DATABASE") else {
             return;
         };
-        let scope = std::env::var("AIAGENTOS_TEST_LIVE_ERASURE_SCOPE")
+        let scope = std::env::var("STARLINGS_TEST_LIVE_ERASURE_SCOPE")
             .expect("live erasure crash helper requires a scope");
-        let subject = std::env::var("AIAGENTOS_TEST_LIVE_ERASURE_SUBJECT")
+        let subject = std::env::var("STARLINGS_TEST_LIVE_ERASURE_SUBJECT")
             .expect("live erasure crash helper requires a subject");
         let database_path = std::path::Path::new(&database);
         let config = crate::config::Config {
@@ -8569,7 +9369,7 @@ mod tests {
     #[tokio::test]
     async fn direct_application_provider_never_runs_an_ambient_host_command() {
         let marker = std::env::temp_dir().join(format!(
-            "agentos-ambient-process-denied-{}",
+            "starlings-ambient-process-denied-{}",
             uuid::Uuid::new_v4()
         ));
         let result = BuiltinAppProvider
@@ -8577,7 +9377,7 @@ mod tests {
                 "launch",
                 &serde_json::json!({
                     "command": "/bin/sh",
-                    "args": ["-c", "touch \"$1\"", "agentos-child", marker.to_string_lossy()]
+                    "args": ["-c", "touch \"$1\"", "starlings-child", marker.to_string_lossy()]
                 }),
             )
             .await;
@@ -8772,6 +9572,7 @@ mod tests {
             .unwrap();
         let output = AgentOutput {
             content: "completed at a turn boundary".into(),
+            truncated: false,
             tool_calls_made: 0,
             tokens_used: 1_001,
             provider_id: "test".into(),

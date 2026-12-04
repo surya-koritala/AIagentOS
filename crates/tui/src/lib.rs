@@ -1,16 +1,20 @@
-//! `agent-tui` — Rust terminal UI for AI Agent OS.
+//! `starlings-tui` — Rust terminal UI for Starlings.
 //!
 //! The library exposes the render-free [`app`] state machine (so it can be
-//! unit/integration tested); the `agent-tui` binary (`src/main.rs`) wires it to
+//! unit/integration tested); the `starlings-tui` binary (`src/main.rs`) wires it to
 //! a terminal and the kernel syscall server.
 
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 
-use agent_sdk::{ConnectionProfile, KernelClient, MessageResult, MessageStreamEvent, SdkError};
+use starlings_sdk::{
+    ConnectionProfile, KernelClient, MessageResult, MessageStreamEvent, SdkError,
+    ServerRequestAnswer, ThreadStartOptions, TurnEvent, TurnOptions, TurnOutcome,
+};
 use tokio::sync::Mutex;
 
 pub mod app;
+pub mod conversation;
 
 /// The TUI's typed connection to the public syscall service.
 ///
@@ -98,6 +102,76 @@ impl TuiMessageClient {
             .await
     }
 
+    /// Run one conversation turn on the dedicated stream connection. The
+    /// thread is started on the agent first (idempotent), over the control
+    /// connection, so the stream connection carries only the turn.
+    pub async fn run_turn<F>(
+        &self,
+        agent_id: impl Into<String>,
+        input: impl Into<String>,
+        options: TurnOptions,
+        mut on_event: F,
+    ) -> Result<TurnOutcome, SdkError>
+    where
+        F: FnMut(&TurnEvent),
+    {
+        let agent_id = agent_id.into();
+        self.cancellation
+            .lock()
+            .await
+            .thread_start(ThreadStartOptions {
+                agent_id: Some(agent_id.clone()),
+                ..ThreadStartOptions::default()
+            })
+            .await?;
+        self.stream
+            .lock()
+            .await
+            .run_turn(agent_id, input, options, move |_, event| on_event(event))
+            .await
+    }
+
+    /// Answer a server request over the control connection.
+    pub async fn answer_request(
+        &self,
+        thread_id: impl Into<String>,
+        request_id: impl Into<String>,
+        answer: ServerRequestAnswer,
+    ) -> Result<String, SdkError> {
+        self.cancellation
+            .lock()
+            .await
+            .answer_server_request(thread_id, request_id, answer)
+            .await
+    }
+
+    /// Queue a message for the running turn over the control connection.
+    pub async fn steer_turn(
+        &self,
+        thread_id: impl Into<String>,
+        turn_id: impl Into<String>,
+        text: impl Into<String>,
+    ) -> Result<bool, SdkError> {
+        self.cancellation
+            .lock()
+            .await
+            .turn_steer(thread_id, turn_id, text)
+            .await
+    }
+
+    /// Stop the running or waiting turn over the control connection.
+    pub async fn interrupt_turn(
+        &self,
+        thread_id: impl Into<String>,
+        turn_id: impl Into<String>,
+    ) -> Result<bool, SdkError> {
+        self.cancellation
+            .lock()
+            .await
+            .turn_interrupt(thread_id, turn_id)
+            .await
+    }
+
     /// Cooperatively cancel one exact stream without taking the stream lock.
     pub async fn cancel_request(
         &self,
@@ -124,4 +198,40 @@ impl DerefMut for TuiClient {
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut self.inner
     }
+}
+
+/// What the terminal UI can do, for the parity matrix (`docs/PARITY.md`).
+pub fn surface_capabilities() -> starlings_sdk::parity::SurfaceCapabilities {
+    use starlings_sdk::parity::{Feature, Support, SurfaceCapabilities, UnbuiltReasons};
+    SurfaceCapabilities::new(
+        "TUI",
+        "starlings-tui",
+        "`starlings-tui`, a wire client of `starlings-server`; covered by the reducer tests in `crates/tui/src/conversation.rs` and `crates/harness-server/tests/tui.rs`",
+    )
+    .with(Feature::Streaming, Support::Supported)
+    .with(Feature::Interrupt, Support::Supported)
+    .with(
+        Feature::Steering,
+        Support::Partial("direct turns only, as on the server"),
+    )
+    .with(Feature::UserQuestions, Support::Supported)
+    .with(Feature::ToolApprovals, Support::Supported)
+    .with(
+        Feature::PlanMode,
+        Support::Partial("plans and reports are shown and decided in the conversation view; session files are not browsable"),
+    )
+    .with(Feature::SubagentVisibility, Support::Supported)
+    .with(
+        Feature::MemoryCommands,
+        Support::Pending("no memory view; use `starlingsctl memory`"),
+    )
+    .with(
+        Feature::Receipts,
+        Support::Partial("a turn's receipt id is shown; listing and verifying is `starlingsctl receipts`"),
+    )
+    .with_unbuilt(UnbuiltReasons::WAITING_ON_PROTOCOL)
+    .with(
+        Feature::Skills,
+        Support::Partial(starlings_sdk::parity::SKILLS_AS_TOOL_CALLS),
+    )
 }

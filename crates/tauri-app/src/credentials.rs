@@ -2,7 +2,7 @@
 //!
 //! Cloud-provider credentials are keyed only by the fixed application service
 //! name and a validated provider identifier. Values are never formatted,
-//! logged, serialized into desktop config responses, or persisted in AgentOS
+//! logged, serialized into desktop config responses, or persisted in Starlings
 //! configuration by this module.
 
 use std::fmt;
@@ -14,7 +14,7 @@ use zeroize::Zeroizing;
 pub const SUPPORTED_DESKTOP_PROVIDERS: [&str; 4] = ["azure-openai", "openai", "anthropic", "local"];
 pub const CLOUD_DESKTOP_PROVIDERS: [&str; 3] = ["azure-openai", "openai", "anthropic"];
 
-const CREDENTIAL_SERVICE: &str = "com.agentos.desktop.provider";
+const CREDENTIAL_SERVICE: &str = "com.starlings.desktop.provider";
 const MAX_PROVIDER_SECRET_BYTES: usize = 16 * 1024;
 
 /// Stable, non-sensitive credential-store failure.
@@ -268,7 +268,7 @@ pub(crate) mod tests {
         let _ = store.delete("openai");
 
         store
-            .store("openai", "agentos-ci-credential-first")
+            .store("openai", "starlings-ci-credential-first")
             .expect("store a disposable credential in the native backend");
         assert_eq!(
             store
@@ -276,11 +276,11 @@ pub(crate) mod tests {
                 .expect("read the disposable credential")
                 .as_ref()
                 .map(|secret| secret.as_str()),
-            Some("agentos-ci-credential-first")
+            Some("starlings-ci-credential-first")
         );
 
         store
-            .store("openai", "agentos-ci-credential-rotated")
+            .store("openai", "starlings-ci-credential-rotated")
             .expect("rotate the disposable native credential");
         assert_eq!(
             store
@@ -288,7 +288,7 @@ pub(crate) mod tests {
                 .expect("read the rotated native credential")
                 .as_ref()
                 .map(|secret| secret.as_str()),
-            Some("agentos-ci-credential-rotated")
+            Some("starlings-ci-credential-rotated")
         );
 
         assert!(store

@@ -104,12 +104,12 @@ jobs:
           echo "RUSTFLAGS=--remap-path-prefix=${GITHUB_WORKSPACE}=." >> "$GITHUB_ENV"
       - name: Build twice from clean target directories at one stable path
         run: |
-          CARGO_TARGET_DIR=target-repro cargo build --release --locked --target "$TARGET" -p agent-cli --bins -p agent-tui -p coding-agent --bin agent-code
+          CARGO_TARGET_DIR=target-repro cargo build --release --locked --target "$TARGET" -p starlings-cli --bins -p starlings-tui -p coding-agent --bin starlings-code
           mv target-repro target-a
-          CARGO_TARGET_DIR=target-repro cargo build --release --locked --target "$TARGET" -p agent-cli --bins -p agent-tui -p coding-agent --bin agent-code
+          CARGO_TARGET_DIR=target-repro cargo build --release --locked --target "$TARGET" -p starlings-cli --bins -p starlings-tui -p coding-agent --bin starlings-code
       - name: Prove every binary is byte-for-byte reproducible
         run: |
-          for binary in agent agent-server agent-tui agentctl agent-code; do
+          for binary in starlings starlings-server starlings-tui starlingsctl starlings-code; do
             first="target-a/${TARGET}/release/${binary}"
             second="target-repro/${TARGET}/release/${binary}"
             if ! cmp -s "$first" "$second"; then
@@ -121,24 +121,24 @@ jobs:
       - name: Prove shipped binaries report the exact release version
         run: |
           expected="${GITHUB_REF_NAME#v}"
-          for binary in agent agent-server agent-tui agentctl agent-code; do
+          for binary in starlings starlings-server starlings-tui starlingsctl starlings-code; do
             actual="$(target-a/${TARGET}/release/${binary} --version)"
             test "$actual" = "${binary} ${expected}"
           done
       - name: Build canonical deterministic archive
         run: |
           mkdir -p dist/stage
-          for binary in agent agent-server agent-tui agentctl agent-code; do
+          for binary in starlings starlings-server starlings-tui starlingsctl starlings-code; do
             cp "target-a/${TARGET}/release/${binary}" dist/stage/
           done
           python3 scripts/build_cli_archive.py \
             --source dist/stage \
-            --output "dist/agentos-${ARTIFACT_VERSION}-${TARGET}.zip"
+            --output "dist/starlings-${ARTIFACT_VERSION}-${TARGET}.zip"
       - uses: anchore/sbom-action/download-syft@3ad7283483fc7af8ff2b4ea19663c2d5ca935e26 # v0.24.2
       - name: Generate exact-binary CycloneDX SBOM
         run: >-
           syft dir:dist/stage
-          -o "cyclonedx-json=dist/agentos-${ARTIFACT_VERSION}-${TARGET}.cdx.json"
+          -o "cyclonedx-json=dist/starlings-${ARTIFACT_VERSION}-${TARGET}.cdx.json"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: unsigned-linux-cli-rc
@@ -213,7 +213,7 @@ jobs:
               --certificate-oidc-issuer https://token.actions.githubusercontent.com \
               "$asset"
           done
-          archive="dist/agentos-${ARTIFACT_VERSION}-x86_64-unknown-linux-gnu.zip"
+          archive="dist/starlings-${ARTIFACT_VERSION}-x86_64-unknown-linux-gnu.zip"
           test -f "$archive"
           python3 scripts/linux_cli_rc_qualification.py qualify \
             --archive "$archive" \
@@ -251,7 +251,7 @@ jobs:
           path: dist
       - name: Revalidate exact runtime evidence before signing it
         run: |
-          archive="dist/agentos-${ARTIFACT_VERSION}-x86_64-unknown-linux-gnu.zip"
+          archive="dist/starlings-${ARTIFACT_VERSION}-x86_64-unknown-linux-gnu.zip"
           python3 scripts/linux_cli_rc_qualification.py validate-report \
             --report dist/linux-cli-rc-qualification.json \
             --archive "$archive" \

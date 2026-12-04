@@ -1,6 +1,6 @@
 # Public wire and client contract
 
-AI Agent OS has one canonical remote ABI:
+Starlings has one canonical remote ABI:
 `kernel::syscall_server::Syscall` / `SyscallReply` as UTF-8,
 newline-delimited JSON. The Rust SDK, CLI, TUI backend, and raw clients must use
 that boundary. The desktop packages an ephemeral loopback server protected by a
@@ -12,19 +12,20 @@ The numbered in-process syscall prototype is not part of this contract.
 
 ## Canonical clients and parity
 
-There is one canonical operator client: **`agentctl`**. It is the
+There is one canonical operator client: **`starlingsctl`**. It is the
 non-interactive, scriptable reference for public administrative operations.
-There is one canonical programmatic client: **`agent_sdk::KernelClient`**. The
+There is one canonical programmatic client: **`starlings_sdk::KernelClient`**. The
 wire schema remains the ultimate compatibility authority; neither client may
 invent a privileged operation outside it.
 
 | Surface | Intended role | Feature-parity expectation |
 |---|---|---|
-| `agentctl` | Canonical headless operator client | New public administrative operations land here first or declare an explicit tracked exception. It must preserve typed errors, authorization, confirmations, and machine-readable output. |
+| `starlingsctl` | Canonical headless operator client | New public administrative operations land here first or declare an explicit tracked exception. It must preserve typed errors, authorization, confirmations, and machine-readable output. |
 | Rust SDK (`KernelClient`) | Canonical typed programmatic client | Covers the public wire contract and is the shared implementation boundary for first-party remote clients. |
-| `agent-tui` | Focused interactive operator view | May expose a deliberate subset, but shared operations must match `agentctl` authorization, target identity, state, errors, and metrics. Missing breadth is not called parity. |
+| `starlings-tui` | Focused interactive operator view | May expose a deliberate subset, but shared operations must match `starlingsctl` authorization, target identity, state, errors, and metrics. Missing breadth is not called parity. |
 | Tauri/Svelte desktop | Focused end-user/operator application | May expose a deliberate subset, but its backend must use `KernelClient`; shared operations follow the same security and state contract. |
-| `agent` | Embedded single-agent developer shell | Not an operator client and not a feature-parity target. It hosts a kernel in-process for an interactive conversation. Administrative automation belongs in `agentctl`. |
+| `starlings` | Embedded single-agent developer shell | Not an operator client and not a feature-parity target. That statement is about administrative operations, which belong in `starlingsctl`; its conversation features are tracked in [PARITY.md](PARITY.md). It hosts a kernel in-process and drives it through the same conversation hub the server installs (it builds no executor of its own). |
+| `starlings acp` | Agent Client Protocol agent on stdio | Maps ACP sessions and prompts onto threads and turns; see [ACP.md](ACP.md). |
 | Raw JSON / MCP | Interoperability surfaces | Must match protocol authorization and typed failure semantics; they do not define first-party UX breadth. |
 
 “Parity” means behavioral parity for an operation a surface exposes, not an
@@ -36,13 +37,13 @@ projections are separately checked against the same raw snapshot. Feature
 breadth, accessibility, and signed desktop distribution remain release criteria
 rather than implied parity.
 
-`agentctl` exposes the public runtime path without bypasses: `create`, `clone`,
+`starlingsctl` exposes the public runtime path without bypasses: `create`, `clone`,
 `message`, `stream`, `cancel`, `checkpoints`, `checkpoint-resume`,
 `checkpoint-delete`, `capabilities`, `providers`, `metrics`, and `protocol`
 map directly to `KernelClient`. A tenant API key therefore scopes creation,
 listing, messages, checkpoints, and enforcement details to that tenant.
 `stream` writes newline-delimited JSON event and completion records and flushes
-each event so a second `agentctl cancel REQUEST_ID AGENT_ID` process can cancel
+each event so a second `starlingsctl cancel REQUEST_ID AGENT_ID` process can cancel
 the exact active request. Global Prometheus metrics still require a trusted
 system operator; a tenant credential cannot use the command to bypass that
 wire authorization.
@@ -161,9 +162,9 @@ compatibility behavior, and transport limits:
 
 The schemas use JSON Schema draft 2020-12 and cover every top-level request,
 reply, and stream-event tag. The authorization/schema regression constructs
-all 128 current syscalls and rejects either a missing schema operation or an
+all 129 current syscalls and rejects either a missing schema operation or an
 undocumented extra. Deterministic golden request arrays cover all 97 v1
-operations and all 128 v2 operations. Domain payload examples and
+operations and all 129 v2 operations. Domain payload examples and
 previous-version shapes are retained under `protocol/`.
 
 ## Compatibility policy
@@ -240,7 +241,7 @@ explicit request-id operation described below.
 
 ### Reconnect and replay safety
 
-A `ConnectionProfile` session used by the SDK, `agentctl`, TUI, and desktop
+A `ConnectionProfile` session used by the SDK, `starlingsctl`, TUI, and desktop
 renegotiates the protocol and restores its latest successfully authenticated
 credential after a broken transport. An explicitly enumerated read-only
 operation may then be replayed once. A second transport failure is returned to
@@ -347,6 +348,156 @@ any provider delta is visible, retry and failover are suppressed to prevent
 duplicated output. A socket write failure drops the stream immediately; a
 silent disconnected peer is bounded by the per-frame inactivity timeout.
 
+## Conversation layer
+
+Protocol 2 adds a conversation layer on top of the message operations:
+threads, turns, typed items and server-initiated requests. The wire types are
+defined in `crates/kernel/src/conversation.rs`; the kernel authorizes every
+operation and routes it to a registered `ConversationHost`. The host is
+user space (`crates/harness-server`, `ConversationHub`), because an
+orchestrated turn runs `harness::Orchestrator` and the kernel crate must not
+depend on the harness. `starlings-server` installs the hub; a server without
+one answers every conversation operation with a typed error.
+
+The tests use a scripted in-process model
+(`crates/harness-server/tests/wire.rs`). One live-model pass (a direct turn
+with a tool approval, a reconnect and a denial through the SDK) is recorded
+in [LIVE_ACCEPTANCE.md](LIVE_ACCEPTANCE.md); orchestrated turns over the wire
+have not been run against a live model.
+
+### Threads
+
+A thread is a conversation with one agent, and `thread_id` is the agent's id.
+
+| Operation | Reply | Notes |
+|---|---|---|
+| `thread_start {agent_id?, title?, provider?, profile?}` | `thread` | Without `agent_id` a new agent is created in the caller's tenant. |
+| `thread_resume {thread_id}` | `thread` | The thread, its current turn and its pending server requests. |
+| `thread_fork {thread_id, title?}` | `thread` | A new agent that starts with a copy of the conversation. |
+| `thread_list` | `threads` | Threads visible to the caller. |
+| `thread_files_list {thread_id}` / `thread_files_read {thread_id, name}` | `thread_files` / `thread_file` | The orchestrator's session documents (`brief.md`, `plan.md`, ...). |
+
+### Turns
+
+| Operation | Reply | Notes |
+|---|---|---|
+| `turn_start {thread_id, turn_id, input, mode?, client?}` | stream of `turn_item` | Streams on this connection until `turn_completed`. A thread runs one turn at a time; a second `turn_start` is refused. |
+| `turn_attach {thread_id, turn_id, after_sequence?}` | stream of `turn_item` | Re-attach after a lost connection; items after `after_sequence` are sent again from the turn's bounded log. |
+| `turn_steer {thread_id, turn_id, text}` | `turn_control {accepted}` | Queues a user message for a running direct turn. An orchestrated turn takes feedback at its plan approval instead. |
+| `turn_interrupt {thread_id, turn_id}` | `turn_control {accepted}` | Stops a running or waiting turn. Pending requests are cancelled; a pending tool call does not run. |
+| `turn_status {thread_id}` | `turn_status` | State (`running`, `waiting_for_client`, `completed`), last sequence and stop reason. |
+
+A turn runs detached from the connection that started it. Steering,
+interrupts and answers are sent from a second authenticated connection,
+because the first is occupied by the stream. A silent stream carries
+`turn_keepalive` frames (no sequence number) every 20 seconds.
+
+`mode` is `direct` (default: the kernel's ordinary `send_message` path, so
+budgets, receipts, memory, the syscall gate and telemetry apply unchanged),
+`orchestrate` (the orchestrator plans) or `auto` (the orchestrator's triage
+decides). An orchestrated turn with empty input resumes the thread's run.
+
+`client` declares what the client can answer: `{user_questions,
+tool_approvals, plan_approvals}`, all `false` by default. The default is the
+headless behaviour that existed before this layer: questions go unanswered,
+a call that needs approval is refused, and a plan ends the turn at the report
+with stop reason `awaiting_approval` and nothing changed. The server pauses
+and asks only for the kinds the client declared.
+
+### Items
+
+Each `turn_item` carries `thread_id`, `turn_id`, a `sequence` starting at 0
+and one item, tagged by `type`:
+
+- every turn: `turn_started`, `agent_message_delta`, `agent_message`,
+  `tool_call_started`, `tool_call_completed` (with argument and result
+  digests and the gate decision), `context_pressure`, `steering_applied`,
+  `server_request`, `server_request_resolved`, `error`, `turn_completed`
+  (always last: stop reason, content, usage, receipt id);
+- orchestrated turns also: `mode_chosen`, `phase_changed`, `brief_updated`,
+  `plan_updated`, `file_updated`, `subagent_started`, `subagent_finished`,
+  `tool_denied`, `report`, `plan_approved`, `waiting` (a rate limit is being
+  waited out), `verifier_started`, `verified` (one verification: verdict and
+  checks), `repair_started`, `verification` (the final report's checks:
+  result, `verified`, `failed`, `not_verified`, `manual_checks` and the
+  verification summary; the result may be `failed`, in which case the stop
+  reason is still `completed` and the CLI exits with status 1).
+
+`reasoning` is defined but never emitted: the kernel stream does not carry
+provider reasoning today. An orchestrated turn spans several kernel turns, so
+its `turn_completed` has no single `receipt_id`; list the agent's receipts
+instead.
+
+Stop reasons: `completed`, `interrupted`, `failed`, `awaiting_approval`,
+`rejected`.
+
+### Server requests
+
+A `server_request` item asks the client for something and the turn waits in
+state `waiting_for_client`. It carries `request_id`, `created_at`,
+`timeout_ms`, `on_timeout` and a body tagged by `kind`:
+
+| Kind | Asked when | Valid answers | Default timeout | On timeout |
+|---|---|---|---|---|
+| `user_question` | the agent calls `ask_user`, or the orchestrator has questions | `answer {text}` | 30 minutes | `proceed_unanswered`: the agent is told nobody answered |
+| `tool_approval` | the gate needs an exact approval for one call | `approve`, `deny {reason?}` | 10 minutes | `deny` |
+| `plan_approval` | the orchestrator's plan needs a decision | `approve`, `request_changes {feedback}`, `reject` | 60 minutes | `leave_pending`: the turn ends `awaiting_approval`, nothing changed |
+
+Answer with `server_request_answer {thread_id, request_id, answer}`; the reply
+is `server_request_answered {request_id, resolution}` and the stream carries
+`server_request_resolved`. A request is resolved at most once: a second
+answer, or an answer after the timeout, is refused. An answer of the wrong
+shape for the request kind is refused.
+
+A tool approval grants the gate's exact, single-use approval for that call
+(agent, tool, argument digest) and the call then goes through
+`ToolRegistry::authorize_and_acquire_call` like any other. An identical call
+later in the turn asks again.
+
+A pending request survives a lost connection: `thread_resume` lists it, and
+`turn_attach` delivers the `server_request` item again. It does not survive a
+server restart, since turns live in the hosting process.
+
+### Who may answer
+
+`conversation::authorize_answer` is the single rule:
+
+- the trusted system caller (an open loopback server or the shared-secret
+  operator) may answer anything;
+- a tenant principal must hold at least the `user` role, be in the turn's
+  tenant, and be the user who started the turn unless it is a tenant
+  administrator;
+- a turn the system operator started is answered only by the system operator;
+- a tool whose declaration requires `administrator` approval is approved only
+  by an administrator or the system caller.
+
+Refusals are `authorization_denied`. An agent cannot approve its own call:
+agents hold no wire credential, `server_request_answer` is not a tool, and
+`approve_tool_call` remains absent from the wire and from MCP. The wire has
+three roles (`admin`, `user`, `read_only`) and **no agent- or service-scoped
+credential type**, so "a token scoped as an agent without operator rights" is
+covered by the roles that exist: the tests refuse a read-only credential,
+another user of the same tenant, a credential of another tenant, a tenant
+credential on an operator's turn, and an agent that tries to reach the
+approval through its tools
+(`only_the_turn_owner_or_a_tenant_admin_may_approve_a_tool_call`,
+`a_tenant_credential_cannot_answer_a_turn_the_operator_started`,
+`an_agent_cannot_approve_its_own_call`).
+
+### SDK
+
+`starlings_sdk::ThreadClient` wraps two connections (stream and control):
+`start` / `resume` / `fork`, `start_turn(input, options) -> TurnStream`,
+`attach_turn`, `steer`, `interrupt`, `status`, `answer_question`, `approve`,
+`deny`, `request_changes`, `reject`, `files`, `read_file`. `TurnStream::next`
+yields `TurnEvent::Item` and `TurnEvent::Request`. `KernelClient` keeps every
+existing method and gains the same operations one call at a time.
+
+The orchestrator is hosted server-side only. A `WireKernel` that would let a
+remote client run the orchestrator against the wire was not built: it would
+need plan approval, run mode and supervised spawning exposed as wire
+operations, which widens what a wire credential can do.
+
 ## Errors
 
 Protocol v2 errors have:
@@ -363,7 +514,7 @@ Protocol v2 errors have:
 Stable codes cover authentication, authorization, invalid requests/arguments,
 not found, permission, quota, sandbox, conflict, unavailable, timeout,
 cancelled, incompatible version, provider, lifecycle, and internal failures.
-`agent_sdk::SdkError::Wire` preserves the code and retry hint. The legacy
+`starlings_sdk::SdkError::Wire` preserves the code and retry hint. The legacy
 `SdkError::Kernel` form remains for v1 replies and local SDK validation.
 
 ## Authentication and transport variants
@@ -374,10 +525,10 @@ cancelled, incompatible version, provider, lifecycle, and internal failures.
   revalidated for every request.
 - TLS verifies the server certificate; shared/tenant authentication occurs
   inside the encrypted stream.
-- Setting `AGENT_SERVER_TLS_CLIENT_CA` makes the TLS handshake mutually
+- Setting `STARLINGS_SERVER_TLS_CLIENT_CA` makes the TLS handshake mutually
   authenticated. `ClusterClient::connect_tls` accepts a rustls client config
   carrying the client certificate and cluster trust roots.
-- `AGENT_SERVER_TLS_CLIENT_CRL` adds fail-closed individual client-certificate
+- `STARLINGS_SERVER_TLS_CLIENT_CRL` adds fail-closed individual client-certificate
   revocation. The CRL must cover the presented chain and must not be expired.
 - A TLS listener can reload its certificate, key, optional client CA, and
   optional CRL as one monotonic trust generation. New handshakes use the
@@ -448,7 +599,7 @@ Tenant credentials are denied, and deletion requires `confirm: true`;
 ```json
 {
   "op": "enforce_storage_backup_retention",
-  "backup_root": "/var/lib/agentos/backups",
+  "backup_root": "/var/lib/starlings/backups",
   "keep_latest": 7,
   "max_age_seconds": 2592000,
   "dry_run": true,
@@ -487,7 +638,7 @@ The reply is `data_erased` with a nullable `receipt`. `null` means no classified
 data existed. A receipt is durable and contains no subject identifier, tenant,
 actor, reason, prompt, path, or deleted value. The typed SDK requires the
 explicit `CONFIRM_DATA_ERASURE` proof value. For both data erasure and forced
-agent termination, `agentctl` requires `--confirm` followed by the exact target
+agent termination, `starlingsctl` requires `--confirm` followed by the exact target
 identifier. A different identifier fails before any wire request. The TUI
 binds an uppercase-`X` confirmation mode to the displayed agent name and full
 identifier, states that the action force-stops the agent, and requires a second
@@ -643,7 +794,7 @@ fences, and expose bounded health through `maintenance_status`.
 
 This is not yet a partition-tolerant production membership and mutation-fencing
 protocol. When strict `[cluster_raft]` configuration is enabled,
-`agent-server` routes public membership and ownership mutations through a
+`starlings-server` routes public membership and ownership mutations through a
 durable OpenRaft majority and serves their reads after a linearizability
 barrier. Followers forward those authority requests to the current leader over
 the exact identity-pinned mTLS peer transport. The replicated state machine
@@ -731,11 +882,11 @@ distributed kernel.
 Versioned fixtures:
 
 - `protocol/v1/error.json`
-- `protocol/v1/requests.json` (all 84 v1 operations)
+- `protocol/v1/requests.json` (all 100 v1 operations)
 - `protocol/v2/hello.json`
 - `protocol/v2/typed-error.json`
 - `protocol/v2/describe-protocol-request.json`
-- `protocol/v2/requests.json` (all 115 v2 operations)
+- `protocol/v2/requests.json` (all 144 v2 operations)
 - `protocol/v2/send-message-stream.json`
 - `protocol/v2/stream-event.json`
 - `protocol/v2/stream-completed.json`
@@ -751,8 +902,8 @@ Versioned fixtures:
 Regenerate a version after an intentional schema change:
 
 ```bash
-cargo run -p kernel --example export-wire-fixtures --locked -- 1 > protocol/v1/requests.json
-cargo run -p kernel --example export-wire-fixtures --locked -- 2 > protocol/v2/requests.json
+cargo run -p starlings-kernel --example export-wire-fixtures --locked -- 1 > protocol/v1/requests.json
+cargo run -p starlings-kernel --example export-wire-fixtures --locked -- 2 > protocol/v2/requests.json
 python3 scripts/verify_wire_fixtures.py
 ```
 
@@ -763,8 +914,8 @@ third-party Python dependency:
 ```bash
 python3 scripts/verify_wire_fixtures.py --address tcp://127.0.0.1:7777
 # Authenticated server:
-AGENTOS_TOKEN=… python3 scripts/verify_wire_fixtures.py \
-  --address tcp://127.0.0.1:7777 --token-env AGENTOS_TOKEN
+STARLINGS_TOKEN=… python3 scripts/verify_wire_fixtures.py \
+  --address tcp://127.0.0.1:7777 --token-env STARLINGS_TOKEN
 ```
 
 The runner performs only `Hello`, optional `Authenticate`, and
@@ -779,7 +930,7 @@ extended-security workflow fuzzes whole envelopes and fragmented/reordered
 transport input independently. SDK tests exercise the same real server
 boundary, preserve typed errors and enforcement introspection, and prove
 second-connection request cancellation plus typed liveness and close APIs.
-One shared scenario runner also drives the SDK, `agentctl`, TUI refresh,
+One shared scenario runner also drives the SDK, `starlingsctl`, TUI refresh,
 desktop backend, raw protocol, and MCP client. Every surface must prove
 pre-auth liveness, typed missing/invalid authentication, tenant-scoped
 visibility, allowed owner behavior, identical foreign/absent denial,

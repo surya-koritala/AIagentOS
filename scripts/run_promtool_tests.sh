@@ -36,7 +36,7 @@ esac
 
 archive_name="prometheus-${PROMETHEUS_VERSION}.${platform}-${architecture}.tar.gz"
 download_url="https://github.com/prometheus/prometheus/releases/download/v${PROMETHEUS_VERSION}/${archive_name}"
-temporary_directory="$(mktemp -d "${TMPDIR:-/tmp}/agentos-promtool.XXXXXX")"
+temporary_directory="$(mktemp -d "${TMPDIR:-/tmp}/starlings-promtool.XXXXXX")"
 trap 'rm -rf "${temporary_directory}"' EXIT
 
 curl --fail --location --silent --show-error --retry 3 \

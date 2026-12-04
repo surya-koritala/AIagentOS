@@ -1,6 +1,6 @@
 # Remote immutable backups
 
-AI Agent OS can publish one already-signed local backup to an S3-compatible
+Starlings can publish one already-signed local backup to an S3-compatible
 object store and recover the exact locked object versions. The object store is
 never trusted to identify a valid recovery point: publication and recovery both
 require the independently retained public trust root and exact recovery anchor.
@@ -50,17 +50,17 @@ export AWS_ACCESS_KEY_ID='operator-supplied'
 export AWS_SECRET_ACCESS_KEY='operator-supplied'
 export AWS_REGION='ca-central-1'
 
-agentctl backup-remote-publish \
-  /var/lib/agentos/backups/nightly_2026_07_25 \
-  /srv/recovery/agentos-trust/release-2026.1.json \
-  /srv/recovery/agentos-anchors/nightly_2026_07_25.json \
+starlingsctl backup-remote-publish \
+  /var/lib/starlings/backups/nightly_2026_07_25 \
+  /srv/recovery/starlings-trust/release-2026.1.json \
+  /srv/recovery/starlings-anchors/nightly_2026_07_25.json \
   https://s3.ca-central-1.amazonaws.com \
-  agentos-immutable-backups \
+  starlings-immutable-backups \
   installation-01/nightly_2026_07_25 \
   2026-08-27T00:00:00Z \
-  --storage-key /etc/agentos/storage-keys/storage-generation-1.json \
+  --storage-key /etc/starlings/storage-keys/storage-generation-1.json \
   --confirm-compliance-lock \
-  > /srv/recovery/agentos-receipts/nightly_2026_07_25.remote.json
+  > /srv/recovery/starlings-receipts/nightly_2026_07_25.remote.json
 ```
 
 The database is uploaded first and `manifest.json` last as the commit marker.
@@ -81,15 +81,15 @@ versions still exist. Recovery therefore requires the publication receipt and
 always addresses its exact version IDs.
 
 ```bash
-agentctl backup-remote-fetch \
+starlingsctl backup-remote-fetch \
   https://s3.ca-central-1.amazonaws.com \
-  agentos-immutable-backups \
+  starlings-immutable-backups \
   installation-01/nightly_2026_07_25 \
-  /srv/recovery/agentos-receipts/nightly_2026_07_25.remote.json \
-  /var/lib/agentos/recovered/nightly_2026_07_25 \
-  /srv/recovery/agentos-trust/release-2026.1.json \
-  /srv/recovery/agentos-anchors/nightly_2026_07_25.json \
-  --storage-key /etc/agentos/storage-keys/storage-generation-1.json
+  /srv/recovery/starlings-receipts/nightly_2026_07_25.remote.json \
+  /var/lib/starlings/recovered/nightly_2026_07_25 \
+  /srv/recovery/starlings-trust/release-2026.1.json \
+  /srv/recovery/starlings-anchors/nightly_2026_07_25.json \
+  --storage-key /etc/starlings/storage-keys/storage-generation-1.json
 ```
 
 Fetch verifies the server-reported version ID, compliance retention, size, and
@@ -116,12 +116,12 @@ protected `capacity-qualification` environment with:
 
 | Kind | Name | Meaning |
 | --- | --- | --- |
-| Variable | `AGENTOS_TARGET_REMOTE_ENDPOINT` | Origin-only HTTPS S3-compatible endpoint |
-| Variable | `AGENTOS_TARGET_REMOTE_BUCKET` | Dedicated versioned Object Lock bucket |
-| Variable | `AGENTOS_TARGET_REMOTE_REGION` | SigV4 region |
-| Secret | `AGENTOS_TARGET_REMOTE_ACCESS_KEY_ID` | Dedicated qualification access key |
-| Secret | `AGENTOS_TARGET_REMOTE_SECRET_ACCESS_KEY` | Dedicated qualification secret |
-| Secret | `AGENTOS_TARGET_REMOTE_SESSION_TOKEN` | Optional short-lived session token |
+| Variable | `STARLINGS_TARGET_REMOTE_ENDPOINT` | Origin-only HTTPS S3-compatible endpoint |
+| Variable | `STARLINGS_TARGET_REMOTE_BUCKET` | Dedicated versioned Object Lock bucket |
+| Variable | `STARLINGS_TARGET_REMOTE_REGION` | SigV4 region |
+| Secret | `STARLINGS_TARGET_REMOTE_ACCESS_KEY_ID` | Dedicated qualification access key |
+| Secret | `STARLINGS_TARGET_REMOTE_SECRET_ACCESS_KEY` | Dedicated qualification secret |
+| Secret | `STARLINGS_TARGET_REMOTE_SESSION_TOKEN` | Optional short-lived session token |
 
 Dispatch the workflow from the exact `vX.Y.Z-rc.N` or `vX.Y.Z` tag and provide
 stable non-secret deployment and service-profile identifiers. The job proves

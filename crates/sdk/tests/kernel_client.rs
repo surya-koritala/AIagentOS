@@ -4,9 +4,6 @@
 
 use std::sync::Arc;
 
-use agent_sdk::{
-    Agent, AgentMutationFenceProof, KernelClient, MessageStreamEvent, SdkError, WireErrorCode,
-};
 use kernel::agent::AgentKernel;
 use kernel::connector::{
     LlmProviderAdapter, LlmRequestOptions, LlmResponse, LlmSession, LlmUsage, ProviderCapabilities,
@@ -14,6 +11,9 @@ use kernel::connector::{
 };
 use kernel::syscall_server::SyscallServer;
 use kernel::{AgentKernelImpl, ConnectorError, ProviderId};
+use starlings_sdk::{
+    Agent, AgentMutationFenceProof, KernelClient, MessageStreamEvent, SdkError, WireErrorCode,
+};
 
 struct StreamTestAdapter {
     id: ProviderId,
@@ -827,9 +827,9 @@ async fn operator_snapshot_and_tunable_control_via_sdk() {
 
 #[tokio::test]
 async fn system_operator_can_create_and_verify_online_backup_via_sdk() {
-    let root = std::env::temp_dir().join(format!("agentos-sdk-backup-{}", uuid::Uuid::new_v4()));
+    let root = std::env::temp_dir().join(format!("starlings-sdk-backup-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&root).expect("create test root");
-    let database = root.join("agent_os.db");
+    let database = root.join("starlings.db");
     let backup_root = root.join("backups");
     let private_key = root.join("backup-signing.pk8");
     let public_trust = root.join("backup-trust.json");
@@ -916,7 +916,7 @@ async fn system_operator_can_create_and_verify_online_backup_via_sdk() {
             backup_root.to_string_lossy(),
             1,
             1,
-            agent_sdk::CONFIRM_BACKUP_RETENTION,
+            starlings_sdk::CONFIRM_BACKUP_RETENTION,
         )
         .await
         .expect("enforce storage backup retention");
@@ -949,7 +949,7 @@ async fn system_operator_can_erase_live_agent_user_and_tenant_via_typed_sdk() {
         .expect("agent uuid");
 
     let receipt = client
-        .erase_agent_data(agent_id, agent_sdk::CONFIRM_DATA_ERASURE)
+        .erase_agent_data(agent_id, starlings_sdk::CONFIRM_DATA_ERASURE)
         .await
         .expect("erase through SDK")
         .expect("agent data existed");
@@ -981,7 +981,7 @@ async fn system_operator_can_erase_live_agent_user_and_tenant_via_typed_sdk() {
         .await
         .unwrap();
     let user_receipt = client
-        .erase_user_data(user_id.clone(), agent_sdk::CONFIRM_DATA_ERASURE)
+        .erase_user_data(user_id.clone(), starlings_sdk::CONFIRM_DATA_ERASURE)
         .await
         .expect("erase user through SDK")
         .expect("user data existed");
@@ -1008,7 +1008,7 @@ async fn system_operator_can_erase_live_agent_user_and_tenant_via_typed_sdk() {
         .unwrap()
         .id;
     let tenant_receipt = client
-        .erase_tenant_data(tenant_id.clone(), agent_sdk::CONFIRM_DATA_ERASURE)
+        .erase_tenant_data(tenant_id.clone(), starlings_sdk::CONFIRM_DATA_ERASURE)
         .await
         .expect("erase tenant through SDK")
         .expect("tenant data existed");

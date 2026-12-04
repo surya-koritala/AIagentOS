@@ -1,9 +1,9 @@
-# AI Agent OS — Roadmap to a True OS
+# Starlings — Roadmap to a True OS
 
 > **Archived historical roadmap (2026-07-21).** This document explains how the
 > architecture evolved; its checkboxes are not the active backlog. Remaining
 > work was migrated to the evidence-gated
-> [v1 roadmap and child issues](https://github.com/surya-koritala/AIagentOS/issues/105).
+> [v1 roadmap and child issues](https://github.com/surya-koritala/starlings/issues/105).
 > Current capability maturity lives in
 > [`docs/capabilities.toml`](docs/capabilities.toml).
 
@@ -34,7 +34,7 @@ At the time of this audit, ~33% of the Linux-mapped subsystems were load-bearing
 
 ## Goal
 
-Be the first thing on the internet that earns the name "AI Agent OS": a runtime where **tool isolation and authorization are enforced on every tool call, and provider resource quotas are enforced at provider admission**, not optional scaffolding. The benchmark for "true OS" is one e2e test:
+Be the first thing on the internet that earns the name "Starlings": a runtime where **tool isolation and authorization are enforced on every tool call, and provider resource quotas are enforced at provider admission**, not optional scaffolding. The benchmark for "true OS" is one e2e test:
 
 > An agent without `CAP_NET` is denied a network tool with `EPERM`; an agent in namespace X cannot resolve a tool registered in namespace Y; and an LLM request over its durable cgroup token budget is denied before provider invocation.
 
@@ -103,7 +103,7 @@ Goal: someone can `agentpkg install foo` from a real registry and it runs.
 - [ ] **Cross-platform sandbox** — Linux has a fail-closed hardened rootless-container contract pending live breakout/crash qualification; Windows Job Objects/AppContainer and a supported macOS process sandbox remain to be implemented
 - [x] **Feature-gate heavy deps in `resources` crate** — `chromiumoxide` (~50 MB) behind `browser`, `scraper` behind `web`. Default build is lean. CI exercises both lean (`cargo test`) and full (`cargo build --all-features`) modes. `wasmtime` now sits behind an off-by-default `wasm` feature on `kernel`; `ResourceRequirements` moved to `models.rs`, so the default build drops 79 crates including all of Cranelift (274 -> 195).
 
-**Exit criteria for Phase 4:** `cargo install agent-cli && agent` works for a fresh user with no env vars beyond an LLM key.
+**Exit criteria for Phase 4:** `cargo install starlings-cli && starlings` works for a fresh user with no env vars beyond an LLM key.
 
 ### Phase 5 — Open-source positioning
 

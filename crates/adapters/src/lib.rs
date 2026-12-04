@@ -1,4 +1,4 @@
-//! LLM Provider Adapters for the AI Agent OS.
+//! LLM Provider Adapters for the Starlings.
 
 /// Convert an untrusted provider usage counter without allowing narrowing to
 /// wrap a large JSON integer into an apparently small charge.
@@ -149,6 +149,22 @@ pub(crate) fn http_status_error(
             request_id,
             retry_after_ms,
         ),
+        // The account behind the key cannot pay for the request. That is not
+        // a throttle: it is waited on only when the provider itself says
+        // when to retry (credit held by requests still in flight); otherwise
+        // it is permanent until the operator adds credit.
+        reqwest::StatusCode::PAYMENT_REQUIRED => {
+            let message = format!("provider account has no credits: {message}");
+            match retry_after_ms {
+                Some(retry_after_ms) => kernel::ConnectorError::rate_limited(
+                    provider.into(),
+                    message,
+                    request_id,
+                    Some(retry_after_ms),
+                ),
+                None => kernel::ConnectorError::authorization(provider.into(), message, request_id),
+            }
+        }
         reqwest::StatusCode::REQUEST_TIMEOUT | reqwest::StatusCode::GATEWAY_TIMEOUT => {
             kernel::ConnectorError::timeout(provider.into(), message, request_id)
         }
@@ -234,6 +250,38 @@ mod usage_conversion_tests {
     }
 
     #[test]
+    fn payment_required_is_reported_as_no_credits_and_waited_on_only_with_retry_after() {
+        let exhausted = super::http_status_error(
+            "openrouter-ai",
+            reqwest::StatusCode::PAYMENT_REQUIRED,
+            Some("This request requires more credits"),
+            None,
+            None,
+        );
+        assert!(
+            matches!(&exhausted, kernel::ConnectorError::Authorization(context)
+                if context.provider == "openrouter-ai"
+                    && context.message.starts_with("provider account has no credits")),
+            "{exhausted:?}"
+        );
+        assert!(!kernel::connector::is_transient(&exhausted));
+
+        let in_flight = super::http_status_error(
+            "openrouter-ai",
+            reqwest::StatusCode::PAYMENT_REQUIRED,
+            Some("would exceed your available credits given your current in-flight requests"),
+            None,
+            Some(120_000),
+        );
+        assert!(
+            matches!(&in_flight, kernel::ConnectorError::RateLimited(limit)
+                if limit.retry_after_ms == Some(120_000)
+                    && limit.context.message.starts_with("provider account has no credits")),
+            "{in_flight:?}"
+        );
+    }
+
+    #[test]
     fn provider_diagnostics_are_redacted_and_content_filters_are_typed() {
         let error = super::http_status_error(
             "test",
@@ -259,17 +307,22 @@ pub mod gemini;
 pub mod groq;
 pub mod huggingface;
 pub mod local;
+mod model_discovery;
 /// In-process, pure-Rust GGUF inference. Heavy; only compiled with `--features
 /// candle`. The on-device counterpart to [`local`].
 #[cfg(feature = "candle")]
 pub mod on_device;
 pub mod openai;
 mod openai_chat;
+pub mod openai_compatible;
 pub mod streaming;
 pub mod vllm;
 
 #[cfg(test)]
 mod openai_tests;
+
+#[cfg(test)]
+mod openai_compatible_tests;
 
 #[cfg(test)]
 mod anthropic_tests;

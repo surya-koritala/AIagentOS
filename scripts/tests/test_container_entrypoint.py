@@ -25,7 +25,7 @@ class ContainerEntrypointTests(unittest.TestCase):
                 str(ENTRYPOINT),
                 "sh",
                 "-c",
-                'cat "$XDG_CONFIG_HOME/ai-agent-os/config.toml"',
+                'cat "$XDG_CONFIG_HOME/starlings/config.toml"',
             ],
             check=False,
             capture_output=True,
@@ -38,12 +38,12 @@ class ContainerEntrypointTests(unittest.TestCase):
             backup_root = Path(directory) / "backups"
             result = self.run_entrypoint(
                 Path(directory),
-                AGENTOS_BACKUP_ENABLED="true",
-                AGENTOS_BACKUP_ROOT=str(backup_root),
-                AGENTOS_BACKUP_INTERVAL_SECONDS="300",
-                AGENTOS_BACKUP_RUN_ON_START="false",
-                AGENTOS_BACKUP_KEEP_LATEST="5",
-                AGENTOS_BACKUP_MAX_AGE_SECONDS="86400",
+                STARLINGS_BACKUP_ENABLED="true",
+                STARLINGS_BACKUP_ROOT=str(backup_root),
+                STARLINGS_BACKUP_INTERVAL_SECONDS="300",
+                STARLINGS_BACKUP_RUN_ON_START="false",
+                STARLINGS_BACKUP_KEEP_LATEST="5",
+                STARLINGS_BACKUP_MAX_AGE_SECONDS="86400",
             )
         self.assertEqual(result.returncode, 0, result.stderr)
         config = tomllib.loads(result.stdout)
@@ -67,8 +67,8 @@ class ContainerEntrypointTests(unittest.TestCase):
             signing_key.chmod(0o600)
             result = self.run_entrypoint(
                 root,
-                AGENTOS_BACKUP_SIGNING_KEY_PATH=str(signing_key),
-                AGENTOS_BACKUP_SIGNING_KEY_ID="release-2026.1",
+                STARLINGS_BACKUP_SIGNING_KEY_PATH=str(signing_key),
+                STARLINGS_BACKUP_SIGNING_KEY_ID="release-2026.1",
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             config = tomllib.loads(result.stdout)
@@ -81,9 +81,9 @@ class ContainerEntrypointTests(unittest.TestCase):
 
     def test_rejects_relative_or_injectable_root_and_non_numeric_policy(self):
         invalid = (
-            {"AGENTOS_BACKUP_ROOT": "relative/backups"},
-            {"AGENTOS_BACKUP_ROOT": '/backups"\nenabled = false'},
-            {"AGENTOS_BACKUP_INTERVAL_SECONDS": "1h"},
+            {"STARLINGS_BACKUP_ROOT": "relative/backups"},
+            {"STARLINGS_BACKUP_ROOT": '/backups"\nenabled = false'},
+            {"STARLINGS_BACKUP_INTERVAL_SECONDS": "1h"},
         )
         for overrides in invalid:
             with self.subTest(overrides=overrides), tempfile.TemporaryDirectory() as directory:
@@ -93,18 +93,18 @@ class ContainerEntrypointTests(unittest.TestCase):
 
     def test_rejects_unpaired_or_unsafe_backup_signing_identity(self):
         invalid = (
-            {"AGENTOS_BACKUP_SIGNING_KEY_ID": "release-1"},
+            {"STARLINGS_BACKUP_SIGNING_KEY_ID": "release-1"},
             {
-                "AGENTOS_BACKUP_SIGNING_KEY_PATH": "relative/key.pk8",
-                "AGENTOS_BACKUP_SIGNING_KEY_ID": "release-1",
+                "STARLINGS_BACKUP_SIGNING_KEY_PATH": "relative/key.pk8",
+                "STARLINGS_BACKUP_SIGNING_KEY_ID": "release-1",
             },
             {
-                "AGENTOS_BACKUP_SIGNING_KEY_PATH": "/missing/key.pk8",
-                "AGENTOS_BACKUP_SIGNING_KEY_ID": "release-1",
+                "STARLINGS_BACKUP_SIGNING_KEY_PATH": "/missing/key.pk8",
+                "STARLINGS_BACKUP_SIGNING_KEY_ID": "release-1",
             },
             {
-                "AGENTOS_BACKUP_SIGNING_KEY_PATH": "/tmp/key.pk8",
-                "AGENTOS_BACKUP_SIGNING_KEY_ID": 'bad"\nenabled=false',
+                "STARLINGS_BACKUP_SIGNING_KEY_PATH": "/tmp/key.pk8",
+                "STARLINGS_BACKUP_SIGNING_KEY_ID": 'bad"\nenabled=false',
             },
         )
         for overrides in invalid:
@@ -125,9 +125,9 @@ class ContainerEntrypointTests(unittest.TestCase):
             retired_key.chmod(0o600)
             result = self.run_entrypoint(
                 root,
-                AGENTOS_STORAGE_ENCRYPTION_REQUIRED="true",
-                AGENTOS_STORAGE_KEY_PATH=str(storage_key),
-                AGENTOS_STORAGE_RETIRED_KEY_PATHS=str(retired_key),
+                STARLINGS_STORAGE_ENCRYPTION_REQUIRED="true",
+                STARLINGS_STORAGE_KEY_PATH=str(storage_key),
+                STARLINGS_STORAGE_RETIRED_KEY_PATHS=str(retired_key),
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             config = tomllib.loads(result.stdout)
@@ -142,23 +142,23 @@ class ContainerEntrypointTests(unittest.TestCase):
 
     def test_rejects_missing_relative_or_injectable_storage_key_policy(self):
         invalid = (
-            {"AGENTOS_STORAGE_ENCRYPTION_REQUIRED": "true"},
+            {"STARLINGS_STORAGE_ENCRYPTION_REQUIRED": "true"},
             {
-                "AGENTOS_STORAGE_ENCRYPTION_REQUIRED": "true",
-                "AGENTOS_STORAGE_KEY_PATH": "relative/storage.json",
+                "STARLINGS_STORAGE_ENCRYPTION_REQUIRED": "true",
+                "STARLINGS_STORAGE_KEY_PATH": "relative/storage.json",
             },
             {
-                "AGENTOS_STORAGE_KEY_PATH": '/keys/key"\nrequired = false',
+                "STARLINGS_STORAGE_KEY_PATH": '/keys/key"\nrequired = false',
             },
-            {"AGENTOS_STORAGE_KEY_AUTO_GENERATE": "sometimes"},
-            {"AGENTOS_STORAGE_RETIRED_KEY_PATHS": "/keys/old.json"},
+            {"STARLINGS_STORAGE_KEY_AUTO_GENERATE": "sometimes"},
+            {"STARLINGS_STORAGE_RETIRED_KEY_PATHS": "/keys/old.json"},
             {
-                "AGENTOS_STORAGE_KEY_PATH": "/keys/current.json",
-                "AGENTOS_STORAGE_RETIRED_KEY_PATHS": "relative/old.json",
+                "STARLINGS_STORAGE_KEY_PATH": "/keys/current.json",
+                "STARLINGS_STORAGE_RETIRED_KEY_PATHS": "relative/old.json",
             },
             {
-                "AGENTOS_STORAGE_KEY_PATH": "/keys/current.json",
-                "AGENTOS_STORAGE_RETIRED_KEY_PATHS": "/keys/current.json",
+                "STARLINGS_STORAGE_KEY_PATH": "/keys/current.json",
+                "STARLINGS_STORAGE_RETIRED_KEY_PATHS": "/keys/current.json",
             },
         )
         for overrides in invalid:
@@ -170,9 +170,9 @@ class ContainerEntrypointTests(unittest.TestCase):
             root = Path(directory)
             result = self.run_entrypoint(
                 root,
-                AGENTOS_STORAGE_KEY_PATH=str(root / "keys" / "storage.json"),
-                AGENTOS_STORAGE_KEY_ID='bad"\nkey_path="/tmp/other"',
-                AGENTOS_STORAGE_KEY_AUTO_GENERATE="true",
+                STARLINGS_STORAGE_KEY_PATH=str(root / "keys" / "storage.json"),
+                STARLINGS_STORAGE_KEY_ID='bad"\nkey_path="/tmp/other"',
+                STARLINGS_STORAGE_KEY_AUTO_GENERATE="true",
             )
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("error:", result.stderr)
@@ -182,7 +182,7 @@ class ContainerEntrypointTests(unittest.TestCase):
             root = Path(directory)
             bin_dir = root / "bin"
             bin_dir.mkdir()
-            stub = bin_dir / "agentctl"
+            stub = bin_dir / "starlingsctl"
             stub.write_text(
                 "#!/bin/sh\n"
                 "[ \"$1\" = storage-key-generate ] || exit 9\n"
@@ -194,10 +194,10 @@ class ContainerEntrypointTests(unittest.TestCase):
             result = self.run_entrypoint(
                 root,
                 PATH=f"{bin_dir}:{os.environ.get('PATH', '')}",
-                AGENTOS_STORAGE_ENCRYPTION_REQUIRED="true",
-                AGENTOS_STORAGE_KEY_PATH=str(storage_key),
-                AGENTOS_STORAGE_KEY_ID="container-generation-1",
-                AGENTOS_STORAGE_KEY_AUTO_GENERATE="true",
+                STARLINGS_STORAGE_ENCRYPTION_REQUIRED="true",
+                STARLINGS_STORAGE_KEY_PATH=str(storage_key),
+                STARLINGS_STORAGE_KEY_ID="container-generation-1",
+                STARLINGS_STORAGE_KEY_AUTO_GENERATE="true",
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(storage_key.read_text(), '{"generated":true}\n')
@@ -208,9 +208,9 @@ class ContainerEntrypointTests(unittest.TestCase):
             second = self.run_entrypoint(
                 root,
                 PATH=f"{bin_dir}:{os.environ.get('PATH', '')}",
-                AGENTOS_STORAGE_ENCRYPTION_REQUIRED="true",
-                AGENTOS_STORAGE_KEY_PATH=str(storage_key),
-                AGENTOS_STORAGE_KEY_AUTO_GENERATE="true",
+                STARLINGS_STORAGE_ENCRYPTION_REQUIRED="true",
+                STARLINGS_STORAGE_KEY_PATH=str(storage_key),
+                STARLINGS_STORAGE_KEY_AUTO_GENERATE="true",
             )
             self.assertEqual(second.returncode, 0, second.stderr)
 

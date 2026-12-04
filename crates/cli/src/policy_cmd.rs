@@ -1,18 +1,18 @@
-//! `agent policy …` — the operator-facing policy authoring surface.
+//! `starlings policy …` — the operator-facing policy authoring surface.
 //!
 //! These subcommands let an operator validate and dry-run a declarative policy
 //! document (see `docs/POLICY.md`) *without* booting a kernel or touching the
 //! database — the SELinux `checkpolicy` / `sesearch` analogue:
 //!
 //! ```text
-//! agent policy validate <file>
-//! agent policy explain  <file> --subject <S> --action <A> --object <O>
+//! starlings policy validate <file>
+//! starlings policy explain  <file> --subject <S> --action <A> --object <O>
 //! ```
 //!
 //! Returns the process exit code (0 = success, 2 = usage error, 1 = failure).
 
-use agent_cli::policy;
 use kernel::policy::PolicyDocument;
+use starlings_cli::policy;
 
 /// Dispatch a `policy` subcommand. `args` is the full process argv; this is
 /// only called when `args[1] == "policy"`. Returns the exit code to use.
@@ -25,7 +25,7 @@ pub fn run(args: &[String]) -> i32 {
             0
         }
         Some(other) => {
-            eprintln!("agent policy: unknown subcommand '{other}'\n");
+            eprintln!("starlings policy: unknown subcommand '{other}'\n");
             usage();
             2
         }
@@ -35,8 +35,8 @@ pub fn run(args: &[String]) -> i32 {
 fn usage() {
     eprintln!(
         "Usage:\n  \
-         agent policy validate <file>\n  \
-         agent policy explain  <file> --subject <S> --action <A> --object <O>\n\n\
+         starlings policy validate <file>\n  \
+         starlings policy explain  <file> --subject <S> --action <A> --object <O>\n\n\
          Validate or dry-run a declarative policy document (see docs/POLICY.md)."
     );
 }
@@ -45,7 +45,7 @@ fn load(path: Option<&String>) -> Result<PolicyDocument, i32> {
     let path = match path {
         Some(p) => p,
         None => {
-            eprintln!("agent policy: missing <file> argument\n");
+            eprintln!("starlings policy: missing <file> argument\n");
             usage();
             return Err(2);
         }
@@ -110,7 +110,7 @@ fn explain(args: &[String]) -> i32 {
     ) {
         (Some(s), Some(a), Some(o)) => (s, a, o),
         _ => {
-            eprintln!("agent policy explain: requires --subject, --action and --object\n");
+            eprintln!("starlings policy explain: requires --subject, --action and --object\n");
             usage();
             return 2;
         }

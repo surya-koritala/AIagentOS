@@ -29,7 +29,7 @@ class QualificationError(RuntimeError):
 
 
 SCHEMA_VERSION = 1
-SUITE = "agentos-v1-human-game-day"
+SUITE = "starlings-v1-human-game-day"
 OBSERVATION_CLASS = "human_incident_game_day_observation"
 REVIEW_CLASS = "independent_human_game_day_review"
 REPORT_CLASS = "exact_release_candidate_human_game_day"

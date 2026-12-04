@@ -24,11 +24,32 @@ use crate::context::SqliteContextManager;
 use crate::storage_encryption::StorageEncryptionKey;
 use crate::ContextError;
 
+/// Filename of the live kernel database inside a data directory.
+pub const DATABASE_FILE: &str = "starlings.db";
+/// Live database filename written by builds from before the Starlings rename.
+/// Read compatibility only: an existing data directory that holds this file
+/// and no [`DATABASE_FILE`] keeps using it in place (see
+/// [`resolve_database_path`]). Nothing new is created under this name.
+pub const LEGACY_DATABASE_FILE: &str = "agent_os.db";
+
+/// Backup format 1 (pre-rename, unencrypted only). Read-only.
 const LEGACY_BACKUP_FORMAT_VERSION: u32 = 1;
-const BACKUP_FORMAT_VERSION: u32 = 2;
-pub(crate) const BACKUP_DATABASE_FILE: &str = "agent_os.db";
-const BACKUP_DATABASE_SHM_FILE: &str = "agent_os.db-shm";
-const BACKUP_DATABASE_WAL_FILE: &str = "agent_os.db-wal";
+/// Backup format 2 (pre-rename, optional SQLCipher). Read-only.
+const LEGACY_BACKUP_FORMAT_VERSION_V2: u32 = 2;
+/// Backup format written by this build. Identical to format 2 except that the
+/// database filename and the signing domain carry the Starlings name.
+const BACKUP_FORMAT_VERSION: u32 = 3;
+/// Database filename inside a backup of the current format.
+pub(crate) const BACKUP_DATABASE_FILE: &str = DATABASE_FILE;
+/// Database filename inside backups of formats 1 and 2. Read compatibility
+/// only; the format version, never the directory contents, selects it.
+const LEGACY_BACKUP_DATABASE_FILE: &str = LEGACY_DATABASE_FILE;
+/// Lock file serialising publication, retention and erasure in a backup root.
+const BACKUP_PUBLICATION_LOCK_FILE: &str = ".starlings-backup.lock";
+/// Publication lock created by pre-rename builds. Never created by this
+/// build; when one is already present it is recognised as a managed entry and
+/// also held, so an older build sharing the root is still excluded.
+const LEGACY_BACKUP_PUBLICATION_LOCK_FILE: &str = ".agentos-backup.lock";
 pub(crate) const BACKUP_MANIFEST_FILE: &str = "manifest.json";
 const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 const MAX_BACKUP_KEY_BYTES: u64 = 16 * 1024;
@@ -37,8 +58,76 @@ const BACKUP_AUTHENTICITY_FORMAT_VERSION: u32 = 1;
 const BACKUP_TRUST_FORMAT_VERSION: u32 = 1;
 pub const BACKUP_RECOVERY_ANCHOR_FORMAT_VERSION: u32 = 1;
 const BACKUP_SIGNATURE_ALGORITHM: &str = "ed25519";
-const BACKUP_SIGNING_DOMAIN_V1: &[u8] = b"AIAGENTOS-BACKUP-MANIFEST-V1\0";
-const BACKUP_SIGNING_DOMAIN_V2: &[u8] = b"AIAGENTOS-BACKUP-MANIFEST-V2\0";
+/// Signing domain of the current backup format.
+const BACKUP_SIGNING_DOMAIN_V3: &[u8] = b"STARLINGS-BACKUP-MANIFEST-V3\0";
+/// Signing domains of the pre-rename backup formats 1 and 2. Read
+/// compatibility only: each is used solely for a manifest that declares the
+/// matching format version, so a signature can never be checked under a
+/// domain other than the one its own (signed) format version dictates.
+const LEGACY_BACKUP_SIGNING_DOMAIN_V1: &[u8] = b"AIAGENTOS-BACKUP-MANIFEST-V1\0";
+const LEGACY_BACKUP_SIGNING_DOMAIN_V2: &[u8] = b"AIAGENTOS-BACKUP-MANIFEST-V2\0";
+
+/// Names that are fixed by a backup's format version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct BackupFormatNames {
+    database_file: &'static str,
+    signing_domain: &'static [u8],
+}
+
+/// The single mapping from a backup format version to its on-disk and signed
+/// identifiers. Unknown versions have no names and are rejected by callers.
+fn backup_format_names(format_version: u32) -> Option<BackupFormatNames> {
+    match format_version {
+        LEGACY_BACKUP_FORMAT_VERSION => Some(BackupFormatNames {
+            database_file: LEGACY_BACKUP_DATABASE_FILE,
+            signing_domain: LEGACY_BACKUP_SIGNING_DOMAIN_V1,
+        }),
+        LEGACY_BACKUP_FORMAT_VERSION_V2 => Some(BackupFormatNames {
+            database_file: LEGACY_BACKUP_DATABASE_FILE,
+            signing_domain: LEGACY_BACKUP_SIGNING_DOMAIN_V2,
+        }),
+        BACKUP_FORMAT_VERSION => Some(BackupFormatNames {
+            database_file: BACKUP_DATABASE_FILE,
+            signing_domain: BACKUP_SIGNING_DOMAIN_V3,
+        }),
+        _ => None,
+    }
+}
+
+/// Database filename a backup of `format_version` stores its snapshot under.
+pub(crate) fn backup_database_file_name(format_version: u32) -> Result<&'static str, ContextError> {
+    backup_format_names(format_version)
+        .map(|names| names.database_file)
+        .ok_or_else(|| {
+            storage_error(format!(
+                "unsupported backup format version {format_version}"
+            ))
+        })
+}
+
+/// Resolve the live database path inside `data_dir`.
+///
+/// New installations use [`DATABASE_FILE`]. A data directory written by a
+/// pre-rename build holds [`LEGACY_DATABASE_FILE`] instead; that file is used
+/// in place, with its own `-wal`/`-shm`, `.lock` and recovery companions,
+/// and is never moved or copied, because renaming a live WAL database is not
+/// atomic across its sidecars. The legacy name is chosen only when nothing
+/// exists under the current name. An interrupted corrupt-storage recovery
+/// leaves a journal but momentarily no database, so the journal counts as
+/// evidence of which name the directory uses.
+pub fn resolve_database_path(data_dir: &Path) -> PathBuf {
+    let present = |file_name: &str| {
+        let database = data_dir.join(file_name);
+        fs::symlink_metadata(&database).is_ok()
+            || fs::symlink_metadata(companion_path(&database, CORRUPT_RECOVERY_JOURNAL_SUFFIX))
+                .is_ok()
+    };
+    if !present(DATABASE_FILE) && present(LEGACY_DATABASE_FILE) {
+        data_dir.join(LEGACY_DATABASE_FILE)
+    } else {
+        data_dir.join(DATABASE_FILE)
+    }
+}
 const BACKUP_ENCRYPTION_FORMAT_VERSION: u32 = 1;
 const BACKUP_ENCRYPTION_ALGORITHM: &str = "sqlcipher-4";
 pub const PORTABLE_STORAGE_FORMAT_VERSION: u32 = 1;
@@ -190,6 +279,24 @@ impl BackupSigningKey {
     }
 
     fn sign_manifest(&self, manifest: &mut BackupManifest) -> Result<(), ContextError> {
+        // Formats 1 and 2 are read-only: this build never signs them.
+        if manifest.format_version != BACKUP_FORMAT_VERSION {
+            return Err(storage_error(format!(
+                "cannot sign backup format version {}; only version \
+                 {BACKUP_FORMAT_VERSION} is written",
+                manifest.format_version
+            )));
+        }
+        self.sign_manifest_in_declared_format(manifest)
+    }
+
+    /// Sign under the domain of whatever format the manifest declares.
+    /// Production code reaches this only through [`Self::sign_manifest`];
+    /// tests call it directly to build backups the way older builds did.
+    fn sign_manifest_in_declared_format(
+        &self,
+        manifest: &mut BackupManifest,
+    ) -> Result<(), ContextError> {
         if manifest.authenticity.is_some() {
             return Err(storage_error("backup manifest is already signed"));
         }
@@ -435,7 +542,7 @@ pub struct BackupRetentionReport {
 /// the purge and the SQLite deletion transaction.
 #[derive(Debug)]
 pub struct BackupErasureGuard {
-    _publication_lock: File,
+    _publication_lock: BackupPublicationLock,
     root: PathBuf,
     deleted: Vec<BackupRetentionEntry>,
 }
@@ -761,7 +868,7 @@ fn sha256_bytes(bytes: &[u8]) -> String {
     hex_encode(digest::digest(&SHA256, bytes).as_ref())
 }
 
-fn hex_encode(bytes: &[u8]) -> String {
+pub(crate) fn hex_encode(bytes: &[u8]) -> String {
     let mut encoded = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
         use std::fmt::Write as _;
@@ -770,7 +877,7 @@ fn hex_encode(bytes: &[u8]) -> String {
     encoded
 }
 
-fn hex_decode(value: &str) -> Option<Vec<u8>> {
+pub(crate) fn hex_decode(value: &str) -> Option<Vec<u8>> {
     if !value.len().is_multiple_of(2) || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return None;
     }
@@ -856,15 +963,17 @@ fn backup_signing_message(
         .map_err(|_| storage_error("backup signing-key fingerprint is too long"))?;
     let payload_len = u64::try_from(payload.len())
         .map_err(|_| storage_error("backup signing payload is too large"))?;
-    let signing_domain = match manifest.format_version {
-        LEGACY_BACKUP_FORMAT_VERSION => BACKUP_SIGNING_DOMAIN_V1,
-        BACKUP_FORMAT_VERSION => BACKUP_SIGNING_DOMAIN_V2,
-        version => {
-            return Err(storage_error(format!(
-                "cannot sign unsupported backup format version {version}"
-            )))
-        }
-    };
+    // The format version is part of the signed payload and alone selects the
+    // domain, so re-labelling a manifest as another format changes both and
+    // invalidates the signature. There is deliberately no fallback domain.
+    let signing_domain = backup_format_names(manifest.format_version)
+        .ok_or_else(|| {
+            storage_error(format!(
+                "cannot sign unsupported backup format version {}",
+                manifest.format_version
+            ))
+        })?
+        .signing_domain;
     let mut message = Vec::with_capacity(
         signing_domain.len() + key_id.len() + fingerprint.len() + payload.len() + 16,
     );
@@ -878,7 +987,7 @@ fn backup_signing_message(
     Ok(message)
 }
 
-fn read_bounded_regular_file(
+pub(crate) fn read_bounded_regular_file(
     path: &Path,
     label: &str,
     max_bytes: u64,
@@ -974,10 +1083,7 @@ fn validate_backup_recovery_anchor(anchor: &BackupRecoveryAnchor) -> Result<(), 
             anchor.format_version
         )));
     }
-    if !matches!(
-        anchor.backup_format_version,
-        LEGACY_BACKUP_FORMAT_VERSION | BACKUP_FORMAT_VERSION
-    ) {
+    if backup_format_names(anchor.backup_format_version).is_none() {
         return Err(storage_error(format!(
             "backup recovery anchor references unsupported backup format version {}",
             anchor.backup_format_version
@@ -1113,7 +1219,11 @@ pub fn load_independent_backup_recovery_anchor(
     load_backup_recovery_anchor(anchor_path)
 }
 
-fn write_new_owner_only_file(path: &Path, bytes: &[u8], label: &str) -> Result<(), ContextError> {
+pub(crate) fn write_new_owner_only_file(
+    path: &Path,
+    bytes: &[u8],
+    label: &str,
+) -> Result<(), ContextError> {
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -1384,8 +1494,45 @@ fn prepare_backup_root(root: &Path) -> Result<(), ContextError> {
     set_owner_only_directory(root)
 }
 
-fn acquire_backup_publication_lock(root: &Path) -> Result<File, ContextError> {
-    let publication_lock_path = root.join(".agentos-backup.lock");
+/// Held publication lock(s) of one backup root.
+#[derive(Debug)]
+struct BackupPublicationLock {
+    _current: File,
+    _legacy: Option<File>,
+}
+
+fn is_backup_publication_lock_name(name: &str) -> bool {
+    name == BACKUP_PUBLICATION_LOCK_FILE || name == LEGACY_BACKUP_PUBLICATION_LOCK_FILE
+}
+
+/// Take the backup root's publication lock.
+///
+/// The Starlings-named lock is always created and held. A root that was used
+/// by a pre-rename build also contains that build's lock file; it is held as
+/// well (never created), so an older binary still pointed at the same root
+/// cannot publish or expire backups concurrently.
+fn acquire_backup_publication_lock(root: &Path) -> Result<BackupPublicationLock, ContextError> {
+    let current =
+        open_and_lock_backup_publication_lock(&root.join(BACKUP_PUBLICATION_LOCK_FILE), true)?
+            .ok_or_else(|| storage_error("failed to open backup publication lock"))?;
+    let legacy = open_and_lock_backup_publication_lock(
+        &root.join(LEGACY_BACKUP_PUBLICATION_LOCK_FILE),
+        false,
+    )?;
+    Ok(BackupPublicationLock {
+        _current: current,
+        _legacy: legacy,
+    })
+}
+
+/// Open and exclusively lock one publication lock file. With `create` unset
+/// an absent file yields `Ok(None)`; every other condition is validated
+/// exactly as for the lock this build creates.
+fn open_and_lock_backup_publication_lock(
+    publication_lock_path: &Path,
+    create: bool,
+) -> Result<Option<File>, ContextError> {
+    let publication_lock_path = publication_lock_path.to_path_buf();
     match fs::symlink_metadata(&publication_lock_path) {
         Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
             return Err(storage_error(
@@ -1393,7 +1540,11 @@ fn acquire_backup_publication_lock(root: &Path) -> Result<File, ContextError> {
             ))
         }
         Ok(_) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            if !create {
+                return Ok(None);
+            }
+        }
         Err(error) => {
             return Err(storage_error(format!(
                 "failed to inspect backup publication lock: {error}"
@@ -1402,7 +1553,7 @@ fn acquire_backup_publication_lock(root: &Path) -> Result<File, ContextError> {
     }
     #[cfg(not(windows))]
     let opened = OpenOptions::new()
-        .create(true)
+        .create(create)
         .read(true)
         .write(true)
         .truncate(false)
@@ -1428,7 +1579,7 @@ fn acquire_backup_publication_lock(root: &Path) -> Result<File, ContextError> {
             "another backup publication or retention pass is active: {error}"
         ))
     })?;
-    Ok(publication_lock)
+    Ok(Some(publication_lock))
 }
 
 fn reject_existing_path(path: &Path, label: &str) -> Result<(), ContextError> {
@@ -1848,16 +1999,19 @@ fn sqlcipher_export_to_file(
     source
         .query_row(export_sql, [], |_| Ok(()))
         .map_err(|error| storage_error(format!("portable SQLCipher export failed: {error}")))?;
-    let attached = rusqlite::DatabaseName::Attached(database_name);
     source
-        .pragma_update(Some(attached), "application_id", metadata.application_id)
+        .pragma_update(
+            Some(database_name),
+            "application_id",
+            metadata.application_id,
+        )
         .map_err(|error| {
             storage_error(format!(
                 "failed to preserve portable storage application id: {error}"
             ))
         })?;
     source
-        .pragma_update(Some(attached), "user_version", metadata.schema_version)
+        .pragma_update(Some(database_name), "user_version", metadata.schema_version)
         .map_err(|error| {
             storage_error(format!(
                 "failed to preserve portable storage schema version: {error}"
@@ -1939,22 +2093,14 @@ fn encrypt_portable_payload(
         )
         .map_err(|error| storage_error(format!("portable SQLCipher import failed: {error}")))?;
     bridge
-        .pragma_update(
-            Some(rusqlite::DatabaseName::Attached("encrypted")),
-            "application_id",
-            metadata.application_id,
-        )
+        .pragma_update(Some("encrypted"), "application_id", metadata.application_id)
         .map_err(|error| {
             storage_error(format!(
                 "failed to preserve imported storage application id: {error}"
             ))
         })?;
     bridge
-        .pragma_update(
-            Some(rusqlite::DatabaseName::Attached("encrypted")),
-            "user_version",
-            metadata.schema_version,
-        )
+        .pragma_update(Some("encrypted"), "user_version", metadata.schema_version)
         .map_err(|error| {
             storage_error(format!(
                 "failed to preserve imported storage schema version: {error}"
@@ -2174,24 +2320,23 @@ fn verify_backup_internal(
     require_real_directory(backup_dir, "backup")?;
     let manifest_path = backup_dir.join(BACKUP_MANIFEST_FILE);
     let manifest = read_manifest(&manifest_path)?;
-    if !matches!(
-        manifest.format_version,
-        LEGACY_BACKUP_FORMAT_VERSION | BACKUP_FORMAT_VERSION
-    ) {
+    let Some(format_names) = backup_format_names(manifest.format_version) else {
         return Err(storage_error(format!(
-            "unsupported backup format version {}, expected {} or {BACKUP_FORMAT_VERSION}",
-            manifest.format_version, LEGACY_BACKUP_FORMAT_VERSION
+            "unsupported backup format version {}, expected {}, {} or {BACKUP_FORMAT_VERSION}",
+            manifest.format_version, LEGACY_BACKUP_FORMAT_VERSION, LEGACY_BACKUP_FORMAT_VERSION_V2
         )));
-    }
+    };
     if manifest.format_version == LEGACY_BACKUP_FORMAT_VERSION && manifest.encryption.is_some() {
         return Err(storage_error(
             "legacy backup format cannot declare storage encryption",
         ));
     }
-    if manifest.database_file != BACKUP_DATABASE_FILE {
+    // Each format has exactly one database filename; a manifest cannot pair
+    // one format's version with another format's filename.
+    if manifest.database_file != format_names.database_file {
         return Err(storage_error(format!(
-            "backup database filename {:?} is not supported",
-            manifest.database_file
+            "backup database filename {:?} is not supported by backup format version {}",
+            manifest.database_file, manifest.format_version
         )));
     }
     if uuid::Uuid::parse_str(&manifest.installation_id).is_err() {
@@ -2228,7 +2373,7 @@ fn verify_backup_internal(
         (None, None) => {}
     }
 
-    let database_path = backup_dir.join(BACKUP_DATABASE_FILE);
+    let database_path = backup_dir.join(format_names.database_file);
     let byte_count = require_regular_file(&database_path, "backup database")?;
     if byte_count != manifest.byte_count {
         return Err(storage_error(format!(
@@ -2383,7 +2528,15 @@ fn bounded_entry_name(entry: &fs::DirEntry) -> String {
     }
 }
 
-fn require_removable_backup_contents(backup_dir: &Path) -> Result<(), ContextError> {
+fn require_removable_backup_contents(
+    backup_dir: &Path,
+    manifest: &BackupManifest,
+) -> Result<(), ContextError> {
+    // The verified manifest's format fixes the only database filename (and
+    // therefore the only SQLite sidecar names) this backup may contain.
+    let database_file = backup_database_file_name(manifest.format_version)?;
+    let shm_file = format!("{database_file}-shm");
+    let wal_file = format!("{database_file}-wal");
     let mut found_database = false;
     let mut found_manifest = false;
     for entry in fs::read_dir(backup_dir).map_err(|error| {
@@ -2410,13 +2563,13 @@ fn require_removable_backup_contents(backup_dir: &Path) -> Result<(), ContextErr
             ));
         }
         match entry.file_name().to_str() {
-            Some(BACKUP_DATABASE_FILE) => found_database = true,
+            Some(name) if name == database_file => found_database = true,
             // SQLite may leave an empty shared-memory index after read-only
             // verification of a WAL-mode database. It is a known sidecar, not
             // user-controlled backup content.
-            Some(BACKUP_DATABASE_SHM_FILE) => {}
-            Some(BACKUP_DATABASE_WAL_FILE) if metadata.len() == 0 => {}
-            Some(BACKUP_DATABASE_WAL_FILE) => {
+            Some(name) if name == shm_file => {}
+            Some(name) if name == wal_file && metadata.len() == 0 => {}
+            Some(name) if name == wal_file => {
                 return Err(storage_error(
                     "backup has a non-empty WAL and cannot be expired automatically",
                 ))
@@ -2447,7 +2600,8 @@ fn delete_verified_backup(
     validate_backup_name(&entry.name)?;
     let backup_dir = backup_root.join(&entry.name);
     require_real_directory(&backup_dir, "backup selected for expiration")?;
-    require_removable_backup_contents(&backup_dir)?;
+    let database_file = backup_database_file_name(expected_manifest.format_version)?;
+    require_removable_backup_contents(&backup_dir, expected_manifest)?;
     let tombstone = backup_root.join(format!(".{}.{}.deleting", entry.name, uuid::Uuid::new_v4()));
     reject_existing_path(&tombstone, "backup deletion staging directory")?;
     rename_durable(&backup_dir, &tombstone).map_err(|error| {
@@ -2466,17 +2620,17 @@ fn delete_verified_backup(
             tombstone.display()
         )));
     }
-    require_removable_backup_contents(&tombstone)?;
+    require_removable_backup_contents(&tombstone, &staged_manifest)?;
 
     let deletion = (|| {
-        fs::remove_file(tombstone.join(BACKUP_DATABASE_FILE)).map_err(|error| {
+        fs::remove_file(tombstone.join(database_file)).map_err(|error| {
             storage_error(format!(
                 "failed to remove expired backup database {}: {error}",
                 entry.name
             ))
         })?;
-        remove_if_exists(&tombstone.join(BACKUP_DATABASE_SHM_FILE))?;
-        remove_if_exists(&tombstone.join(BACKUP_DATABASE_WAL_FILE))?;
+        remove_if_exists(&tombstone.join(format!("{database_file}-shm")))?;
+        remove_if_exists(&tombstone.join(format!("{database_file}-wal")))?;
         fs::remove_file(tombstone.join(BACKUP_MANIFEST_FILE)).map_err(|error| {
             storage_error(format!(
                 "failed to remove expired backup manifest {}: {error}",
@@ -2714,7 +2868,7 @@ impl SqliteContextManager {
                 )));
             }
             let name = bounded_entry_name(&entry);
-            if name == ".agentos-backup.lock"
+            if is_backup_publication_lock_name(&name)
                 || name.starts_with('.')
                 || validate_backup_name(&name).is_err()
             {
@@ -2775,7 +2929,7 @@ impl SqliteContextManager {
                 });
                 continue;
             }
-            if let Err(error) = require_removable_backup_contents(&entry.path()) {
+            if let Err(error) = require_removable_backup_contents(&entry.path(), &manifest) {
                 skipped.push(BackupRetentionIssue {
                     name,
                     reason: error.to_string(),
@@ -2890,7 +3044,7 @@ impl SqliteContextManager {
                 )));
             }
             let name = bounded_entry_name(&entry);
-            if name == ".agentos-backup.lock" {
+            if is_backup_publication_lock_name(&name) {
                 continue;
             }
             validate_backup_name(&name).map_err(|_| {
@@ -2932,7 +3086,7 @@ impl SqliteContextManager {
                     "managed backup {name:?} belongs to a different installation; erasure is refused"
                 )));
             }
-            require_removable_backup_contents(&entry.path()).map_err(|error| {
+            require_removable_backup_contents(&entry.path(), &manifest).map_err(|error| {
                 storage_error(format!(
                     "managed backup {name:?} cannot be removed safely: {error}"
                 ))
@@ -2965,7 +3119,7 @@ impl SqliteContextManager {
                     "failed to verify managed backup root after erasure purge: {error}"
                 ))
             })?;
-            if bounded_entry_name(&entry) != ".agentos-backup.lock" {
+            if !is_backup_publication_lock_name(&bounded_entry_name(&entry)) {
                 return Err(storage_error(
                     "managed backup root changed during erasure purge",
                 ));
@@ -3213,7 +3367,7 @@ fn recover_backup_from_config_internal(
             "disaster recovery requires an absolute configured data_dir",
         ));
     }
-    let destination_database = config.data_dir.join(BACKUP_DATABASE_FILE);
+    let destination_database = resolve_database_path(&config.data_dir);
     let storage_key = config
         .storage_encryption
         .key_path
@@ -3261,7 +3415,7 @@ fn qualify_recovered_database(
 /// preserving every original SQLite file for forensic custody.
 ///
 /// This deliberately does not weaken [`restore_backup`]. The destination must
-/// exist, must fail complete AIagentOS database verification, and must be
+/// exist, must fail complete Starlings database verification, and must be
 /// offline. The caller supplies the expected installation UUID independently
 /// so a signed backup from another installation cannot be substituted merely
 /// because corruption made the local identity unreadable.
@@ -3315,7 +3469,7 @@ fn recover_corrupt_storage_from_config_internal(
     }
     uuid::Uuid::parse_str(expected_installation_id)
         .map_err(|_| storage_error("expected installation id must be a UUID"))?;
-    let destination = config.data_dir.join(BACKUP_DATABASE_FILE);
+    let destination = resolve_database_path(&config.data_dir);
     let parent = destination
         .parent()
         .ok_or_else(|| storage_error("recovery destination must have a parent directory"))?;
@@ -3473,7 +3627,10 @@ fn recover_corrupt_storage_from_config_internal(
             if optional_regular_file_exists(&stage, "corrupt recovery staging database")? {
                 verify_recovery_candidate(&stage, &manifest, storage_key.as_ref())?;
             } else {
-                copy_to_new_file(&backup_dir.join(BACKUP_DATABASE_FILE), &stage)?;
+                copy_to_new_file(
+                    &backup_dir.join(backup_database_file_name(manifest.format_version)?),
+                    &stage,
+                )?;
                 verify_recovery_candidate(&stage, &manifest, storage_key.as_ref())?;
             }
             rename_durable(&stage, &destination).map_err(|error| {
@@ -3955,7 +4112,10 @@ fn restore_backup_internal<T>(
     );
     reject_existing_path(&stage, "restore staging file")?;
     let mut stage_guard = StagingFile::new(stage.clone());
-    copy_to_new_file(&backup_dir.join(BACKUP_DATABASE_FILE), &stage)?;
+    copy_to_new_file(
+        &backup_dir.join(backup_database_file_name(manifest.format_version)?),
+        &stage,
+    )?;
     let stage_result = (|| {
         let (_connection, metadata) = open_verified_database(&stage, storage_key)?;
         if metadata.installation_id != manifest.installation_id {
@@ -4149,8 +4309,100 @@ fn sync_directory(_path: &Path) -> Result<(), ContextError> {
     Err(storage_error("storage directory durability is unsupported"))
 }
 
+/// Test-only builders for data shaped exactly as pre-rename builds wrote it.
+/// The legacy literals are spelled out here on purpose, independently of the
+/// production constants, so the tests pin the bytes old data really contains.
+#[cfg(test)]
+pub(crate) mod pre_rename_fixtures {
+    use super::*;
+
+    /// Exact bytes a backup signature covers, laid out independently of the
+    /// production code so the tests pin the domain literals themselves.
+    pub(crate) fn signing_message_with_domain(
+        domain: &[u8],
+        manifest: &BackupManifest,
+        signer: &BackupSigningKey,
+    ) -> Vec<u8> {
+        let fingerprint = sha256_bytes(signer.key_pair.public_key().as_ref());
+        let mut unsigned = manifest.clone();
+        unsigned.authenticity = None;
+        let payload = serde_json::to_vec(&unsigned).unwrap();
+        let mut message = domain.to_vec();
+        message.extend_from_slice(&(signer.key_id.len() as u32).to_be_bytes());
+        message.extend_from_slice(signer.key_id.as_bytes());
+        message.extend_from_slice(&(fingerprint.len() as u32).to_be_bytes());
+        message.extend_from_slice(fingerprint.as_bytes());
+        message.extend_from_slice(&(payload.len() as u64).to_be_bytes());
+        message.extend_from_slice(&payload);
+        message
+    }
+
+    pub(crate) fn sign_with_domain(
+        domain: &[u8],
+        manifest: &mut BackupManifest,
+        signer: &BackupSigningKey,
+    ) {
+        manifest.authenticity = None;
+        let message = signing_message_with_domain(domain, manifest, signer);
+        manifest.authenticity = Some(BackupAuthenticity {
+            format_version: BACKUP_AUTHENTICITY_FORMAT_VERSION,
+            algorithm: BACKUP_SIGNATURE_ALGORITHM.into(),
+            key_id: signer.key_id.clone(),
+            public_key_sha256: sha256_bytes(signer.key_pair.public_key().as_ref()),
+            signature_hex: hex_encode(signer.key_pair.sign(&message).as_ref()),
+        });
+    }
+
+    pub(crate) fn overwrite_manifest(backup_dir: &Path, manifest: &BackupManifest) {
+        fs::write(
+            backup_dir.join(BACKUP_MANIFEST_FILE),
+            serde_json::to_vec_pretty(manifest).unwrap(),
+        )
+        .unwrap();
+    }
+
+    /// Turn a freshly published backup into the exact shape a pre-rename
+    /// build wrote: the `agent_os.db` snapshot name, format version 1 or 2,
+    /// the `AIAGENTOS-…` signing domain, and that build's lock file in the
+    /// backup root.
+    pub(crate) fn rewrite_as_pre_rename_backup(
+        backup_dir: &Path,
+        format_version: u32,
+        signer: Option<&BackupSigningKey>,
+    ) -> BackupManifest {
+        let domain: &[u8] = match format_version {
+            1 => b"AIAGENTOS-BACKUP-MANIFEST-V1\0",
+            2 => b"AIAGENTOS-BACKUP-MANIFEST-V2\0",
+            other => panic!("format {other} was never written by a pre-rename build"),
+        };
+        let mut manifest = read_manifest(&backup_dir.join(BACKUP_MANIFEST_FILE)).unwrap();
+        // SQLite can leave (empty) sidecars next to a verified snapshot; an
+        // older build left them under its own database name.
+        for suffix in ["", "-shm", "-wal"] {
+            let current = backup_dir.join(format!("starlings.db{suffix}"));
+            if current.exists() {
+                fs::rename(current, backup_dir.join(format!("agent_os.db{suffix}"))).unwrap();
+            }
+        }
+        manifest.format_version = format_version;
+        manifest.database_file = "agent_os.db".into();
+        manifest.authenticity = None;
+        if let Some(signer) = signer {
+            sign_with_domain(domain, &mut manifest, signer);
+        }
+        overwrite_manifest(backup_dir, &manifest);
+        let legacy_lock = backup_dir.parent().unwrap().join(".agentos-backup.lock");
+        if !legacy_lock.exists() {
+            fs::write(&legacy_lock, b"").unwrap();
+            set_owner_only_file(&legacy_lock).unwrap();
+        }
+        manifest
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::pre_rename_fixtures::*;
     use super::*;
     #[cfg(windows)]
     fn symlink(source: impl AsRef<Path>, destination: impl AsRef<Path>) -> std::io::Result<()> {
@@ -4172,7 +4424,7 @@ mod tests {
     impl TestDirectory {
         fn new(label: &str) -> Self {
             let path = std::env::temp_dir().join(format!(
-                "aiagentos-storage-{label}-{}",
+                "starlings-storage-{label}-{}",
                 uuid::Uuid::new_v4()
             ));
             create_private_directory(&path).unwrap();
@@ -4263,6 +4515,511 @@ mod tests {
         }
     }
 
+    fn entry_names(directory: &Path) -> Vec<String> {
+        let mut names = fs::read_dir(directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        names.sort();
+        names
+    }
+
+    /// Backup directory contents, asserting that anything besides the
+    /// manifest is the named database or one of its own SQLite sidecars.
+    fn database_and_manifest_names(backup_dir: &Path) -> Vec<String> {
+        let names = entry_names(backup_dir);
+        let database = names
+            .iter()
+            .find(|name| name.ends_with(".db"))
+            .expect("backup contains a database")
+            .clone();
+        names
+            .into_iter()
+            .filter(|name| {
+                let sidecar =
+                    *name == format!("{database}-shm") || *name == format!("{database}-wal");
+                assert!(
+                    sidecar || *name == database || name == "manifest.json",
+                    "unexpected backup entry {name}"
+                );
+                !sidecar
+            })
+            .collect()
+    }
+
+    #[test]
+    fn new_backups_are_written_with_starlings_names_only() {
+        let directory = TestDirectory::new("starlings-names");
+        let manager = SqliteContextManager::new(&directory.path.join("source.db")).unwrap();
+        seed(&manager, "name-proof", "present");
+        let (signer, _) = BackupSigningKey::generate("rename-signer").unwrap();
+        let root = directory.path.join("backups");
+        let manifest = manager
+            .create_signed_backup(&root, "current", &signer)
+            .unwrap();
+
+        assert_eq!(manifest.format_version, 3);
+        assert_eq!(manifest.database_file, "starlings.db");
+        assert_eq!(
+            entry_names(&root),
+            [".starlings-backup.lock", "current"],
+            "only the Starlings lock is created in a fresh backup root"
+        );
+        assert_eq!(
+            database_and_manifest_names(&root.join("current")),
+            ["manifest.json", "starlings.db"]
+        );
+        let on_disk = fs::read_to_string(root.join("current/manifest.json")).unwrap();
+        assert!(!on_disk.to_ascii_lowercase().contains("agent_os"));
+        assert!(!on_disk.to_ascii_lowercase().contains("agentos"));
+
+        // The signature covers exactly the Starlings domain.
+        let authenticity = manifest.authenticity.as_ref().unwrap();
+        let signature = hex_decode(&authenticity.signature_hex).unwrap();
+        let public_key = signer.key_pair.public_key().as_ref().to_vec();
+        let verifies_under = |domain: &[u8]| {
+            signature::UnparsedPublicKey::new(&signature::ED25519, &public_key)
+                .verify(
+                    &signing_message_with_domain(domain, &manifest, &signer),
+                    &signature,
+                )
+                .is_ok()
+        };
+        assert!(verifies_under(b"STARLINGS-BACKUP-MANIFEST-V3\0"));
+        assert!(!verifies_under(b"AIAGENTOS-BACKUP-MANIFEST-V2\0"));
+        assert!(!verifies_under(b"AIAGENTOS-BACKUP-MANIFEST-V1\0"));
+        assert_eq!(
+            verify_backup_authenticity(&root.join("current"), &signer.trust_root()).unwrap(),
+            manifest
+        );
+
+        // The pre-rename formats are read-only.
+        for legacy_version in [1, 2] {
+            let mut legacy = manifest.clone();
+            legacy.authenticity = None;
+            legacy.format_version = legacy_version;
+            legacy.database_file = "agent_os.db".into();
+            assert!(signer
+                .sign_manifest(&mut legacy)
+                .unwrap_err()
+                .to_string()
+                .contains("cannot sign backup format version"));
+        }
+    }
+
+    #[test]
+    fn pre_rename_backups_still_verify_anchor_restore_and_expire() {
+        for format_version in [1_u32, 2] {
+            let directory = TestDirectory::new(&format!("pre-rename-v{format_version}"));
+            let manager = SqliteContextManager::new(&directory.path.join("source.db")).unwrap();
+            seed(&manager, "legacy-proof", "survived");
+            let (signer, _) = BackupSigningKey::generate("pre-rename-signer").unwrap();
+            let root = directory.path.join("backups");
+            manager.create_backup(&root, "old_build").unwrap();
+            let backup_dir = root.join("old_build");
+            // Model a root that only an older build ever touched.
+            fs::remove_file(root.join(".starlings-backup.lock")).unwrap();
+            let manifest = rewrite_as_pre_rename_backup(&backup_dir, format_version, Some(&signer));
+            assert_eq!(
+                database_and_manifest_names(&backup_dir),
+                ["agent_os.db", "manifest.json"]
+            );
+            assert_eq!(entry_names(&root), [".agentos-backup.lock", "old_build"]);
+
+            assert_eq!(verify_backup(&backup_dir).unwrap(), manifest);
+            assert_eq!(
+                verify_backup_authenticity(&backup_dir, &signer.trust_root()).unwrap(),
+                manifest
+            );
+
+            let anchor_path = directory.path.join("anchors/old_build.json");
+            create_private_directory(anchor_path.parent().unwrap()).unwrap();
+            let anchor = generate_backup_recovery_anchor(
+                &backup_dir,
+                None,
+                &signer.trust_root(),
+                &anchor_path,
+            )
+            .unwrap();
+            assert_eq!(anchor.backup_format_version, format_version);
+
+            // Restoring onto a fresh host writes the Starlings database name.
+            let data_dir = directory.path.join("fresh-host");
+            let report = recover_backup_from_config_with_anchor(
+                &backup_dir,
+                &recovery_config(&data_dir),
+                &signer.trust_root(),
+                &anchor,
+            )
+            .unwrap();
+            assert!(!report.restore.replaced_existing);
+            assert_eq!(
+                value(&data_dir.join("starlings.db"), "legacy-proof").as_deref(),
+                Some("survived")
+            );
+            assert!(!data_dir.join("agent_os.db").exists());
+
+            // Retention recognises the old lock file and the old snapshot
+            // name (plus the sidecar names derived from it) and expires it.
+            create_backup_after_inherited_test_lock_drains(&manager, &root, "new_build");
+            let mut aged = read_manifest(&backup_dir.join(BACKUP_MANIFEST_FILE)).unwrap();
+            aged.created_at = (Utc::now() - chrono::Duration::hours(8)).to_rfc3339();
+            aged.authenticity = None;
+            overwrite_manifest(&backup_dir, &aged);
+            for sidecar in ["agent_os.db-shm", "agent_os.db-wal"] {
+                if !backup_dir.join(sidecar).exists() {
+                    fs::write(backup_dir.join(sidecar), b"").unwrap();
+                }
+            }
+            let applied = apply_backup_retention_after_inherited_test_lock_drains(
+                &manager,
+                &root,
+                BackupRetentionPolicy {
+                    keep_latest: 1,
+                    max_age_seconds: 60 * 60,
+                },
+                false,
+            );
+            assert!(applied.skipped.is_empty(), "{applied:#?}");
+            assert_eq!(
+                applied
+                    .deleted
+                    .iter()
+                    .map(|entry| entry.name.as_str())
+                    .collect::<Vec<_>>(),
+                ["old_build"]
+            );
+            assert_eq!(
+                entry_names(&root),
+                [
+                    ".agentos-backup.lock",
+                    ".starlings-backup.lock",
+                    "new_build"
+                ]
+            );
+            assert_eq!(
+                database_and_manifest_names(&root.join("new_build")),
+                ["manifest.json", "starlings.db"]
+            );
+
+            // Erasure accepts a root that still contains the old lock file.
+            create_backup_after_inherited_test_lock_drains(&manager, &root, "old_again");
+            rewrite_as_pre_rename_backup(&root.join("old_again"), format_version, None);
+            let guard = {
+                let deadline = std::time::Instant::now() + Duration::from_secs(2);
+                loop {
+                    match manager.begin_managed_backup_erasure(&root) {
+                        Ok(guard) => break guard,
+                        Err(error)
+                            if error.to_string().contains("another backup publication")
+                                && std::time::Instant::now() < deadline =>
+                        {
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                        Err(error) => panic!("managed erasure setup never became idle: {error}"),
+                    }
+                }
+            };
+            assert_eq!(guard.deleted_count(), 2);
+            drop(guard);
+            assert_eq!(
+                entry_names(&root),
+                [".agentos-backup.lock", ".starlings-backup.lock"]
+            );
+        }
+    }
+
+    #[test]
+    fn backup_formats_cannot_be_relabelled_or_mix_names() {
+        let directory = TestDirectory::new("relabel");
+        let manager = SqliteContextManager::new(&directory.path.join("source.db")).unwrap();
+        let (signer, _) = BackupSigningKey::generate("relabel-signer").unwrap();
+        let trust = signer.trust_root();
+        let root = directory.path.join("backups");
+
+        // A current backup presented as format 2, with and without also
+        // renaming its snapshot to the name format 2 requires.
+        let current = manager
+            .create_signed_backup(&root, "current", &signer)
+            .unwrap();
+        let current_dir = root.join("current");
+        let mut as_legacy = current.clone();
+        as_legacy.format_version = 2;
+        overwrite_manifest(&current_dir, &as_legacy);
+        assert!(verify_backup(&current_dir)
+            .unwrap_err()
+            .to_string()
+            .contains("not supported by backup format version 2"));
+        as_legacy.database_file = "agent_os.db".into();
+        overwrite_manifest(&current_dir, &as_legacy);
+        fs::rename(
+            current_dir.join("starlings.db"),
+            current_dir.join("agent_os.db"),
+        )
+        .unwrap();
+        // Unauthenticated integrity still holds (the bytes are intact)...
+        assert_eq!(verify_backup(&current_dir).unwrap(), as_legacy);
+        // ...but the signature does not carry over to the other format.
+        assert!(verify_backup_authenticity(&current_dir, &trust)
+            .unwrap_err()
+            .to_string()
+            .contains("signature is invalid"));
+
+        // A pre-rename format 2 backup presented as the current format.
+        create_backup_after_inherited_test_lock_drains(&manager, &root, "legacy");
+        let legacy_dir = root.join("legacy");
+        let legacy = rewrite_as_pre_rename_backup(&legacy_dir, 2, Some(&signer));
+        assert_eq!(
+            verify_backup_authenticity(&legacy_dir, &trust).unwrap(),
+            legacy
+        );
+        let mut as_current = legacy.clone();
+        as_current.format_version = 3;
+        overwrite_manifest(&legacy_dir, &as_current);
+        assert!(verify_backup(&legacy_dir)
+            .unwrap_err()
+            .to_string()
+            .contains("not supported by backup format version 3"));
+        as_current.database_file = "starlings.db".into();
+        overwrite_manifest(&legacy_dir, &as_current);
+        fs::rename(
+            legacy_dir.join("agent_os.db"),
+            legacy_dir.join("starlings.db"),
+        )
+        .unwrap();
+        assert!(verify_backup_authenticity(&legacy_dir, &trust)
+            .unwrap_err()
+            .to_string()
+            .contains("signature is invalid"));
+
+        // A valid signature under one format's domain is never accepted for
+        // a manifest declaring another format: there is no fallback domain.
+        let mut legacy_domain_on_current = as_current.clone();
+        sign_with_domain(
+            b"AIAGENTOS-BACKUP-MANIFEST-V2\0",
+            &mut legacy_domain_on_current,
+            &signer,
+        );
+        overwrite_manifest(&legacy_dir, &legacy_domain_on_current);
+        assert!(verify_backup_authenticity(&legacy_dir, &trust)
+            .unwrap_err()
+            .to_string()
+            .contains("signature is invalid"));
+        fs::rename(
+            legacy_dir.join("starlings.db"),
+            legacy_dir.join("agent_os.db"),
+        )
+        .unwrap();
+        for (declared_version, wrong_domain) in [
+            (2_u32, &b"STARLINGS-BACKUP-MANIFEST-V3\0"[..]),
+            (2, b"AIAGENTOS-BACKUP-MANIFEST-V1\0"),
+            (1, b"AIAGENTOS-BACKUP-MANIFEST-V2\0"),
+            (1, b"STARLINGS-BACKUP-MANIFEST-V3\0"),
+        ] {
+            let mut wrong = legacy.clone();
+            wrong.format_version = declared_version;
+            sign_with_domain(wrong_domain, &mut wrong, &signer);
+            overwrite_manifest(&legacy_dir, &wrong);
+            assert!(
+                verify_backup_authenticity(&legacy_dir, &trust)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("signature is invalid"),
+                "format {declared_version}"
+            );
+        }
+
+        // The anchor pins the format too.
+        overwrite_manifest(&legacy_dir, &legacy);
+        let anchor_path = directory.path.join("legacy-anchor.json");
+        let anchor =
+            generate_backup_recovery_anchor(&legacy_dir, None, &trust, &anchor_path).unwrap();
+        let mut relabelled_anchor = anchor.clone();
+        relabelled_anchor.backup_format_version = 3;
+        assert!(
+            verify_backup_with_recovery_anchor(&legacy_dir, None, &trust, &relabelled_anchor)
+                .is_err()
+        );
+        let mut unknown_anchor = anchor;
+        unknown_anchor.backup_format_version = 4;
+        assert!(validate_backup_recovery_anchor(&unknown_anchor).is_err());
+    }
+
+    #[test]
+    fn publication_lock_left_by_a_pre_rename_build_still_excludes_this_build() {
+        let directory = TestDirectory::new("legacy-lock");
+        let manager = SqliteContextManager::new(&directory.path.join("source.db")).unwrap();
+        let root = directory.path.join("backups");
+        create_private_directory(&root).unwrap();
+        // An older binary pointed at the same root holds its own lock name.
+        let older_build_lock = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(root.join(".agentos-backup.lock"))
+            .unwrap();
+        older_build_lock.try_lock().unwrap();
+        assert!(manager
+            .create_backup(&root, "racing")
+            .unwrap_err()
+            .to_string()
+            .contains("another backup publication"));
+        assert!(!root.join("racing").exists());
+        older_build_lock.unlock().unwrap();
+        drop(older_build_lock);
+        create_backup_after_inherited_test_lock_drains(&manager, &root, "after");
+        assert!(root.join("after/starlings.db").exists());
+    }
+
+    #[test]
+    fn database_path_prefers_starlings_and_uses_a_pre_rename_file_in_place() {
+        let directory = TestDirectory::new("database-path");
+        let fresh = directory.path.join("fresh");
+        create_private_directory(&fresh).unwrap();
+        assert_eq!(resolve_database_path(&fresh), fresh.join("starlings.db"));
+        // A directory that does not exist yet is a new installation.
+        assert_eq!(
+            resolve_database_path(&directory.path.join("absent")),
+            directory.path.join("absent/starlings.db")
+        );
+
+        let legacy = directory.path.join("legacy");
+        create_private_directory(&legacy).unwrap();
+        fs::write(legacy.join("agent_os.db"), b"pre-rename database").unwrap();
+        assert_eq!(resolve_database_path(&legacy), legacy.join("agent_os.db"));
+        // Once a Starlings database exists it wins and the old file is ignored.
+        fs::write(legacy.join("starlings.db"), b"current database").unwrap();
+        assert_eq!(resolve_database_path(&legacy), legacy.join("starlings.db"));
+        assert_eq!(
+            fs::read(legacy.join("agent_os.db")).unwrap(),
+            b"pre-rename database",
+            "resolution never moves, copies or rewrites the old file"
+        );
+
+        // Mid corrupt-recovery the database is briefly absent; the journal
+        // keeps the directory on the name it was using.
+        let interrupted = directory.path.join("interrupted");
+        create_private_directory(&interrupted).unwrap();
+        fs::write(interrupted.join("agent_os.db.corrupt-recovery.json"), b"{}").unwrap();
+        assert_eq!(
+            resolve_database_path(&interrupted),
+            interrupted.join("agent_os.db")
+        );
+        fs::write(
+            interrupted.join("starlings.db.corrupt-recovery.json"),
+            b"{}",
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_database_path(&interrupted),
+            interrupted.join("starlings.db")
+        );
+    }
+
+    #[test]
+    fn kernel_boots_a_pre_rename_data_directory_in_place_and_new_ones_as_starlings() {
+        let directory = TestDirectory::new("legacy-data-dir");
+
+        // A data directory written by an older build: only `agent_os.db`.
+        let legacy_dir = directory.path.join("legacy");
+        create_private_directory(&legacy_dir).unwrap();
+        let installation_id = {
+            let old_build =
+                crate::AgentKernelImpl::with_db_path(&legacy_dir.join("agent_os.db")).unwrap();
+            seed(&old_build.context_manager, "pre-rename", "kept");
+            let connection = old_build.context_manager.conn.lock().unwrap();
+            let metadata = crate::schema::read_storage_metadata(&connection).unwrap();
+            metadata.installation_id
+        };
+        fs::remove_file(legacy_dir.join("agent_os.db.lock")).unwrap();
+        {
+            let kernel =
+                crate::AgentKernelImpl::from_config(&recovery_config(&legacy_dir)).unwrap();
+            assert_eq!(
+                crate::schema::read_storage_metadata(&kernel.context_manager.conn.lock().unwrap())
+                    .unwrap()
+                    .installation_id,
+                installation_id,
+                "the existing database was opened, not replaced"
+            );
+            seed(&kernel.context_manager, "post-rename", "written-in-place");
+            assert!(legacy_dir.join("agent_os.db.lock").exists());
+        }
+        assert!(
+            entry_names(&legacy_dir)
+                .iter()
+                .all(|name| name.starts_with("agent_os.db")),
+            "{:?}",
+            entry_names(&legacy_dir)
+        );
+        assert_eq!(
+            value(&legacy_dir.join("agent_os.db"), "pre-rename").as_deref(),
+            Some("kept")
+        );
+        assert_eq!(
+            value(&legacy_dir.join("agent_os.db"), "post-rename").as_deref(),
+            Some("written-in-place")
+        );
+
+        // A new installation never creates the old name.
+        let fresh_dir = directory.path.join("fresh");
+        drop(crate::AgentKernelImpl::from_config(&recovery_config(&fresh_dir)).unwrap());
+        assert!(fresh_dir.join("starlings.db").exists());
+        assert!(
+            entry_names(&fresh_dir)
+                .iter()
+                .all(|name| name.starts_with("starlings.db")),
+            "{:?}",
+            entry_names(&fresh_dir)
+        );
+    }
+
+    #[test]
+    fn corrupt_recovery_repairs_a_pre_rename_data_directory_in_place() {
+        let directory = TestDirectory::new("corrupt-recovery-legacy-dir");
+        let source_manager = SqliteContextManager::new(&directory.path.join("source.db")).unwrap();
+        seed(&source_manager, "recovery-proof", "survived");
+        let (signer, _) = BackupSigningKey::generate("legacy-dir-recovery").unwrap();
+        let backup_root = directory.path.join("backups");
+        source_manager
+            .create_signed_backup(&backup_root, "qualified", &signer)
+            .unwrap();
+        drop(source_manager);
+        // The backup itself also predates the rename.
+        let manifest =
+            rewrite_as_pre_rename_backup(&backup_root.join("qualified"), 2, Some(&signer));
+
+        let data_dir = directory.path.join("data");
+        create_private_directory(&data_dir).unwrap();
+        let destination = data_dir.join("agent_os.db");
+        fs::write(&destination, b"corrupt database evidence").unwrap();
+
+        let report = recover_corrupt_storage_from_config(
+            &backup_root.join("qualified"),
+            &recovery_config(&data_dir),
+            &signer.trust_root(),
+            &manifest.installation_id,
+        )
+        .unwrap();
+        assert_eq!(report.database_path, destination);
+        let quarantine_name = report
+            .quarantine_dir
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        assert!(
+            quarantine_name.starts_with(".agent_os.db.corrupt-recovery-"),
+            "{quarantine_name}"
+        );
+        assert_eq!(
+            value(&destination, "recovery-proof").as_deref(),
+            Some("survived")
+        );
+        assert!(!data_dir.join("starlings.db").exists());
+    }
+
     #[test]
     fn online_backup_includes_wal_state_and_verifies() {
         let directory = TestDirectory::new("online");
@@ -4289,15 +5046,10 @@ mod tests {
         let manager = SqliteContextManager::new(&database).unwrap();
         let backup_root = directory.path.join("backups");
         let backup_dir = backup_root.join("legacy_001");
-        let mut manifest = manager.create_backup(&backup_root, "legacy_001").unwrap();
-        manifest.format_version = LEGACY_BACKUP_FORMAT_VERSION;
+        manager.create_backup(&backup_root, "legacy_001").unwrap();
         let (signer, _) = BackupSigningKey::generate("legacy-signer").unwrap();
-        signer.sign_manifest(&mut manifest).unwrap();
-        fs::write(
-            backup_dir.join(BACKUP_MANIFEST_FILE),
-            serde_json::to_vec_pretty(&manifest).unwrap(),
-        )
-        .unwrap();
+        let mut manifest =
+            rewrite_as_pre_rename_backup(&backup_dir, LEGACY_BACKUP_FORMAT_VERSION, Some(&signer));
         assert_eq!(
             verify_backup_authenticity(&backup_dir, &signer.trust_root()).unwrap(),
             manifest
@@ -4385,7 +5137,7 @@ mod tests {
         assert!(retention.skipped.is_empty(), "{:?}", retention.skipped);
         assert_eq!(retention.retained.len(), 2);
 
-        let restored = directory.path.join("fresh-host/agent_os.db");
+        let restored = directory.path.join("fresh-host/starlings.db");
         restore_backup_with_storage_key(
             &backup_dir,
             &restored,
@@ -5191,7 +5943,7 @@ mod tests {
         )
         .is_err());
 
-        let destination = directory.path.join("fresh/agent_os.db");
+        let destination = directory.path.join("fresh/starlings.db");
         restore_backup_with_recovery_anchor(
             &backup_dir,
             &destination,
@@ -5305,7 +6057,7 @@ mod tests {
         source_manager
             .create_signed_backup(&backup_root, "signed_restore", &signer)
             .unwrap();
-        let destination = directory.path.join("fresh/agent_os.db");
+        let destination = directory.path.join("fresh/starlings.db");
         assert!(restore_backup_with_trust(
             &backup_root.join("signed_restore"),
             &destination,
@@ -5371,7 +6123,7 @@ mod tests {
             .create_backup(&directory.path.join("backups"), "fresh")
             .unwrap();
         let backup_dir = directory.path.join("backups/fresh");
-        let destination = directory.path.join("fresh-host/data/agent_os.db");
+        let destination = directory.path.join("fresh-host/data/starlings.db");
 
         let report = restore_backup(&backup_dir, &destination).unwrap();
         assert!(!report.replaced_existing);
@@ -5387,7 +6139,7 @@ mod tests {
     #[test]
     fn final_storage_lease_owner_unlocks_an_inherited_descriptor() {
         let directory = TestDirectory::new("inherited-storage-lease");
-        let database = directory.path.join("agent_os.db");
+        let database = directory.path.join(DATABASE_FILE);
         let lease = acquire_storage_lease(&database).unwrap();
         let inherited_descriptor = lease.inner.file.try_clone().unwrap();
 
@@ -5854,8 +6606,8 @@ mod tests {
         let journal = CorruptRecoveryJournal {
             format_version: CORRUPT_RECOVERY_FORMAT_VERSION,
             database_file: BACKUP_DATABASE_FILE.to_owned(),
-            stage_file: ".agent_os.db.corrupt-recovery-test.staging".to_owned(),
-            quarantine_dir: ".agent_os.db.corrupt-recovery-test.quarantine".to_owned(),
+            stage_file: ".starlings.db.corrupt-recovery-test.staging".to_owned(),
+            quarantine_dir: ".starlings.db.corrupt-recovery-test.quarantine".to_owned(),
             quarantined_database_file: "corrupt-database.sqlite3".to_owned(),
             quarantined_wal_file: "corrupt-database.sqlite3-wal".to_owned(),
             quarantined_shm_file: "corrupt-database.sqlite3-shm".to_owned(),
@@ -6162,17 +6914,24 @@ mod tests {
 
         let outside_lock = directory.path.join("outside-lock");
         fs::write(&outside_lock, b"must not be opened as the lock").unwrap();
-        let publication_lock = real_root.join(".agentos-backup.lock");
-        symlink(&outside_lock, &publication_lock).unwrap();
-        let error = manager
-            .create_backup(&real_root, "lock-blocked")
-            .unwrap_err();
-        assert!(error.to_string().contains("regular file"));
-        assert_eq!(
-            fs::read(&outside_lock).unwrap(),
-            b"must not be opened as the lock"
-        );
-        fs::remove_file(&publication_lock).unwrap();
+        // Neither the current lock name nor the one a pre-rename build left
+        // behind may be a symlink.
+        for lock_name in [
+            BACKUP_PUBLICATION_LOCK_FILE,
+            LEGACY_BACKUP_PUBLICATION_LOCK_FILE,
+        ] {
+            let publication_lock = real_root.join(lock_name);
+            symlink(&outside_lock, &publication_lock).unwrap();
+            let error = manager
+                .create_backup(&real_root, "lock-blocked")
+                .unwrap_err();
+            assert!(error.to_string().contains("regular file"), "{lock_name}");
+            assert_eq!(
+                fs::read(&outside_lock).unwrap(),
+                b"must not be opened as the lock"
+            );
+            fs::remove_file(&publication_lock).unwrap();
+        }
 
         manager.create_backup(&real_root, "valid").unwrap();
         let backup_dir = real_root.join("valid");

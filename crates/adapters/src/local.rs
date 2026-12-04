@@ -11,6 +11,7 @@ pub struct LocalLlmAdapter {
     client: reqwest::Client,
     base_url: String,
     model: String,
+    overrides: CapabilityOverrides,
 }
 
 impl LocalLlmAdapter {
@@ -20,9 +21,73 @@ impl LocalLlmAdapter {
             client: reqwest::Client::new(),
             base_url,
             model,
+            overrides: CapabilityOverrides::default(),
+        }
+    }
+
+    /// Operator capability values for the configured model. A configured
+    /// `context_window` is also sent to Ollama as `num_ctx` on every request,
+    /// so the runner loads the model with that context instead of its
+    /// (smaller) default.
+    pub fn with_overrides(mut self, overrides: CapabilityOverrides) -> Self {
+        self.overrides = overrides;
+        self
+    }
+
+    fn defaults(&self) -> ProviderCapabilities {
+        ProviderCapabilities {
+            native_streaming: true,
+            prompt_cancellation: true,
+            tool_calls: true,
+            parallel_tool_calls: true,
+            model_discovery: true,
+            // `/api/chat` constrains a reply to the JSON schema in `format`.
+            json_schema_output: true,
+            api_family: "ollama-v1".into(),
+            ..Default::default()
+        }
+    }
+
+    fn effective(&self, mut info: ModelInfo) -> ModelInfo {
+        if info.id == self.model {
+            self.overrides.apply(&mut info);
+        }
+        info
+    }
+
+    async fn get_json(
+        &self,
+        request: reqwest::RequestBuilder,
+    ) -> Result<serde_json::Value, ConnectorError> {
+        let response = request
+            .timeout(std::time::Duration::from_secs(5))
+            .send()
+            .await
+            .map_err(|error| crate::transport_error(&self.id, error))?;
+        if !response.status().is_success() {
+            return Err(crate::provider_http_error(&self.id, response).await);
+        }
+        crate::openai_chat::read_json(response).await
+    }
+
+    /// `/api/show` for one model; a model that cannot be shown is still
+    /// listed with the adapter's defaults.
+    async fn show(&self, model: &str) -> ModelInfo {
+        let request = self
+            .client
+            .post(format!("{}/api/show", self.base_url))
+            .json(&serde_json::json!({"model": model}));
+        match self.get_json(request).await {
+            Ok(body) => crate::model_discovery::parse_ollama_show(model, &body)
+                .into_model_info(&self.defaults()),
+            Err(_) => ModelInfo::new(model, self.defaults(), ModelSource::Default),
         }
     }
 }
+
+/// Most models described with `/api/show` in one listing; the rest are
+/// listed by name with default capabilities.
+const MAX_SHOWN_MODELS: usize = 32;
 
 struct LocalSession {
     attempts: std::sync::atomic::AtomicU32,
@@ -30,16 +95,19 @@ struct LocalSession {
     client: reqwest::Client,
     base_url: String,
     model: String,
+    /// Context length requested from the runner on every call, when set.
+    num_ctx: Option<u32>,
 }
 
 impl LocalSession {
     fn body(
+        &self,
         messages: &[StandardMessage],
         tools: &[ToolDefinition],
         options: LlmRequestOptions,
-        model: &str,
         stream: bool,
     ) -> serde_json::Value {
+        let model = self.model.as_str();
         // Assistant tool-call turns and tool results must survive the round
         // trip, or a multi-step tool conversation loses its own history.
         let msgs: Vec<serde_json::Value> = messages
@@ -62,10 +130,15 @@ impl LocalSession {
             "messages": msgs,
             "stream": stream,
         });
+        let mut runner_options = serde_json::Map::new();
         if let Some(max_output_tokens) = options.max_output_tokens {
-            body["options"] = serde_json::json!({
-                "num_predict": max_output_tokens
-            });
+            runner_options.insert("num_predict".into(), max_output_tokens.into());
+        }
+        if let Some(num_ctx) = self.num_ctx {
+            runner_options.insert("num_ctx".into(), num_ctx.into());
+        }
+        if !runner_options.is_empty() {
+            body["options"] = serde_json::Value::Object(runner_options);
         }
         if !tools.is_empty() {
             body["tools"] = serde_json::json!(tools
@@ -126,6 +199,82 @@ impl LocalSession {
         Ok(response)
     }
 
+    /// Non-streaming `/api/chat` call and reply decoding.
+    async fn complete(
+        &self,
+        body: serde_json::Value,
+        has_tools: bool,
+    ) -> Result<LlmResponse, ConnectorError> {
+        let resp = self.post_with_template_fallback(&body, has_tools).await?;
+        self.decode(resp).await
+    }
+
+    /// Decode a non-streaming `/api/chat` reply.
+    async fn decode(&self, resp: reqwest::Response) -> Result<LlmResponse, ConnectorError> {
+        if !resp.status().is_success() {
+            return Err(crate::provider_http_error(&self.provider_id, resp).await);
+        }
+
+        let json: serde_json::Value = resp
+            .json()
+            .await
+            .map_err(|e| ConnectorError::ProtocolError(e.to_string()))?;
+        let content = json["message"]["content"]
+            .as_str()
+            .unwrap_or("")
+            .to_string();
+        // `/api/chat` returns arguments as a JSON object; accept an
+        // OpenAI-shaped JSON string too so an Ollama-compatible gateway works.
+        let tool_calls = json["message"]["tool_calls"]
+            .as_array()
+            .map(|calls| {
+                calls
+                    .iter()
+                    .filter_map(|call| {
+                        let name = call["function"]["name"].as_str()?;
+                        let id = call["id"]
+                            .as_str()
+                            .filter(|id| !id.is_empty())
+                            .map(str::to_string)
+                            .unwrap_or_else(crate::openai_chat::synthesized_call_id);
+                        Some(match &call["function"]["arguments"] {
+                            serde_json::Value::String(text) => {
+                                ToolCall::from_raw_arguments(id, name, text)
+                            }
+                            serde_json::Value::Null => {
+                                ToolCall::new(id, name, serde_json::json!({}))
+                            }
+                            arguments @ serde_json::Value::Object(_) => {
+                                ToolCall::new(id, name, arguments.clone())
+                            }
+                            other => ToolCall::malformed(
+                                id,
+                                name,
+                                &other.to_string(),
+                                "arguments must be a JSON object",
+                            ),
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let prompt_tokens = json["prompt_eval_count"].as_u64().unwrap_or(0);
+        let output_tokens = json["eval_count"].as_u64().unwrap_or(0);
+
+        Ok(LlmResponse {
+            provider_metadata: None,
+            content,
+            finish_reason: Some("stop".to_string()),
+            tokens_used: crate::saturating_usage_sum(prompt_tokens, output_tokens),
+            usage: kernel::connector::LlmUsage::reported(
+                crate::saturating_usage_u32(prompt_tokens),
+                crate::saturating_usage_u32(output_tokens),
+                0,
+            ),
+            tool_calls,
+        })
+    }
+
     async fn stream(
         &self,
         messages: Vec<StandardMessage>,
@@ -136,7 +285,7 @@ impl LocalSession {
     ) -> Result<LlmResponse, ConnectorError> {
         self.attempts.store(0, std::sync::atomic::Ordering::Release);
         let send = async {
-            let body = Self::body(&messages, tools, options, &self.model, true);
+            let body = self.body(&messages, tools, options, true);
             let response = self
                 .post_with_template_fallback(&body, !tools.is_empty())
                 .await?;
@@ -149,9 +298,9 @@ impl LocalSession {
             .await
     }
 
-    async fn post_chat(
+    async fn post_chat<B: serde::Serialize + ?Sized>(
         &self,
-        body: &serde_json::Value,
+        body: &B,
     ) -> Result<reqwest::Response, ConnectorError> {
         self.attempts
             .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
@@ -186,68 +335,40 @@ impl LlmSession for LocalSession {
         options: LlmRequestOptions,
     ) -> Result<LlmResponse, ConnectorError> {
         self.attempts.store(0, std::sync::atomic::Ordering::Release);
-        let body = Self::body(&messages, tools, options, &self.model, false);
+        let body = self.body(&messages, tools, options, false);
+        self.complete(body, !tools.is_empty()).await
+    }
 
-        let resp = self
-            .post_with_template_fallback(&body, !tools.is_empty())
-            .await?;
-
-        if !resp.status().is_success() {
-            return Err(crate::provider_http_error(&self.provider_id, resp).await);
+    async fn send_structured(
+        &self,
+        messages: Vec<StandardMessage>,
+        output: &StructuredOutput,
+        options: LlmRequestOptions,
+        cancellation: &tokio_util::sync::CancellationToken,
+    ) -> Result<LlmResponse, ConnectorError> {
+        self.attempts.store(0, std::sync::atomic::Ordering::Release);
+        // `format` is the schema itself, sent in its declared property
+        // order: the server's grammar emits properties in that order.
+        #[derive(serde::Serialize)]
+        struct WithFormat<'a> {
+            #[serde(flatten)]
+            base: serde_json::Value,
+            format: kernel::connector::WireSchema<'a>,
         }
-
-        let json: serde_json::Value = resp
-            .json()
-            .await
-            .map_err(|e| ConnectorError::ProtocolError(e.to_string()))?;
-        let content = json["message"]["content"]
-            .as_str()
-            .unwrap_or("")
-            .to_string();
-        // `/api/chat` returns arguments as a JSON object; accept an
-        // OpenAI-shaped JSON string too so an Ollama-compatible gateway works.
-        let tool_calls = json["message"]["tool_calls"]
-            .as_array()
-            .map(|calls| {
-                calls
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(index, call)| {
-                        let name = call["function"]["name"].as_str()?.to_string();
-                        let raw = &call["function"]["arguments"];
-                        let arguments = match raw {
-                            serde_json::Value::String(text) => {
-                                serde_json::from_str(text).unwrap_or(serde_json::Value::Null)
-                            }
-                            other => other.clone(),
-                        };
-                        Some(kernel::connector::ToolCall {
-                            id: call["id"]
-                                .as_str()
-                                .map(str::to_string)
-                                .unwrap_or_else(|| format!("call_{index}")),
-                            name,
-                            arguments,
-                        })
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        let prompt_tokens = json["prompt_eval_count"].as_u64().unwrap_or(0);
-        let output_tokens = json["eval_count"].as_u64().unwrap_or(0);
-
-        Ok(LlmResponse {
-            provider_metadata: None,
-            content,
-            finish_reason: Some("stop".to_string()),
-            tokens_used: crate::saturating_usage_sum(prompt_tokens, output_tokens),
-            usage: kernel::connector::LlmUsage::reported(
-                crate::saturating_usage_u32(prompt_tokens),
-                crate::saturating_usage_u32(output_tokens),
-                0,
-            ),
-            tool_calls,
-        })
+        let body = WithFormat {
+            base: self.body(&messages, &[], options, false),
+            format: output.wire_schema(),
+        };
+        crate::streaming::controlled_provider_future(
+            &self.provider_id,
+            options,
+            cancellation,
+            async {
+                let resp = self.post_chat(&body).await?;
+                self.decode(resp).await
+            },
+        )
+        .await
     }
 
     async fn send_controlled(
@@ -342,14 +463,37 @@ impl LlmProviderAdapter for LocalLlmAdapter {
         ProviderType::Local
     }
     fn capabilities(&self) -> kernel::connector::ProviderCapabilities {
-        kernel::connector::ProviderCapabilities {
-            native_streaming: true,
-            prompt_cancellation: true,
-            tool_calls: true,
-            parallel_tool_calls: true,
-            api_family: "ollama-v1".into(),
-            ..Default::default()
+        self.effective(ModelInfo::new(
+            self.model.clone(),
+            self.defaults(),
+            ModelSource::Default,
+        ))
+        .capabilities
+    }
+
+    async fn list_models(&self) -> Result<Vec<ModelInfo>, ConnectorError> {
+        let tags = self
+            .get_json(self.client.get(format!("{}/api/tags", self.base_url)))
+            .await?;
+        let names = crate::model_discovery::parse_ollama_tags(&tags)?;
+        let mut models = Vec::with_capacity(names.len() + 1);
+        for (index, name) in names.iter().enumerate() {
+            // The configured model is always described; others up to a bound.
+            let info = if index < MAX_SHOWN_MODELS || *name == self.model {
+                self.show(name).await
+            } else {
+                ModelInfo::new(name.clone(), self.defaults(), ModelSource::Default)
+            };
+            models.push(self.effective(info));
         }
+        if !names.contains(&self.model) {
+            models.push(self.effective(self.show(&self.model).await));
+        }
+        Ok(models)
+    }
+
+    async fn model_info(&self, model_id: &str) -> ModelInfo {
+        self.effective(self.show(model_id).await)
     }
 
     fn max_provider_attempts(&self) -> u32 {
@@ -372,6 +516,7 @@ impl LlmProviderAdapter for LocalLlmAdapter {
             client: self.client.clone(),
             base_url: self.base_url.clone(),
             model: self.model.clone(),
+            num_ctx: self.overrides.context_window,
         }))
     }
 
@@ -381,6 +526,7 @@ impl LlmProviderAdapter for LocalLlmAdapter {
 
     fn translate_from_provider(&self, value: &serde_json::Value) -> Option<StandardMessage> {
         Some(StandardMessage {
+            attachments: Vec::new(),
             provider_metadata: None,
             role: value.get("role")?.as_str()?.to_string(),
             content: value.get("content")?.as_str().unwrap_or("").to_string(),

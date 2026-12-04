@@ -41,11 +41,11 @@ jobs:
           --bin host-storage-qualification -- --validate
       - name: Exercise real host-filesystem exhaustion and recovery
         env:
-          AGENTOS_DESTRUCTIVE_STORAGE_QUALIFICATION: I_UNDERSTAND_THIS_DISPOSABLE_FILESYSTEM_WILL_BE_FILLED
+          STARLINGS_DESTRUCTIVE_STORAGE_QUALIFICATION: I_UNDERSTAND_THIS_DISPOSABLE_FILESYSTEM_WILL_BE_FILLED
         run: |
           set -euo pipefail
-          image="${RUNNER_TEMP}/agentos-host-storage-fault.img"
-          mount_point="${RUNNER_TEMP}/agentos-host-storage-fault-mount"
+          image="${RUNNER_TEMP}/starlings-host-storage-fault.img"
+          mount_point="${RUNNER_TEMP}/starlings-host-storage-fault-mount"
           mkdir -p "${mount_point}" target/qualification
           truncate -s 96M "${image}"
           mkfs.ext4 -F -m 0 "${image}"
@@ -55,8 +55,8 @@ jobs:
           }
           trap cleanup EXIT
           sudo chown "$(id -u):$(id -g)" "${mount_point}"
-          printf 'AIAGENTOS_DISPOSABLE_STORAGE_QUALIFICATION_V1\n' \
-            > "${mount_point}/.agentos-disposable-storage"
+          printf 'STARLINGS_DISPOSABLE_STORAGE_QUALIFICATION_V1\n' \
+            > "${mount_point}/.starlings-disposable-storage"
           cargo run --release --locked --package os-benchmark \
             --bin host-storage-qualification -- \
             --root "${mount_point}" \

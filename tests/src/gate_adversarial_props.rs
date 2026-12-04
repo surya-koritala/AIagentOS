@@ -14,7 +14,9 @@
 //! (re-deriving the fail-closed checks from the inputs, not from the gate) and
 //! compare it to the gate's actual return value. The oracle deliberately mirrors
 //! the documented first-failure-wins ordering: declaration → namespace →
-//! capability → MAC → approval → membership. The fresh registered membership
+//! run mode → capability → MAC → approval → membership. (The run-mode stage
+//! applies only to agents placed in research mode; its own properties are at
+//! the end of this file.) The fresh registered membership
 //! succeeds in these cases; provider-token quota is not part of tool
 //! authorization. Any divergence (a bypass, a reordering, or a miscounted
 //! denial) fails the property.
@@ -377,6 +379,14 @@ fn classify_result(r: &Result<u64, GateDenial>) -> Expected {
         Err(GateDenial::UnknownAgent) => {
             // Never expected in this suite — the agent is always registered.
             panic!("unexpected UnknownAgent denial for a registered agent");
+        }
+        Err(GateDenial::ChangeRequiresPlanApproval { .. }) => {
+            // The oracle's cases never place the agent in research mode.
+            panic!("unexpected run-mode denial for an agent with no run mode");
+        }
+        Err(GateDenial::OutsideSkillDeclaration { .. }) => {
+            // The oracle's cases never load a skill.
+            panic!("unexpected skill restriction for an agent that loaded no skill");
         }
     }
 }
@@ -763,5 +773,413 @@ proptest! {
             "oracle MAC mirror disagrees with MacEngine for denied={}, queried={}",
             denied, queried
         );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tool-offer filtering (#468)
+// ---------------------------------------------------------------------------
+//
+// `ToolRegistry::offered_definitions_for_agent` hides tools the gate reports
+// as statically uncallable. These properties pin that the filter is derived
+// from, and never weakens, call-time enforcement.
+
+fn arb_policy_rule() -> impl Strategy<Value = PolicyRule> {
+    (
+        proptest::sample::select(vec!["*", "subject", "other"]),
+        proptest::sample::select(vec!["*", "read", "write", "exec"]),
+        proptest::sample::select(vec![
+            "*",
+            "**",
+            "/etc/**",
+            "/tmp/*",
+            "filesystem",
+            "/bin/ls",
+        ]),
+        proptest::sample::select(vec!["allow", "deny", "audit", "bogus"]),
+    )
+        .prop_map(|(subject, action, object, decision)| PolicyRule {
+            subject: subject.into(),
+            action: action.into(),
+            object: object.into(),
+            decision: decision.into(),
+        })
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 256, .. ProptestConfig::default() })]
+
+    /// OFFERED ⊆ NOT-STATICALLY-DENIED, and exactly so for these postures: the
+    /// case's tool is offered iff the independent oracle says no namespace,
+    /// capability, or MAC check can refuse it. Approval-gated tools stay
+    /// offered. Computing the offer moves no gate counter, and a tool that was
+    /// hidden is still refused by the gate for every resource tried — filtering
+    /// can never turn a denied call into an allowed one.
+    #[test]
+    fn offered_tools_are_exactly_the_not_statically_denied(
+        case in arb_case(),
+        probes in proptest::collection::vec(arb_resource(), 1..4),
+    ) {
+        let rt = Runtime::new().unwrap();
+        let built = case.build();
+        // The property is about the static-denial filter, so every built-in
+        // tool is a candidate here; the default core-only narrowing is
+        // checked separately below.
+        let registry = ToolRegistry::new();
+        registry.set_offer_all_builtin_tools(true);
+        let catalog = registry.security_catalog();
+        rt.block_on(async {
+            if let MacPosture::EnforcingDenyAction(_) = case.mac {
+                let pid = built.gate.pid_of(built.kid).expect("registered");
+                built.gate.label_mac_agent(pid, "subject".into()).await;
+            }
+            // By default only core tools are offered, and never one the
+            // filter would hide.
+            let default_registry = ToolRegistry::new();
+            let core: std::collections::HashSet<String> =
+                default_registry.core_tool_names().into_iter().collect();
+            let before_default = built.gate.stats();
+            for tool in default_registry
+                .offered_definitions_for_agent(&built.gate, built.kid)
+                .await
+            {
+                prop_assert!(core.contains(&tool.name), "{} is not a core tool", tool.name);
+                let security = &catalog[&tool.name];
+                prop_assert!(built
+                    .gate
+                    .static_tool_denial(built.kid, &tool.name, security)
+                    .await
+                    .is_none());
+            }
+            prop_assert_eq!(built.gate.stats(), before_default);
+            let before = built.gate.stats();
+            let offered: std::collections::HashSet<String> = registry
+                .offered_definitions_for_agent(&built.gate, built.kid)
+                .await
+                .into_iter()
+                .map(|tool| tool.name)
+                .collect();
+            prop_assert_eq!(built.gate.stats(), before, "offering must be side-effect free");
+
+            let visible: std::collections::HashSet<String> = registry
+                .definitions_for_agent(&built.gate, built.kid)
+                .into_iter()
+                .map(|tool| tool.name)
+                .collect();
+            prop_assert!(offered.is_subset(&visible));
+
+            if catalog.contains_key(case.tool) {
+                let expected_offered =
+                    matches!(case.oracle(), Expected::Allowed | Expected::Approval);
+                prop_assert_eq!(
+                    offered.contains(case.tool),
+                    expected_offered,
+                    "offer for {} disagrees with oracle {:?} in {:?}",
+                    case.tool, case.oracle(), case
+                );
+            }
+
+            for (name, security) in &catalog {
+                let static_denial = built
+                    .gate
+                    .static_tool_denial(built.kid, name, security)
+                    .await;
+                prop_assert_eq!(offered.contains(name), static_denial.is_none());
+                if offered.contains(name) {
+                    continue;
+                }
+                // Hidden ⇒ denied at call time, on every path, for any resource.
+                for resource in probes.iter().chain(std::iter::once(&case.resource)) {
+                    let verdict = built
+                        .gate
+                        .check_tool_call_declared(built.kid, name, resource, 0, security)
+                        .await;
+                    prop_assert!(
+                        matches!(
+                            verdict,
+                            Err(GateDenial::NotInNamespace { .. }
+                                | GateDenial::MissingCapability(_)
+                                | GateDenial::MacDeny { .. })
+                        ),
+                        "hidden tool {} was not refused for {}: {:?}",
+                        name, resource, verdict
+                    );
+                    let executed = registry
+                        .authorize_and_acquire_call(
+                            &built.gate,
+                            built.kid,
+                            name,
+                            &serde_json::json!({
+                                "path": resource, "url": resource, "command": resource
+                            }),
+                        )
+                        .await;
+                    prop_assert!(executed.is_err(), "hidden tool {} was admitted", name);
+                }
+            }
+            Ok(())
+        })?;
+    }
+
+    /// The MAC half of the static check is sound for arbitrary policies: if
+    /// the engine says an action is denied for every resource, then `check`
+    /// denies it for any resource and any resource label.
+    #[test]
+    fn mac_static_denial_implies_denial_for_every_resource(
+        rules in proptest::collection::vec(arb_policy_rule(), 0..8),
+        enforcing in any::<bool>(),
+        labelled in any::<bool>(),
+        action in proptest::sample::select(vec!["read", "write", "exec", "net"]),
+        resource in arb_resource(),
+        resource_label in proptest::option::of(
+            proptest::sample::select(vec!["filesystem", "other"])
+        ),
+    ) {
+        let mut engine = MacEngine::new(enforcing);
+        engine.load_policy(rules);
+        if labelled {
+            engine.label_agent(7, "subject".into());
+        }
+        if let Some(label) = resource_label {
+            engine.label_resource(resource.clone(), label.into());
+        }
+        if engine.denies_action_for_every_resource(7, action) {
+            prop_assert_eq!(
+                engine.check(7, action, &resource),
+                kernel::mac::MacDecision::Deny
+            );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Run mode (lockdown) and plan approval.
+// ---------------------------------------------------------------------------
+
+fn arb_digest() -> impl Strategy<Value = String> {
+    (0u8..4).prop_map(|digest| format!("sha256:{digest:02x}"))
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 256, .. ProptestConfig::default() })]
+
+    /// In research mode the set of callable tools is a subset of the read-only
+    /// tools, for every capability profile and every built-in tool. With no
+    /// run mode the same call is never refused for the plan.
+    #[test]
+    fn research_mode_callable_tools_are_read_only(
+        profile in arb_profile(),
+        tool in proptest::sample::select(
+            kernel::tools::ToolRegistry::default_security_catalog()
+                .into_keys()
+                .collect::<Vec<_>>()
+        ),
+        resource in arb_resource(),
+    ) {
+        let rt = Runtime::new().unwrap();
+        let registry = kernel::tools::ToolRegistry::with_default_toolset();
+        let security = registry.security(&tool).expect("catalog tool has a declaration");
+        let gate = SyscallGate::with_mac(Arc::new(CgroupManager::new()), false, Vec::new());
+        let kid = uuid::Uuid::new_v4();
+        gate.register_agent(kid, profile.caps(), None);
+
+        let free = rt.block_on(gate.check_tool_call_declared(kid, &tool, &resource, 1, &security));
+        let plan_denied = matches!(free, Err(GateDenial::ChangeRequiresPlanApproval { .. }));
+        prop_assert!(!plan_denied);
+
+        gate.enter_research_mode(kid, "conv").unwrap();
+        let locked = rt.block_on(gate.check_tool_call_declared(kid, &tool, &resource, 1, &security));
+        if locked.is_ok() {
+            prop_assert_eq!(registry.is_read_only(&tool), Some(true), "{} ran in research mode", tool);
+        }
+        if registry.is_read_only(&tool) != Some(true) {
+            prop_assert!(
+                matches!(locked, Err(GateDenial::ChangeRequiresPlanApproval { .. })),
+                "{} must be refused for the plan, got {:?}", tool, locked
+            );
+        }
+    }
+
+    /// An approval authorises exactly the plan it names. Over arbitrary
+    /// sequences of recorded plans and approval attempts, a changing tool is
+    /// admitted iff the most recently recorded plan is the one most recently
+    /// approved, with nothing recorded in between.
+    #[test]
+    fn approval_for_one_plan_never_authorises_another(
+        operations in proptest::collection::vec(
+            (any::<bool>(), 1u64..4, arb_digest()),
+            1..24,
+        ),
+    ) {
+        let rt = Runtime::new().unwrap();
+        let gate = SyscallGate::with_mac(Arc::new(CgroupManager::new()), false, Vec::new());
+        let kid = uuid::Uuid::new_v4();
+        gate.register_agent(kid, CapabilitySet::all(), None);
+        gate.enter_research_mode(kid, "conv").unwrap();
+
+        // Independent model of the kernel state.
+        let mut recorded: Option<(u64, String)> = None;
+        let mut approved = false;
+        for (approve, version, digest) in operations {
+            let identity = (version, digest.clone());
+            if approve {
+                let result = gate.approve_plan(kid, "conv", version, &digest);
+                let expected = recorded.as_ref() == Some(&identity);
+                prop_assert_eq!(result.is_ok(), expected);
+                if expected {
+                    approved = true;
+                }
+            } else {
+                gate.record_plan(kid, "conv", version, &digest).unwrap();
+                if recorded.as_ref() != Some(&identity) {
+                    approved = false;
+                    recorded = Some(identity);
+                }
+            }
+            let write = rt.block_on(gate.check_tool_call(kid, "write_file", "/x", 1));
+            prop_assert_eq!(
+                write.is_ok(),
+                approved,
+                "write_file admitted={} but model approved={}", write.is_ok(), approved
+            );
+            if !approved {
+                let plan_denied = matches!(write, Err(GateDenial::ChangeRequiresPlanApproval { .. }));
+                prop_assert!(plan_denied);
+            }
+            let status = gate.run_mode(kid).unwrap();
+            prop_assert_eq!(status.approved, approved);
+            prop_assert_eq!(
+                status.plan.map(|plan| (plan.plan_version, plan.digest)),
+                recorded.clone()
+            );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Dry-run parity
+// ---------------------------------------------------------------------------
+
+/// Arguments that name `resource` as the tool's resource and satisfy the rest
+/// of its required parameters.
+fn arguments_for(registry: &ToolRegistry, tool: &str, resource: &str) -> serde_json::Value {
+    let mut arguments = serde_json::Map::new();
+    let Some(binding) = registry.binding_catalog().remove(tool) else {
+        arguments.insert("path".into(), serde_json::json!(resource));
+        return serde_json::Value::Object(arguments);
+    };
+    let properties = binding.parameters_schema.get("properties").cloned();
+    for name in binding
+        .parameters_schema
+        .get("required")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+    {
+        let kind = properties
+            .as_ref()
+            .and_then(|properties| properties.get(name))
+            .and_then(|property| property.get("type"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("string");
+        let value = match kind {
+            "array" => serde_json::json!([resource]),
+            "integer" | "number" => serde_json::json!(1),
+            "boolean" => serde_json::json!(true),
+            "object" => serde_json::json!({}),
+            _ => serde_json::json!(resource),
+        };
+        arguments.insert(name.to_string(), value);
+    }
+    serde_json::Value::Object(arguments)
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 512, .. ProptestConfig::default() })]
+
+    /// DRY-RUN PARITY: for every tool / argument / profile / MAC / namespace
+    /// combination, the dry-run verdict equals what the real admission path
+    /// returns for the same call: Allow ↔ authorised, NeedsApproval ↔
+    /// `ApprovalRequired`, Deny ↔ the identical error value. The dry run
+    /// moves no gate counter and is repeatable; the real call does not change
+    /// a later dry-run verdict.
+    #[test]
+    fn dry_run_verdict_equals_real_gate_outcome(
+        case in arb_case(),
+        registered in proptest::bool::weighted(0.9),
+        omit_resource in proptest::bool::weighted(0.1),
+    ) {
+        use kernel::tools::{DryRunOutcome, ToolAuthorizationError};
+        let rt = Runtime::new().unwrap();
+        let built = case.build();
+        let registry = ToolRegistry::new();
+        let caller = if registered { built.kid } else { uuid::Uuid::new_v4() };
+        let arguments = if omit_resource {
+            serde_json::json!({})
+        } else {
+            arguments_for(&registry, case.tool, &case.resource)
+        };
+        rt.block_on(async {
+            if let MacPosture::EnforcingDenyAction(_) = case.mac {
+                let pid = built.gate.pid_of(built.kid).expect("registered");
+                built.gate.label_mac_agent(pid, "subject".into()).await;
+            }
+            let before = built.gate.stats();
+            let dry = registry
+                .dry_run_call(&built.gate, caller, case.tool, &arguments)
+                .await;
+            let again = registry
+                .dry_run_call(&built.gate, caller, case.tool, &arguments)
+                .await;
+            prop_assert_eq!(&dry, &again, "a dry run is repeatable");
+            prop_assert_eq!(built.gate.stats(), before, "a dry run moves no counter");
+            prop_assert_eq!(
+                built.gate.agent_stats(caller),
+                GateStats::default(),
+                "a dry run moves no per-agent counter"
+            );
+
+            let real = registry
+                .authorize_and_acquire_call(&built.gate, caller, case.tool, &arguments)
+                .await;
+            match (&dry.would, &real) {
+                (DryRunOutcome::Allow, Ok(_)) => {
+                    prop_assert!(dry.error.is_none());
+                }
+                (
+                    DryRunOutcome::NeedsApproval { policy },
+                    Err(ToolAuthorizationError::Denied(GateDenial::ApprovalRequired {
+                        policy: required,
+                        ..
+                    })),
+                ) => {
+                    prop_assert_eq!(policy, required);
+                    prop_assert_eq!(dry.error.as_ref(), real.as_ref().err());
+                }
+                (DryRunOutcome::Deny { reason, .. }, Err(error)) => {
+                    prop_assert_eq!(dry.error.as_ref(), Some(error), "same denial");
+                    prop_assert_eq!(reason, &error.to_string());
+                    let approval = matches!(
+                        error,
+                        ToolAuthorizationError::Denied(GateDenial::ApprovalRequired { .. })
+                    );
+                    prop_assert!(!approval);
+                }
+                (would, real) => prop_assert!(
+                    false,
+                    "dry run said {:?} but the gate returned {:?} for {:?}",
+                    would,
+                    real.as_ref().map(|_| "authorised"),
+                    case
+                ),
+            }
+            drop(real);
+            let after = registry
+                .dry_run_call(&built.gate, caller, case.tool, &arguments)
+                .await;
+            prop_assert_eq!(dry, after, "the real call does not change the verdict");
+            Ok(())
+        })?;
     }
 }

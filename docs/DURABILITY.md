@@ -1,6 +1,6 @@
 # Durable state and schema compatibility
 
-AI Agent OS currently stores kernel-owned state in one SQLite database. The
+Starlings currently stores kernel-owned state in one SQLite database. The
 database includes context, memory, usage and quota accounting, agent lifecycle,
 packages, operator settings, services, identity, cluster control state, and the
 durable log/state/snapshot substrate used by the optional quorum authority.
@@ -66,7 +66,7 @@ Process-exit publication/recovery,
 ACL, ownership, reparse, and cleanup regressions run in Windows CI. These tests
 do not establish physical power-loss, controller-cache, device-loss, network
 filesystem, or independently reviewed production qualification under
-[#123](https://github.com/surya-koritala/AIagentOS/issues/123).
+[#123](https://github.com/surya-koritala/starlings/issues/123).
 
 The Windows storage workflow executes the four storage/configuration modules
 and the native Win32 regressions, retains their logs, and rejects missing proving
@@ -84,7 +84,7 @@ Every database created or successfully adopted by the kernel carries:
 - an append-only `schema_migrations` record for every applied version.
 
 Version `0` is reserved for an empty database or a recognized database from an
-older AI Agent OS release. An unowned SQLite database containing unrelated
+older Starlings release. An unowned SQLite database containing unrelated
 tables is rejected instead of being adopted.
 
 At startup, the kernel runs a non-mutating `quick_check`, reads the application
@@ -257,9 +257,9 @@ see [Platform scope](#platform-scope).
 Generate a key outside both the data and backup directories:
 
 ```bash
-install -d -m 700 /etc/agentos/storage-keys
-agentctl storage-key-generate storage-generation-1 \
-  /etc/agentos/storage-keys/storage-generation-1.json
+install -d -m 700 /etc/starlings/storage-keys
+starlingsctl storage-key-generate storage-generation-1 \
+  /etc/starlings/storage-keys/storage-generation-1.json
 ```
 
 The command creates a bounded versioned JSON document without overwrite and
@@ -268,7 +268,7 @@ uses owner-only permissions on Unix. Configure production startup:
 ```toml
 [storage_encryption]
 required = true
-key_path = "/etc/agentos/storage-keys/storage-generation-1.json"
+key_path = "/etc/starlings/storage-keys/storage-generation-1.json"
 ```
 
 `required = true` without `key_path` is invalid. A relative key path is always
@@ -278,8 +278,8 @@ is configured and encryption is not required.
 Encrypt a legacy plaintext database while every kernel is stopped:
 
 ```bash
-agentctl storage-encrypt /var/lib/agentos/agent_os.db \
-  /etc/agentos/storage-keys/storage-generation-1.json \
+starlingsctl storage-encrypt /var/lib/starlings/starlings.db \
+  /etc/starlings/storage-keys/storage-generation-1.json \
   --confirm-offline
 ```
 
@@ -293,8 +293,8 @@ filenames, public key identifier, and database identity. If the process exits
 at any point, keep the kernel stopped and reconcile the journal:
 
 ```bash
-agentctl storage-encrypt-recover /var/lib/agentos/agent_os.db \
-  /etc/agentos/storage-keys/storage-generation-1.json \
+starlingsctl storage-encrypt-recover /var/lib/starlings/starlings.db \
+  /etc/starlings/storage-keys/storage-generation-1.json \
   --confirm-offline
 ```
 
@@ -313,11 +313,11 @@ production hosts should also use volume/disk encryption.
 Rotate the live database key offline:
 
 ```bash
-agentctl storage-key-generate storage-generation-2 \
-  /etc/agentos/storage-keys/storage-generation-2.json
-agentctl storage-key-rotate /var/lib/agentos/agent_os.db \
-  /etc/agentos/storage-keys/storage-generation-1.json \
-  /etc/agentos/storage-keys/storage-generation-2.json \
+starlingsctl storage-key-generate storage-generation-2 \
+  /etc/starlings/storage-keys/storage-generation-2.json
+starlingsctl storage-key-rotate /var/lib/starlings/starlings.db \
+  /etc/starlings/storage-keys/storage-generation-1.json \
+  /etc/starlings/storage-keys/storage-generation-2.json \
   --confirm-offline
 ```
 
@@ -329,9 +329,9 @@ list generations still needed by retained backups:
 ```toml
 [storage_encryption]
 required = true
-key_path = "/etc/agentos/storage-keys/storage-generation-2.json"
+key_path = "/etc/starlings/storage-keys/storage-generation-2.json"
 retired_key_paths = [
-  "/etc/agentos/storage-keys/storage-generation-1.json",
+  "/etc/starlings/storage-keys/storage-generation-1.json",
 ]
 ```
 
@@ -352,14 +352,14 @@ in the source database is preserved.
 Stop every source and destination kernel before running the workflow:
 
 ```bash
-agentctl storage-portable-export /var/lib/agentos/agent_os.db \
-  /srv/transfer/agentos-portable \
-  --storage-key /etc/agentos/storage-keys/storage-generation-1.json \
+starlingsctl storage-portable-export /var/lib/starlings/starlings.db \
+  /srv/transfer/starlings-portable \
+  --storage-key /etc/starlings/storage-keys/storage-generation-1.json \
   --confirm-offline
-agentctl storage-portable-verify /srv/transfer/agentos-portable
-agentctl storage-portable-import /srv/transfer/agentos-portable \
-  /var/lib/agentos-new/agent_os.db \
-  --storage-key /etc/agentos/storage-keys/storage-generation-2.json \
+starlingsctl storage-portable-verify /srv/transfer/starlings-portable
+starlingsctl storage-portable-import /srv/transfer/starlings-portable \
+  /var/lib/starlings-new/starlings.db \
+  --storage-key /etc/starlings/storage-keys/storage-generation-2.json \
   --confirm-offline
 ```
 
@@ -405,12 +405,21 @@ into place. Existing destinations are never overwritten.
 
 Each backup directory contains:
 
-- `agent_os.db`, a standalone SQLite snapshot without a required WAL sidecar,
+- `starlings.db`, a standalone SQLite snapshot without a required WAL sidecar,
   encrypted under the source storage key when source encryption is enabled;
 - `manifest.json`, containing the format version, application ID, schema
   version, installation ID, timestamp, byte count, SHA-256 digest, optional
   SQLCipher algorithm/key ID, and—when configured—an Ed25519 key identifier,
   public-key fingerprint, and signature.
+
+New backups use backup format 3. Backups written before the Starlings rename
+(formats 1 and 2) name their snapshot `agent_os.db` and are signed under the
+older `AIAGENTOS-BACKUP-MANIFEST-V1`/`-V2` domains; they remain fully
+supported for verification, recovery anchors, restore, corrupt-storage
+recovery, retention and erasure, but are no longer written. The manifest's
+format version alone decides the snapshot filename and the signing domain, so
+a manifest cannot be moved between formats. See
+[RENAME_MIGRATION.md](RENAME_MIGRATION.md).
 
 `storage::verify_backup` rejects unknown manifest fields, unsupported backup or
 schema versions, symlinked inputs, size or hash changes, corrupt SQLite pages,
@@ -425,8 +434,8 @@ trust root establishes provenance.
 A trusted system operator can create a live backup through the running server:
 
 ```bash
-agentctl --addr 127.0.0.1:7777 --token "$AGENT_SERVER_TOKEN" \
-  backup-create /var/lib/agentos/backups nightly_2026_07_25
+starlingsctl --addr 127.0.0.1:7777 --token "$STARLINGS_SERVER_TOKEN" \
+  backup-create /var/lib/starlings/backups nightly_2026_07_25
 ```
 
 `BACKUP_ROOT` is a path on the server host, not the client host. Tenant-bound
@@ -439,10 +448,10 @@ Production operators can generate an Ed25519 PKCS#8 signing key and a versioned
 public trust file:
 
 ```bash
-install -d -m 700 /etc/agentos/backup-keys /srv/recovery/agentos-trust
-agentctl backup-key-generate release-2026.1 \
-  /etc/agentos/backup-keys/release-2026.1.pk8 \
-  /srv/recovery/agentos-trust/release-2026.1.json
+install -d -m 700 /etc/starlings/backup-keys /srv/recovery/starlings-trust
+starlingsctl backup-key-generate release-2026.1 \
+  /etc/starlings/backup-keys/release-2026.1.pk8 \
+  /srv/recovery/starlings-trust/release-2026.1.json
 ```
 
 The private file is created without overwrite and must remain owner-only on
@@ -452,13 +461,13 @@ embedded in the backup. Configure the private identity using an absolute path:
 ```toml
 [backup]
 enabled = true
-root = "/var/lib/agentos-backups"
+root = "/var/lib/starlings-backups"
 interval_seconds = 3600
 run_on_start = true
 keep_latest = 24
 max_age_seconds = 604800
 # Recommended for production; omit both fields only for integrity-only backups.
-signing_key_path = "/etc/agentos/backup-keys/release-2026.1.pk8"
+signing_key_path = "/etc/starlings/backup-keys/release-2026.1.pk8"
 signing_key_id = "release-2026.1"
 ```
 
@@ -466,7 +475,7 @@ Startup loads and validates the configured key before publishing the new
 policy. Scheduled backups and live system-operator `backup-create` calls then
 use the same signer. Status exposes only the key ID, never the private path or
 key bytes. Container deployments can supply the paired
-`AGENTOS_BACKUP_SIGNING_KEY_PATH` and `AGENTOS_BACKUP_SIGNING_KEY_ID`
+`STARLINGS_BACKUP_SIGNING_KEY_PATH` and `STARLINGS_BACKUP_SIGNING_KEY_ID`
 environment variables; the key path must be a mounted regular non-symlink file.
 
 After selecting a signed recovery point, publish a non-overwriting anchor
@@ -474,21 +483,21 @@ outside the backup directory and failure domain. The trust root proves signing
 provenance; the anchor pins the exact raw manifest and database identity:
 
 ```bash
-install -d -m 700 /srv/recovery/agentos-anchors
-agentctl backup-anchor-create \
-  /var/lib/agentos-backups/nightly_2026_07_25 \
-  /srv/recovery/agentos-trust/release-2026.1.json \
-  /srv/recovery/agentos-anchors/nightly_2026_07_25.json \
-  --storage-key /etc/agentos/storage-keys/storage-generation-1.json
-agentctl backup-verify /var/lib/agentos-backups/nightly_2026_07_25 \
-  --storage-key /etc/agentos/storage-keys/storage-generation-1.json \
-  --require-signature /srv/recovery/agentos-trust/release-2026.1.json \
-  --require-anchor /srv/recovery/agentos-anchors/nightly_2026_07_25.json
-agentctl backup-restore /var/lib/agentos-backups/nightly_2026_07_25 \
-  /var/lib/agentos/agent_os.db \
-  --storage-key /etc/agentos/storage-keys/storage-generation-1.json \
-  --require-signature /srv/recovery/agentos-trust/release-2026.1.json \
-  --require-anchor /srv/recovery/agentos-anchors/nightly_2026_07_25.json \
+install -d -m 700 /srv/recovery/starlings-anchors
+starlingsctl backup-anchor-create \
+  /var/lib/starlings-backups/nightly_2026_07_25 \
+  /srv/recovery/starlings-trust/release-2026.1.json \
+  /srv/recovery/starlings-anchors/nightly_2026_07_25.json \
+  --storage-key /etc/starlings/storage-keys/storage-generation-1.json
+starlingsctl backup-verify /var/lib/starlings-backups/nightly_2026_07_25 \
+  --storage-key /etc/starlings/storage-keys/storage-generation-1.json \
+  --require-signature /srv/recovery/starlings-trust/release-2026.1.json \
+  --require-anchor /srv/recovery/starlings-anchors/nightly_2026_07_25.json
+starlingsctl backup-restore /var/lib/starlings-backups/nightly_2026_07_25 \
+  /var/lib/starlings/starlings.db \
+  --storage-key /etc/starlings/storage-keys/storage-generation-1.json \
+  --require-signature /srv/recovery/starlings-trust/release-2026.1.json \
+  --require-anchor /srv/recovery/starlings-anchors/nightly_2026_07_25.json \
   --confirm-offline
 ```
 
@@ -526,10 +535,10 @@ Preview a 30-day policy while always keeping seven backups, then enforce the
 same policy:
 
 ```bash
-agentctl --addr 127.0.0.1:7777 --token "$AGENT_SERVER_TOKEN" \
-  backup-retention /var/lib/agentos/backups 7 2592000 --dry-run
-agentctl --addr 127.0.0.1:7777 --token "$AGENT_SERVER_TOKEN" \
-  backup-retention /var/lib/agentos/backups 7 2592000 --confirm
+starlingsctl --addr 127.0.0.1:7777 --token "$STARLINGS_SERVER_TOKEN" \
+  backup-retention /var/lib/starlings/backups 7 2592000 --dry-run
+starlingsctl --addr 127.0.0.1:7777 --token "$STARLINGS_SERVER_TOKEN" \
+  backup-retention /var/lib/starlings/backups 7 2592000 --confirm
 ```
 
 The typed SDK separates preview from enforcement and requires
@@ -546,7 +555,7 @@ copies and require an independent lifecycle policy.
 
 ## Automatic local backups
 
-`agent-server` starts one backup-maintenance loop when `[backup].enabled` is
+`starlings-server` starts one backup-maintenance loop when `[backup].enabled` is
 true. The root must be absolute; interval, retention age, and `keep_latest`
 must be positive, and the retention age cannot be shorter than the interval.
 Invalid policy fails startup before creating the data directory. Defaults keep
@@ -555,7 +564,7 @@ the scheduler disabled, so an upgrade never starts writing to an unchosen path.
 ```toml
 [backup]
 enabled = true
-root = "/var/lib/agentos-backups"
+root = "/var/lib/starlings-backups"
 interval_seconds = 3600
 run_on_start = true
 keep_latest = 24
@@ -570,26 +579,26 @@ increments bounded health counters. A retention failure never rolls back or
 deletes the new verified backup; the next cycle can retry cleanup.
 
 The system-only `storage_backup_status` operation, typed
-`KernelClient::storage_backup_status`, and `agentctl backup-status` report the
+`KernelClient::storage_backup_status`, and `starlingsctl backup-status` report the
 policy, attempts, successes, failures, consecutive failures, deleted count,
 last timestamps, last backup name, and a bounded diagnostic. Prometheus exports
 the same health without path labels:
 
-- `agentos_storage_encryption_enabled`
-- `agentos_backup_scheduler_enabled`
-- `agentos_backup_signing_enabled`
-- `agentos_backup_attempts_total`
-- `agentos_backup_successes_total`
-- `agentos_backup_failures_total`
-- `agentos_backup_retention_deleted_total`
-- `agentos_backup_erasure_purge_attempts_total`
-- `agentos_backup_erasure_purge_successes_total`
-- `agentos_backup_erasure_purge_failures_total`
-- `agentos_backup_erasure_purge_deleted_total`
-- `agentos_backup_consecutive_failures`
-- `agentos_backup_last_success_unixtime_seconds`
+- `starlings_storage_encryption_enabled`
+- `starlings_backup_scheduler_enabled`
+- `starlings_backup_signing_enabled`
+- `starlings_backup_attempts_total`
+- `starlings_backup_successes_total`
+- `starlings_backup_failures_total`
+- `starlings_backup_retention_deleted_total`
+- `starlings_backup_erasure_purge_attempts_total`
+- `starlings_backup_erasure_purge_successes_total`
+- `starlings_backup_erasure_purge_failures_total`
+- `starlings_backup_erasure_purge_deleted_total`
+- `starlings_backup_consecutive_failures`
+- `starlings_backup_last_success_unixtime_seconds`
 
-The Compose profile enables hourly backups on a separate `agentos-backups`
+The Compose profile enables hourly backups on a separate `starlings-backups`
 volume. A separate mount protects against deletion of the live data volume, but
 it is still local to one Docker host. Operators must replicate verified
 snapshots to an independently governed failure domain to claim node-loss
@@ -599,7 +608,9 @@ recovery.
 
 `storage::restore_backup` is intentionally offline. Every file-backed kernel
 (and every standalone file-backed context manager) holds an exclusive lock on
-`agent_os.db.lock` for its lifetime, and restore must acquire the same lock. A
+`starlings.db.lock` for its lifetime, and restore must acquire the same lock
+(a pre-rename data directory keeps its `agent_os.db` and `agent_os.db.lock`;
+the kernel and the recovery commands resolve the same file). A
 running kernel therefore causes restore to fail before the destination is
 changed.
 
@@ -618,20 +629,20 @@ Verify a signed backup without changing any state, then stop the server and run
 configured-host recovery:
 
 ```bash
-agentctl backup-verify /var/lib/agentos/backups/nightly_2026_07_25 \
-  --storage-key /etc/agentos/storage-keys/storage-generation-1.json \
-  --require-signature /srv/recovery/agentos-trust/release-2026.1.json \
-  --require-anchor /srv/recovery/agentos-anchors/nightly_2026_07_25.json
-agentctl backup-disaster-recover \
-  /var/lib/agentos/backups/nightly_2026_07_25 \
-  /etc/agentos/config.toml \
-  /srv/recovery/agentos-trust/release-2026.1.json \
-  /srv/recovery/agentos-anchors/nightly_2026_07_25.json \
+starlingsctl backup-verify /var/lib/starlings/backups/nightly_2026_07_25 \
+  --storage-key /etc/starlings/storage-keys/storage-generation-1.json \
+  --require-signature /srv/recovery/starlings-trust/release-2026.1.json \
+  --require-anchor /srv/recovery/starlings-anchors/nightly_2026_07_25.json
+starlingsctl backup-disaster-recover \
+  /var/lib/starlings/backups/nightly_2026_07_25 \
+  /etc/starlings/config.toml \
+  /srv/recovery/starlings-trust/release-2026.1.json \
+  /srv/recovery/starlings-anchors/nightly_2026_07_25.json \
   --confirm-offline
 ```
 
 The recovery command requires an existing configuration with an absolute
-`data_dir`, derives `agent_os.db` and its independently retained storage key
+`data_dir`, derives `starlings.db` and its independently retained storage key
 from that configuration, and always requires the external public trust file
 and exact recovery anchor.
 After authenticated restore, it boots the complete configured kernel, including
@@ -675,11 +686,11 @@ independent copy of the complete directory, and use the explicit corruption
 workflow:
 
 ```bash
-agentctl backup-corruption-recover \
-  /var/lib/agentos/backups/nightly_2026_07_25 \
-  /etc/agentos/config.toml \
-  /srv/recovery/agentos-trust/release-2026.1.json \
-  /srv/recovery/agentos-anchors/nightly_2026_07_25.json \
+starlingsctl backup-corruption-recover \
+  /var/lib/starlings/backups/nightly_2026_07_25 \
+  /etc/starlings/config.toml \
+  /srv/recovery/starlings-trust/release-2026.1.json \
+  /srv/recovery/starlings-anchors/nightly_2026_07_25.json \
   5df0185b-03c3-4f1d-8026-2d99d4d82f22 \
   --confirm-offline
 ```
@@ -694,7 +705,7 @@ still owned by a running kernel.
 Preflight checks inspect an isolated copy because SQLite may update `-shm` even
 when a connection is read-only. Once the signed backup, key, UUID, paths, and
 lease pass, recovery writes an owner-only, secret-free journal beside
-`agent_os.db`, then moves the original database and its exact WAL/SHM files
+`starlings.db`, then moves the original database and its exact WAL/SHM files
 into a unique owner-only quarantine. It copies and re-verifies the backup,
 publishes it atomically, boots the complete configured kernel, and verifies
 that every persisted agent returns to the live enforcement registry.
@@ -733,7 +744,7 @@ tool services. A trusted system operator can inspect the combined, versioned
 policy document through `KernelClient::storage_data_inventory` or:
 
 ```bash
-agentctl --addr 127.0.0.1:7777 --token "$AGENT_SERVER_TOKEN" \
+starlingsctl --addr 127.0.0.1:7777 --token "$STARLINGS_SERVER_TOKEN" \
   data-inventory
 ```
 
@@ -809,12 +820,12 @@ credentials. Pre-commit failures reopen credentials whose identities remain
 valid. Operators can use the typed SDK or:
 
 ```bash
-agentctl --addr 127.0.0.1:7777 --token "$AGENT_SERVER_TOKEN" \
+starlingsctl --addr 127.0.0.1:7777 --token "$STARLINGS_SERVER_TOKEN" \
   erase-agent 00000000-0000-0000-0000-000000000001 \
   --confirm 00000000-0000-0000-0000-000000000001
-agentctl --addr 127.0.0.1:7777 --token "$AGENT_SERVER_TOKEN" \
+starlingsctl --addr 127.0.0.1:7777 --token "$STARLINGS_SERVER_TOKEN" \
   erase-user USER_ID --confirm USER_ID
-agentctl --addr 127.0.0.1:7777 --token "$AGENT_SERVER_TOKEN" \
+starlingsctl --addr 127.0.0.1:7777 --token "$STARLINGS_SERVER_TOKEN" \
   erase-tenant TENANT_ID --confirm TENANT_ID
 ```
 

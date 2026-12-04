@@ -1,4 +1,4 @@
-//! os-demo — a keyless, LLM-free proof that the AI Agent OS enforcement layer
+//! os-demo — a keyless, LLM-free proof that the Starlings enforcement layer
 //! is load-bearing on the live runtime path.
 //!
 //! Every check below boots a real in-memory `AgentKernelImpl` and spawns the
@@ -70,7 +70,7 @@ async fn main() {
     let mut board = Scoreboard::new();
 
     println!("════════════════════════════════════════════════════════════");
-    println!("  AI Agent OS — load-bearing enforcement demo (keyless, no LLM)");
+    println!("  Starlings — load-bearing enforcement demo (keyless, no LLM)");
     println!("════════════════════════════════════════════════════════════");
     println!();
 

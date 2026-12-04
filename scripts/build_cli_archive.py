@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the canonical deterministic AI Agent OS CLI release archive."""
+"""Build the canonical deterministic Starlings CLI release archive."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ import zipfile
 from pathlib import Path
 
 
-BINARIES = ("agent", "agent-server", "agent-tui", "agentctl", "agent-code")
+BINARIES = ("starlings", "starlings-server", "starlings-tui", "starlingsctl", "starlings-code")
 MAX_BINARY_BYTES = 256 * 1024 * 1024
 
 

@@ -1,7 +1,7 @@
 # Operations and introspection API
 
 `OperatorSnapshot` is the supported remote proc/sysctl analogue. The Rust SDK
-exposes it as `KernelClient::operator_snapshot()`, `agentctl inspect` prints the
+exposes it as `KernelClient::operator_snapshot()`, `starlingsctl inspect` prints the
 same typed snapshot as JSON, and the TUI refreshes from it. The legacy in-memory
 `ProcFs` and `Sysctl` helpers are not public sources of truth and are not host
 filesystem mounts.
@@ -68,7 +68,7 @@ The public settings are intentionally small. Every value drives a live path:
 Use `KernelClient::list_operator_tunables`,
 `set_operator_tunable(name, value, expected_revision)`, and
 `rollback_operator_tunable(name, target_revision, expected_revision)`.
-`agentctl` exposes the same operations as `tunables`, `tunable-set`,
+`starlingsctl` exposes the same operations as `tunables`, `tunable-set`,
 `tunable-rollback`, and `tunable-history`.
 
 Updates run under `BEGIN IMMEDIATE` and compare the caller's expected revision.
@@ -83,12 +83,12 @@ The canonical CLI exposes the public system audit reads without opening the
 database or an in-process kernel:
 
 ```bash
-agentctl --addr 127.0.0.1:7777 --token "$AGENT_SERVER_TOKEN" gate-stats
-agentctl --addr 127.0.0.1:7777 --token "$AGENT_SERVER_TOKEN" node-control-audit 100
-agentctl --addr 127.0.0.1:7777 --token "$AGENT_SERVER_TOKEN" cluster-membership-audit 100
-agentctl --addr 127.0.0.1:7777 --token "$AGENT_SERVER_TOKEN" cluster-certificate-rollout-audit 100
-agentctl --addr 127.0.0.1:7777 --token "$AGENT_SERVER_TOKEN" tunable-history
-agentctl --addr 127.0.0.1:7777 --token "$AGENT_SERVER_TOKEN" service-history
+starlingsctl --addr 127.0.0.1:7777 --token "$STARLINGS_SERVER_TOKEN" gate-stats
+starlingsctl --addr 127.0.0.1:7777 --token "$STARLINGS_SERVER_TOKEN" node-control-audit 100
+starlingsctl --addr 127.0.0.1:7777 --token "$STARLINGS_SERVER_TOKEN" cluster-membership-audit 100
+starlingsctl --addr 127.0.0.1:7777 --token "$STARLINGS_SERVER_TOKEN" cluster-certificate-rollout-audit 100
+starlingsctl --addr 127.0.0.1:7777 --token "$STARLINGS_SERVER_TOKEN" tunable-history
+starlingsctl --addr 127.0.0.1:7777 --token "$STARLINGS_SERVER_TOKEN" service-history
 ```
 
 Limits default to 100 and the dedicated node/cluster commands accept

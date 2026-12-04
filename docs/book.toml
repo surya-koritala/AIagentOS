@@ -1,7 +1,7 @@
 [book]
-title = "AI Agent OS"
+title = "Starlings"
 description = "An OS kernel for AI agents — agents are processes, context is memory, tools are files, and the kernel orchestrates them."
-authors = ["AI Agent OS contributors"]
+authors = ["Starlings contributors"]
 language = "en"
 src = "src"
 
@@ -12,8 +12,8 @@ create-missing = false
 [output.html]
 default-theme = "navy"
 preferred-dark-theme = "navy"
-git-repository-url = "https://github.com/surya-koritala/AIagentOS"
-edit-url-template = "https://github.com/surya-koritala/AIagentOS/edit/main/docs/{path}"
+git-repository-url = "https://github.com/surya-koritala/starlings"
+edit-url-template = "https://github.com/surya-koritala/starlings/edit/main/docs/{path}"
 
 [output.html.fold]
 enable = true

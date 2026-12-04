@@ -1,8 +1,8 @@
-use agent_sdk::{
-    KernelClient, MountKind, WireErrorCode, WorkspaceKind, WorkspaceOpenRequest, WorkspaceRight,
-};
 use kernel::syscall_server::SyscallServer;
 use kernel::{AgentConfig, AgentKernelImpl, IsolationLevel, Priority, SandboxConfig};
+use starlings_sdk::{
+    KernelClient, MountKind, WireErrorCode, WorkspaceKind, WorkspaceOpenRequest, WorkspaceRight,
+};
 use std::{path::PathBuf, sync::Arc};
 
 struct Fixture {
@@ -14,7 +14,7 @@ struct Fixture {
 impl Fixture {
     async fn new() -> Self {
         let root =
-            std::env::temp_dir().join(format!("agentos-mount-wire-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("starlings-mount-wire-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(root.join("project")).unwrap();
         std::fs::write(root.join("project/file.bin"), b"mounted bytes").unwrap();
         let kernel = Arc::new(AgentKernelImpl::new().unwrap());
@@ -493,7 +493,7 @@ async fn mount_mutations_obey_exact_destination_fences_and_drain_allows_unmount(
     let agent = f.agent("fenced-mount", "team").await;
     let mut client = f.client().await;
     let view = client.vfs_namespace_mounts(&agent).await.unwrap();
-    let proof = agent_sdk::AgentMutationFenceProof {
+    let proof = starlings_sdk::AgentMutationFenceProof {
         cluster_id: uuid::Uuid::new_v4().to_string(),
         owner_node_id: f.kernel.cluster_control.status().unwrap().identity.node_id,
         authority_term: 1,
@@ -549,7 +549,7 @@ async fn mount_mutations_obey_exact_destination_fences_and_drain_allows_unmount(
     let node = f.kernel.cluster_control.status().unwrap();
     client
         .set_node_availability(
-            agent_sdk::NodeAvailability::Draining,
+            starlings_sdk::NodeAvailability::Draining,
             node.generation,
             "mount drain regression",
         )

@@ -36,6 +36,6 @@ jobs:
         with:
           save-if: false
       - name: Actual server handler reclamation
-        run: cargo test -p kernel stopping_the_listener_reclaims_live_connections_and_the_store --locked
+        run: cargo test -p starlings-kernel stopping_the_listener_reclaims_live_connections_and_the_store --locked
       - name: Real coding restart, cancellation and governance fixtures
         run: cargo test -p coding-agent --locked

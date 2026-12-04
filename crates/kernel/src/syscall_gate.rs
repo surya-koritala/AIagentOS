@@ -21,6 +21,11 @@ use crate::cgroups::{CgroupError, CgroupId, CgroupManager};
 use crate::mac::{MacDecision, MacEngine};
 use crate::namespaces::NamespaceId;
 
+mod run_mode;
+mod skill_scope;
+pub use run_mode::{PlanApprovalError, PlanIdentity, RunMode, RunModeStatus};
+pub use skill_scope::SkillScopeStatus;
+
 /// OS-level numeric agent identifier (analogue of a Linux PID).
 pub type Pid = u64;
 
@@ -64,6 +69,15 @@ pub enum GateDenial {
         tool: String,
         namespace: NamespaceId,
     },
+    /// The agent is in [`RunMode::Research`] and the tool is not read-only.
+    /// State-changing tools wait for an approved plan
+    /// ([`SyscallGate::approve_plan`]); capabilities do not lift this.
+    ChangeRequiresPlanApproval { tool: String },
+    /// A skill loaded in this turn restricted the agent to the tools the
+    /// loaded skills declared, and this state-changing tool is not among
+    /// them ([`SyscallGate::restrict_to_skill_tools`]). The restriction ends
+    /// with the turn; capabilities do not lift it.
+    OutsideSkillDeclaration { tool: String, skills: Vec<String> },
 }
 
 impl GateDenial {
@@ -98,6 +112,13 @@ impl GateDenial {
                 "tool '{}' not visible in agent's namespaces (ns={}, ENOENT)",
                 tool, namespace
             ),
+            GateDenial::ChangeRequiresPlanApproval { tool } => format!(
+                "tool '{tool}' changes state and the plan has not been approved; only read-only tools run in research mode (EPERM)"
+            ),
+            GateDenial::OutsideSkillDeclaration { tool, skills } => format!(
+                "tool '{tool}' changes state and is not declared by the skill(s) loaded in this turn ({}); until the turn ends only read-only tools and the tools those skills declared are admitted (EPERM)",
+                skills.join(", ")
+            ),
         }
     }
 }
@@ -117,12 +138,51 @@ struct ToolCallContract<'a> {
     required_capabilities: &'a [u64],
     approval_policy: crate::tools::ApprovalPolicy,
     approval_contract: Option<&'a str>,
+    /// Whether the call is free of side effects. Consulted only by the
+    /// run-mode (lockdown) stage.
+    read_only: bool,
 }
 
 pub(crate) struct GateAdmissionContract<'a> {
     pub(crate) approval_contract: &'a str,
     pub(crate) request_identity: &'a str,
     pub(crate) track_peripheral_activity: bool,
+    /// The registry's side-effect classification of the bound operation
+    /// ([`ToolBinding::is_read_only`](crate::tools::ToolBinding::is_read_only)).
+    pub(crate) read_only: bool,
+}
+
+/// Side effects of one gate evaluation (counters and audit events). A dry
+/// run evaluates with `live == false`, which turns every effect into a no-op.
+struct GateEffects<'a> {
+    gate: &'a SyscallGate,
+    live: bool,
+}
+
+impl GateEffects<'_> {
+    fn count(&self, counter: &AtomicU64) {
+        if self.live {
+            counter.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    fn record_agent_denial(&self, agent: uuid::Uuid, denial: &GateDenial) {
+        if self.live {
+            self.gate.record_agent_denial(agent, denial);
+        }
+    }
+
+    fn record_agent_allowed(&self, agent: uuid::Uuid, audited: bool) {
+        if self.live {
+            self.gate.record_agent_allowed(agent, audited);
+        }
+    }
+
+    fn emit_audit(&self, event: AuditEvent) {
+        if self.live {
+            self.gate.emit_audit(event);
+        }
+    }
 }
 
 struct AuthorizedToolCall {
@@ -144,6 +204,9 @@ struct AgentAuthorizationSnapshot {
     namespaces: Vec<NamespaceId>,
     registration_revision: u64,
     authorization_revision: u64,
+    /// Run-mode (lockdown) verdict. Carried in the snapshot so a plan
+    /// revocation racing final admission fails the call closed.
+    plan_gate: run_mode::PlanGate,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -328,6 +391,15 @@ const CAPABILITY_NAMES: &[(u64, &str)] = &[
     (CapabilitySet::CAP_SYS_RESOURCE, "CAP_SYS_RESOURCE"),
 ];
 
+/// Human-readable name of one capability bit (`CAP_UNKNOWN_<bit>` for a bit
+/// this build does not name).
+pub(crate) fn capability_name(bit: u64) -> String {
+    CAPABILITY_NAMES
+        .iter()
+        .find_map(|(known, name)| (*known == bit).then(|| name.to_string()))
+        .unwrap_or_else(|| format!("CAP_UNKNOWN_{bit}"))
+}
+
 /// Map a capability set to the human-readable names of its granted caps, in a
 /// stable (bit-ascending) order.
 fn capability_names(caps: &CapabilitySet) -> Vec<String> {
@@ -420,6 +492,12 @@ pub struct SyscallGate {
     /// contract identity/digest).
     /// No wire/package/MCP deserialization path can populate this map.
     approvals: DashMap<ApprovalKey, crate::tools::ApprovalPolicy>,
+    /// Per-agent run mode and plan approval (see [`run_mode`]). Absent means
+    /// the lockdown stage does not apply to the agent.
+    run_modes: DashMap<uuid::Uuid, run_mode::RunModeRecord>,
+    /// Per-agent, per-turn skill restriction (see [`skill_scope`]). Absent
+    /// means no skill restricted the current turn.
+    skill_scopes: DashMap<uuid::Uuid, skill_scope::SkillScopeRecord>,
     /// Gate-admitted peripheral calls, registered atomically with consumption
     /// of their exact single-use grant. Only opaque contract/request digests
     /// and cooperative cancellation handles are retained.
@@ -539,6 +617,7 @@ impl SyscallGate {
                 namespaces: record.namespaces.clone(),
                 registration_revision: record.registration_revision,
                 authorization_revision: record.authorization_revision,
+                plan_gate: self.plan_gate(kid),
             },
             tool_namespace: self.tool_namespace_state(tool_name),
             mac_revision: self.mac_revision.load(Ordering::SeqCst),
@@ -628,7 +707,7 @@ impl SyscallGate {
     ) -> Self {
         if !mac_enforcing {
             tracing::warn!(
-                target: "agentos::security",
+                target: "starlings::security",
                 "constructing a syscall gate with MAC enforcement DISABLED"
             );
         }
@@ -646,6 +725,8 @@ impl SyscallGate {
             tool_namespaces: DashMap::new(),
             tool_namespace_revision: AtomicU64::new(1),
             approvals: DashMap::new(),
+            run_modes: DashMap::new(),
+            skill_scopes: DashMap::new(),
             peripheral_activity: std::sync::Arc::new(DashMap::new()),
             next_pid: AtomicU64::new(1),
             next_cgroup_revision: AtomicU64::new(1),
@@ -681,7 +762,7 @@ impl SyscallGate {
     #[cfg(any(test, doc))]
     pub fn unconfined() -> Self {
         tracing::warn!(
-            target: "agentos::security",
+            target: "starlings::security",
             "constructing an UNCONFINED syscall gate; all tool security checks are bypassed"
         );
         let mut gate = Self::new(std::sync::Arc::new(CgroupManager::new()));
@@ -695,9 +776,57 @@ impl SyscallGate {
         *self.audit_sink.lock().unwrap() = Some(sink);
     }
 
+    /// Path-level MAC verdict for a composite filesystem tool that touches
+    /// many files in one authorized call (`grep`, `glob`, `apply_patch`).
+    ///
+    /// The call itself was admitted by
+    /// [`ToolRegistry::authorize_and_acquire_call`](crate::tools::ToolRegistry::authorize_and_acquire_call)
+    /// for its root path; this answers whether the same agent's MAC policy
+    /// also admits `action` on one file below that root, so a rule such as
+    /// "deny read `secrets/**`" cannot be sidestepped by searching the
+    /// workspace root. Unknown agents are denied.
+    ///
+    /// Blocking: must be called from a blocking worker, never from an async
+    /// task.
+    pub(crate) fn mac_allows_path_blocking(
+        &self,
+        kid: uuid::Uuid,
+        action: &str,
+        resource: &str,
+    ) -> bool {
+        if self.unconfined {
+            return true;
+        }
+        let Some(pid) = self.pid_of(kid) else {
+            return false;
+        };
+        !matches!(
+            self.mac.blocking_lock().check(pid, action, resource),
+            crate::mac::MacDecision::Deny
+        )
+    }
+
     /// Return whether mandatory access control is currently enforcing.
     pub async fn mac_is_enforcing(&self) -> bool {
         self.mac.lock().await.is_enforcing()
+    }
+
+    /// Deterministic description of the policy state that decides tool calls
+    /// for one agent: the MAC engine's inputs for its PID and its granted
+    /// capability set. `None` when the agent is not registered with the gate.
+    /// Run receipts hash this (together with the tool security catalog) into
+    /// their policy version.
+    pub async fn policy_material(&self, kid: uuid::Uuid) -> Option<serde_json::Value> {
+        let (pid, capabilities) = {
+            let record = self.records.get(&kid)?;
+            (record.pid, capability_names(&record.caps))
+        };
+        let mac = self.mac.lock().await.policy_material(pid);
+        Some(serde_json::json!({
+            "unconfined": self.unconfined,
+            "capabilities": capabilities,
+            "mac": mac,
+        }))
     }
 
     /// Replace the live MAC policy and invalidate every authorization snapshot
@@ -743,7 +872,7 @@ impl SyscallGate {
     pub async fn set_mac_enforcing(&self, enforcing: bool) {
         if !enforcing {
             tracing::warn!(
-                target: "agentos::security",
+                target: "starlings::security",
                 "disabling MAC enforcement on a live syscall gate"
             );
         }
@@ -885,6 +1014,71 @@ impl SyscallGate {
             .is_none_or(|namespace| record.namespaces.contains(namespace.value()))
     }
 
+    /// Report why `kid` could **never** call this tool, whatever arguments it
+    /// supplies, or `None` when a call might be authorized.
+    ///
+    /// This is the argument-independent projection of the call-time checks in
+    /// the same order — registration, namespace visibility, required
+    /// capabilities, then MAC — reading the same agent record, tool-namespace
+    /// table, and MAC engine that enforcement reads. It exists so a caller can
+    /// avoid *offering* a tool that is certain to be refused. It is advisory:
+    ///
+    /// - it never authorizes anything, reserves no slot, consumes no approval,
+    ///   and touches no counter or audit sink;
+    /// - a MAC verdict that depends on the resource is treated as "might be
+    ///   allowed" (the tool stays offered);
+    /// - approval requirements are not denials — an approval-gated tool stays
+    ///   offered so the model can ask for it;
+    /// - cgroup and lifecycle state are transient and are not considered.
+    ///
+    /// Every real call still goes through
+    /// [`ToolRegistry::authorize_and_acquire_call`](crate::tools::ToolRegistry::authorize_and_acquire_call),
+    /// so hiding a tool can only remove calls that would have been denied.
+    pub async fn static_tool_denial(
+        &self,
+        kid: uuid::Uuid,
+        tool_name: &str,
+        security: &crate::tools::ToolSecurity,
+    ) -> Option<GateDenial> {
+        if self.unconfined {
+            return None;
+        }
+        let (pid, caps, namespaces) = {
+            let Some(record) = self.records.get(&kid) else {
+                return Some(GateDenial::UnknownAgent);
+            };
+            (record.pid, record.caps.clone(), record.namespaces.clone())
+        };
+        if let Some(namespace) = self.tool_namespaces.get(tool_name).map(|entry| *entry) {
+            if !namespaces.contains(&namespace) {
+                return Some(GateDenial::NotInNamespace {
+                    tool: tool_name.to_string(),
+                    namespace,
+                });
+            }
+        }
+        if let Some(&missing) = security
+            .required_capabilities
+            .iter()
+            .find(|&&required| !caps.has(required))
+        {
+            return Some(GateDenial::MissingCapability(missing));
+        }
+        let action = security.action.as_str();
+        if self
+            .mac
+            .lock()
+            .await
+            .denies_action_for_every_resource(pid, action)
+        {
+            return Some(GateDenial::MacDeny {
+                action,
+                resource: "*".to_string(),
+            });
+        }
+        None
+    }
+
     /// Return whether a tool is global or belongs to the supplied tool
     /// namespace. This supports fail-closed package preflight before an agent
     /// record exists, without exposing the namespace assignment itself.
@@ -944,6 +1138,8 @@ impl SyscallGate {
         self.records.remove(&kid);
         self.approvals
             .retain(|(agent, _, _, _, _), _| *agent != kid);
+        self.run_modes.remove(&kid);
+        self.skill_scopes.remove(&kid);
         self.cancel_peripheral_for_agent_locked(kid);
         Ok(())
     }
@@ -963,6 +1159,8 @@ impl SyscallGate {
         self.records.remove(&kid);
         self.approvals
             .retain(|(agent, _, _, _, _), _| *agent != kid);
+        self.run_modes.remove(&kid);
+        self.skill_scopes.remove(&kid);
         self.cancel_peripheral_for_agent_locked(kid);
         Ok(())
     }
@@ -1359,6 +1557,7 @@ impl SyscallGate {
                 required_capabilities: &required_capabilities,
                 approval_policy: crate::tools::ApprovalPolicy::None,
                 approval_contract: None,
+                read_only: false,
             },
             true,
         )
@@ -1390,6 +1589,9 @@ impl SyscallGate {
                 required_capabilities: &security.required_capabilities,
                 approval_policy: security.approval_policy,
                 approval_contract: Some(&contract),
+                // Without the binding only the declared action is known, so
+                // this compatibility path is conservative: `Read` only.
+                read_only: security.is_read_only(),
             },
             true,
         )
@@ -1421,6 +1623,7 @@ impl SyscallGate {
                     approval_contract: &approval_contract,
                     request_identity: "legacy-test-request",
                     track_peripheral_activity: false,
+                    read_only: security.is_read_only(),
                 },
             )
             .await?;
@@ -1448,6 +1651,7 @@ impl SyscallGate {
             approval_contract,
             request_identity,
             track_peripheral_activity,
+            read_only,
         } = admission;
         let authorized = self
             .check_tool_call_contract(
@@ -1459,6 +1663,7 @@ impl SyscallGate {
                     required_capabilities: &security.required_capabilities,
                     approval_policy: security.approval_policy,
                     approval_contract: Some(approval_contract),
+                    read_only,
                 },
                 false,
             )
@@ -1571,6 +1776,26 @@ impl SyscallGate {
         contract: ToolCallContract<'_>,
         count_success: bool,
     ) -> Result<AuthorizedToolCall, GateDenial> {
+        self.evaluate_tool_call_contract(kid, contract, count_success, false)
+            .await
+    }
+
+    /// The single gate decision function. Enforcement and dry runs both call
+    /// it, so the two cannot disagree about a verdict. With `dry_run` it
+    /// decides exactly as enforcement does but leaves no trace: no counter
+    /// moves, no audit event is emitted, and (as on the enforcing path) no
+    /// approval is consumed and no tool slot is reserved here.
+    async fn evaluate_tool_call_contract(
+        &self,
+        kid: uuid::Uuid,
+        contract: ToolCallContract<'_>,
+        count_success: bool,
+        dry_run: bool,
+    ) -> Result<AuthorizedToolCall, GateDenial> {
+        let fx = GateEffects {
+            gate: self,
+            live: !dry_run,
+        };
         let ToolCallContract {
             tool_name,
             resource,
@@ -1578,13 +1803,14 @@ impl SyscallGate {
             required_capabilities,
             approval_policy,
             approval_contract,
+            read_only,
         } = contract;
         // Explicitly-ungoverned gate (test / non-OS contexts only — see
         // `SyscallGate::unconfined`): allow everything without registration.
         if self.unconfined {
             if count_success {
-                self.allowed.fetch_add(1, Ordering::Relaxed);
-                self.record_agent_allowed(kid, false);
+                fx.count(&self.allowed);
+                fx.record_agent_allowed(kid, false);
             }
             return Ok(AuthorizedToolCall {
                 pid: 0,
@@ -1598,8 +1824,8 @@ impl SyscallGate {
             match self.authorization_snapshot_locked(kid, tool_name) {
                 Ok(snapshot) => snapshot,
                 Err(GateDenial::UnknownAgent) => {
-                    self.denied_unknown.fetch_add(1, Ordering::Relaxed);
-                    self.record_agent_denial(kid, &GateDenial::UnknownAgent);
+                    fx.count(&self.denied_unknown);
+                    fx.record_agent_denial(kid, &GateDenial::UnknownAgent);
                     return Err(GateDenial::UnknownAgent);
                 }
                 Err(other) => return Err(other),
@@ -1607,8 +1833,8 @@ impl SyscallGate {
         };
         let agent = &snapshot.agent;
         if !agent.accepting_tool_calls {
-            self.denied_cgroup.fetch_add(1, Ordering::Relaxed);
-            self.record_agent_denial(
+            fx.count(&self.denied_cgroup);
+            fx.record_agent_denial(
                 kid,
                 &GateDenial::CgroupUnavailable(
                     "agent tool admission is closed for lifecycle cleanup".into(),
@@ -1623,8 +1849,8 @@ impl SyscallGate {
         //    the agent must be a member of it. Untagged tools are global.
         if let Some(tool_ns) = snapshot.tool_namespace.namespace {
             if !agent.namespaces.contains(&tool_ns) {
-                self.denied_namespace.fetch_add(1, Ordering::Relaxed);
-                self.record_agent_denial(
+                fx.count(&self.denied_namespace);
+                fx.record_agent_denial(
                     kid,
                     &GateDenial::NotInNamespace {
                         tool: tool_name.to_string(),
@@ -1638,18 +1864,76 @@ impl SyscallGate {
             }
         }
 
+        // 0b. Run mode (lockdown). In `Research` mode only read-only tools are
+        //     admitted, whatever capabilities the agent holds. This sits after
+        //     namespace visibility (a hidden tool stays indistinguishable from
+        //     a missing one) and before capability, MAC and per-tool approval,
+        //     so the model is told the real reason: the plan is not approved.
+        if !agent.plan_gate.admits(tool_name, read_only) {
+            self.denied_approval.fetch_add(1, Ordering::Relaxed);
+            let denial = GateDenial::ChangeRequiresPlanApproval {
+                tool: tool_name.to_string(),
+            };
+            self.record_agent_denial(kid, &denial);
+            self.emit_audit(AuditEvent {
+                agent: kid,
+                pid: agent.pid,
+                tool: tool_name.to_string(),
+                action,
+                resource: crate::resources::opaque_identity(resource.as_bytes()),
+                decision: AuditDecision::Denied,
+            });
+            return Err(denial);
+        }
+
+        // 0c. Skill restriction ("no new privileges"). A skill loaded in this
+        //     turn may have narrowed the agent to the state-changing tools
+        //     the loaded skills declared. Like the run-mode stage it sits
+        //     after namespace visibility and before capability, MAC and
+        //     per-tool approval, and it can only deny.
+        if !read_only {
+            let outside = self
+                .skill_scopes
+                .get(&kid)
+                .filter(|scope| !scope.admits(tool_name))
+                .map(|scope| scope.skill_names());
+            if let Some(skills) = outside {
+                self.denied_approval.fetch_add(1, Ordering::Relaxed);
+                let denial = GateDenial::OutsideSkillDeclaration {
+                    tool: tool_name.to_string(),
+                    skills,
+                };
+                self.record_agent_denial(kid, &denial);
+                self.emit_audit(AuditEvent {
+                    agent: kid,
+                    pid: agent.pid,
+                    tool: tool_name.to_string(),
+                    action,
+                    resource: crate::resources::opaque_identity(resource.as_bytes()),
+                    decision: AuditDecision::Denied,
+                });
+                return Err(denial);
+            }
+        }
+
         // 1. Capability check.
         for &required in required_capabilities {
             if !agent.caps.has(required) {
-                self.denied_capability.fetch_add(1, Ordering::Relaxed);
-                self.record_agent_denial(kid, &GateDenial::MissingCapability(required));
+                fx.count(&self.denied_capability);
+                fx.record_agent_denial(kid, &GateDenial::MissingCapability(required));
                 return Err(GateDenial::MissingCapability(required));
             }
         }
 
         // 2. MAC check.
         #[cfg(test)]
-        if let Some(hook) = self.authorization_snapshot_hook.lock().unwrap().clone() {
+        if let Some(hook) = self
+            .authorization_snapshot_hook
+            .lock()
+            .unwrap()
+            .clone()
+            .filter(|_| !dry_run)
+        {
             let _ = hook.send(());
         }
         let mac_decision = {
@@ -1659,15 +1943,15 @@ impl SyscallGate {
         let audited = match mac_decision {
             MacDecision::Deny => {
                 let resource_identity = crate::resources::opaque_identity(resource.as_bytes());
-                self.denied_mac.fetch_add(1, Ordering::Relaxed);
-                self.record_agent_denial(
+                fx.count(&self.denied_mac);
+                fx.record_agent_denial(
                     kid,
                     &GateDenial::MacDeny {
                         action,
                         resource: resource_identity.clone(),
                     },
                 );
-                self.emit_audit(AuditEvent {
+                fx.emit_audit(AuditEvent {
                     agent: kid,
                     pid: agent.pid,
                     tool: tool_name.to_string(),
@@ -1684,8 +1968,8 @@ impl SyscallGate {
             // sink this is just a counter; with one wired it lands in the audit log.
             MacDecision::Audit => {
                 if count_success {
-                    self.audited.fetch_add(1, Ordering::Relaxed);
-                    self.emit_audit(AuditEvent {
+                    fx.count(&self.audited);
+                    fx.emit_audit(AuditEvent {
                         agent: kid,
                         pid: agent.pid,
                         tool: tool_name.to_string(),
@@ -1702,7 +1986,7 @@ impl SyscallGate {
         #[cfg(test)]
         let mac_checked_hook = { self.mac_checked_hook.lock().unwrap().clone() };
         #[cfg(test)]
-        if let Some(hook) = mac_checked_hook {
+        if let Some(hook) = mac_checked_hook.filter(|_| !dry_run) {
             let _ = hook.entered.send(());
             hook.release.notified().await;
         }
@@ -1725,15 +2009,15 @@ impl SyscallGate {
                 .get(&key)
                 .is_some_and(|entry| (*entry).satisfies(approval_policy));
             if !approved {
-                self.denied_approval.fetch_add(1, Ordering::Relaxed);
-                self.record_agent_denial(
+                fx.count(&self.denied_approval);
+                fx.record_agent_denial(
                     kid,
                     &GateDenial::ApprovalRequired {
                         tool: tool_name.to_string(),
                         policy: approval_policy,
                     },
                 );
-                self.emit_audit(AuditEvent {
+                fx.emit_audit(AuditEvent {
                     agent: kid,
                     pid: agent.pid,
                     tool: tool_name.to_string(),
@@ -1756,20 +2040,20 @@ impl SyscallGate {
         // slot atomically in `acquire_tool_call_if_unchanged`; checking the old
         // PID here first would obscure unregister/re-register ABA as a generic
         // hierarchy error.
-        if count_success {
+        if count_success || dry_run {
             self.cgroups
                 .quota_constraints_for_agent(agent.cgroup, agent.pid)
                 .map_err(|error| {
-                    self.denied_cgroup.fetch_add(1, Ordering::Relaxed);
+                    fx.count(&self.denied_cgroup);
                     let denial = GateDenial::CgroupUnavailable(error.to_string());
-                    self.record_agent_denial(kid, &denial);
+                    fx.record_agent_denial(kid, &denial);
                     denial
                 })?;
         }
 
         if count_success {
-            self.allowed.fetch_add(1, Ordering::Relaxed);
-            self.record_agent_allowed(kid, audited);
+            fx.count(&self.allowed);
+            fx.record_agent_allowed(kid, audited);
         }
         Ok(AuthorizedToolCall {
             pid: agent.pid,
@@ -1777,6 +2061,38 @@ impl SyscallGate {
             pending_approval,
             snapshot: Some(snapshot),
         })
+    }
+
+    /// Decide what [`authorize_and_acquire_tool_call_declared_contract`]
+    /// would rule for this call, through the same decision function, without
+    /// any side effect. A transiently full tool-slot limit is not predicted:
+    /// slots are only reserved by a real call.
+    ///
+    /// [`authorize_and_acquire_tool_call_declared_contract`]: Self::authorize_and_acquire_tool_call_declared_contract
+    pub(crate) async fn dry_run_tool_call_declared_contract(
+        &self,
+        kid: uuid::Uuid,
+        tool_name: &str,
+        resource: &str,
+        security: &crate::tools::ToolSecurity,
+        approval_contract: &str,
+    ) -> Result<(), GateDenial> {
+        self.evaluate_tool_call_contract(
+            kid,
+            ToolCallContract {
+                tool_name,
+                resource,
+                action: security.action.as_str(),
+                required_capabilities: &security.required_capabilities,
+                approval_policy: security.approval_policy,
+                approval_contract: Some(approval_contract),
+                read_only: security.is_read_only(),
+            },
+            false,
+            true,
+        )
+        .await
+        .map(|_| ())
     }
 
     /// Compatibility no-op. Provider usage is reserved/reconciled by the
@@ -1910,7 +2226,9 @@ impl SyscallGate {
                 GateDenial::MacDeny { .. } => {
                     stats.denied_mac = stats.denied_mac.saturating_add(1);
                 }
-                GateDenial::ApprovalRequired { .. } => {
+                GateDenial::ApprovalRequired { .. }
+                | GateDenial::ChangeRequiresPlanApproval { .. }
+                | GateDenial::OutsideSkillDeclaration { .. } => {
                     stats.denied_approval = stats.denied_approval.saturating_add(1);
                 }
                 GateDenial::CgroupQuota
@@ -1957,6 +2275,12 @@ impl SyscallGate {
 impl crate::ipc::NamespaceVisibility for SyscallGate {
     fn allows(&self, from: uuid::Uuid, to: uuid::Uuid) -> bool {
         self.shares_namespace(from, to)
+    }
+}
+
+impl crate::vfs::fileops::PathPolicy for SyscallGate {
+    fn allows(&self, agent: uuid::Uuid, action: &str, resource: &str) -> bool {
+        self.mac_allows_path_blocking(agent, action, resource)
     }
 }
 

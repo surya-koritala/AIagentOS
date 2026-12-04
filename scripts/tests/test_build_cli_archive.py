@@ -39,10 +39,10 @@ class CliArchiveBuildTests(unittest.TestCase):
                 self.assertEqual(stat.S_IMODE(info.external_attr >> 16), 0o755)
 
     def test_missing_non_executable_and_existing_output_fail_closed(self):
-        (self.source / "agent").unlink()
+        (self.source / "starlings").unlink()
         with self.assertRaisesRegex(ArchiveBuildError, "cannot inspect"):
             build_archive(self.source, self.root / "missing.zip")
-        agent = self.source / "agent"
+        agent = self.source / "starlings"
         agent.write_bytes(b"agent")
         agent.chmod(0o644)
         with self.assertRaisesRegex(ArchiveBuildError, "must be executable"):
@@ -61,9 +61,9 @@ class CliArchiveBuildTests(unittest.TestCase):
         source_link.symlink_to(real_source, target_is_directory=True)
         with self.assertRaisesRegex(ArchiveBuildError, "real directory"):
             build_archive(source_link, self.root / "source-link.zip")
-        agent = self.source / "agent"
+        agent = self.source / "starlings"
         agent.unlink()
-        agent.symlink_to(self.source / "agentctl")
+        agent.symlink_to(self.source / "starlingsctl")
         with self.assertRaisesRegex(ArchiveBuildError, "regular non-symlink"):
             build_archive(self.source, self.root / "binary-link.zip")
 

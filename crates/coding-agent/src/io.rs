@@ -1,7 +1,7 @@
 use crate::types::{Journal, MAX_FILE_BYTES, MAX_JOURNAL_BYTES};
 use crate::Error;
-use agent_sdk::{KernelClient, WorkspaceKind, WorkspaceOpenRequest, WorkspaceRight};
 use chrono::Utc;
+use starlings_sdk::{KernelClient, WorkspaceKind, WorkspaceOpenRequest, WorkspaceRight};
 use std::future::Future;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
@@ -104,7 +104,7 @@ impl JobIo {
     pub(crate) async fn wait<T>(
         duration: Duration,
         cancel: CancellationToken,
-        future: impl Future<Output = Result<T, agent_sdk::SdkError>>,
+        future: impl Future<Output = Result<T, starlings_sdk::SdkError>>,
     ) -> Result<T, Error> {
         tokio::select! {
             biased;

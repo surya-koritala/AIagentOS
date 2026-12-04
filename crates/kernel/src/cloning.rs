@@ -649,6 +649,7 @@ impl Drop for AbortClone<'_> {
         kernel.budget_enforcer.unregister_agent(self.child);
         kernel.observability.purge_agent(self.child);
         kernel.syscall_gate.purge_agent_stats(self.child);
+        kernel.rewind.store.purge_agent(self.child);
         if let Err(error) = kernel.reclaim_agent_cgroup(self.child) {
             tracing::error!("clone cgroup rollback failed: {error}");
         }
@@ -897,6 +898,15 @@ impl AgentKernelImpl {
             .reopen_tool_admission(child)
             .map_err(|error| policy(error.to_string()))?;
         rollback.armed = false;
+        // A fork carries the session workspace documents with it. The clone
+        // itself is already durable, so a failed copy is reported, not fatal.
+        if let Some(source) = source.as_deref() {
+            if let Err(error) =
+                self.copy_session_files(parent, source, child, &format!("clone:{child}"))
+            {
+                tracing::warn!(parent = %parent, child = %child, "session files were not copied to the clone: {error}");
+            }
+        }
         let _ = self.event_tx.send(KernelEvent::AgentCreated(child));
         Ok(CloneResult {
             parent_id: parent,

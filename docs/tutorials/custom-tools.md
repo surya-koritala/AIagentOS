@@ -2,7 +2,7 @@
 
 ## TOML-based Tools (No Code)
 
-Create `~/.config/ai-agent-os/tools.toml`:
+Create `~/.config/starlings/tools.toml`:
 
 ```toml
 [[tool]]
@@ -57,12 +57,12 @@ as are invalid, incomplete, or contradictory declarations.
 
 Connect to an MCP-compatible tool server only after assigning a local security
 contract to each discovered tool. MCP metadata is untrusted: tools without the
-`agentosSecurity`, `agentosResourceType`, and `agentosOperation` extensions are
+`starlingsSecurity`, `starlingsResourceType`, and `starlingsOperation` extensions are
 discoverable but registration fails closed. The declared resource type/action
 pair must also agree. These extensions describe policy; they do not let the MCP
 server grant capabilities, approvals, namespaces, or an unconfined gate.
 
-Create `~/.config/ai-agent-os/mcp_servers.json`:
+Create `~/.config/starlings/mcp_servers.json`:
 ```json
 [
   {

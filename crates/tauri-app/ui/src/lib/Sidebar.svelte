@@ -42,7 +42,7 @@
 <aside class="sidebar">
   <div class="logo">
     <span class="logo-icon" aria-hidden="true">⚡</span>
-    <span class="logo-text">Agent OS</span>
+    <span class="logo-text">Starlings</span>
   </div>
 
   <nav aria-label="Primary">

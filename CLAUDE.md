@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-AI Agent OS is a Rust workspace that implements a Linux-kernel-inspired runtime for managing AI agents. The mental model is the load-bearing thing here: **agents are processes, context is virtual memory, tools are files, and the kernel orchestrates them**. Every module name in `crates/kernel/src/` maps to a Linux kernel subsystem — see `docs/ARCHITECTURE.md` for the mapping table. When in doubt about where something belongs, find its Linux analogue first.
+Starlings is a Rust workspace that implements a Linux-kernel-inspired runtime for managing AI agents. The mental model is the load-bearing thing here: **agents are processes, context is virtual memory, tools are files, and the kernel orchestrates them**. Every module name in `crates/kernel/src/` maps to a Linux kernel subsystem — see `docs/ARCHITECTURE.md` for the mapping table. When in doubt about where something belongs, find its Linux analogue first.
 
 ## Common Commands
 
@@ -13,20 +13,20 @@ AI Agent OS is a Rust workspace that implements a Linux-kernel-inspired runtime 
 cargo test --workspace --exclude tauri-app
 
 # Test a single crate / module / test name
-cargo test --package kernel
-cargo test --package kernel execution            # filter by name substring
-cargo test --package adapters
+cargo test --package starlings-kernel
+cargo test --package starlings-kernel execution            # filter by name substring
+cargo test --package starlings-adapters
 cargo test --package integration-tests           # property + e2e tests in tests/src/
 
 # Lint / format (CI gates on fmt; clippy is continue-on-error but treats warnings as errors locally)
 cargo fmt --all -- --check
 cargo clippy --workspace --exclude tauri-app -- -D warnings
 
-# Run the headless agent CLI (binary is `agent`, not `agent-cli`)
-cargo run --package agent-cli                          # interactive REPL
-cargo run --package agent-cli -- -c "do something"     # one-shot
-cargo run --package agent-cli -- --conversation <ID>   # resume
-echo "input" | cargo run --package agent-cli -- "prompt"  # pipe mode
+# Run the headless agent CLI (binary is `starlings`, not `starlings-cli`)
+cargo run --package starlings-cli                          # interactive REPL
+cargo run --package starlings-cli -- -c "do something"     # one-shot
+cargo run --package starlings-cli -- --conversation <ID>   # resume
+echo "input" | cargo run --package starlings-cli -- "prompt"  # pipe mode
 
 # Tauri desktop app (requires libgtk-3-dev, libwebkit2gtk-4.1-dev, libayatana-appindicator3-dev, librsvg2-dev on Linux)
 cd crates/tauri-app/ui && npm install && npx vite build
@@ -37,7 +37,7 @@ cargo run --package os-benchmark --bin os-benchmark
 cargo run --package os-benchmark --bin stress-test
 ```
 
-LLM provider config is via env vars (see `.env.example`); Azure OpenAI is the default. Other supported providers: `openai`, `anthropic`, `local` (Ollama). The CLI reads `config.llm_provider` to decide which adapter to register — see `crates/cli/src/main.rs` `register_providers`.
+LLM provider config is via env vars (see `.env.example`) and the `[provider]` config table; Azure OpenAI is the default. Other supported providers include `openai`, `anthropic`, `local` (Ollama), `vllm`, the generic `openai-compatible`, and its presets `glyd`, `openrouter`, `llamacpp` (see `docs/PROVIDERS.md`). `starlings models` lists what the configured provider reports. The CLI reads `config.llm_provider` to decide which adapter to register — see `crates/cli/src/main.rs` `register_providers`.
 
 ## Architecture
 
@@ -48,7 +48,9 @@ crates/
   kernel/      # The OS kernel — 50+ modules, each maps to a Linux subsystem
   adapters/    # LLM provider adapters (Azure OpenAI, OpenAI, Anthropic, local Ollama)
   resources/   # Resource providers (filesystem, network, application)
-  cli/         # `agent` binary — headless terminal client
+  harness/     # User-space orchestrator (package `starlings-harness`): understand → plan → report → approval
+  harness-server/ # Conversation hub (package `starlings-harness-server`): hosts threads/turns/server requests and the orchestrator for every surface
+  cli/         # `starlings` binary — terminal client on the conversation hub; also `starlings acp`
   tauri-app/   # Desktop app (Rust backend + Svelte/Vite frontend)
 tests/         # Property-based + e2e tests (proptest, wiremock); package name `integration-tests`
 benchmarks/    # OS-level benchmarks + SWE-bench harness
@@ -61,9 +63,9 @@ examples/      # CLI usage examples
 
 - `AgentKernelImpl::new()` — in-memory SQLite, used by tests
 - `AgentKernelImpl::with_db_path(path)` — persistent SQLite at a chosen path
-- `AgentKernelImpl::from_config(&config)` — reads `config.data_dir` and persists to `agent_os.db`
+- `AgentKernelImpl::from_config(&config)` — reads `config.data_dir` and persists to `starlings.db` (a pre-rename data directory that only has `agent_os.db` keeps using it in place; always derive the path with `storage::resolve_database_path`, never by joining the filename yourself)
 
-The documented top-level entry points are the free functions `kernel::boot(&config)` and `kernel::boot_in_memory()` (lib.rs): they build the kernel **and** call `AgentKernelImpl::start_runtime()`, which spawns the scheduler observer that publishes the CFS pick into procfs as `current_agent`. Token-rate windows use durable fixed epochs and therefore do not need an in-process reset timer. `from_config`/`new` do *not* start the runtime themselves. The CLI, Tauri app, and `agent-server` intentionally construct from config and then call `start_runtime`; new entry points must use `boot()` or perform that same explicit startup.
+The documented top-level entry points are the free functions `kernel::boot(&config)` and `kernel::boot_in_memory()` (lib.rs): they build the kernel **and** call `AgentKernelImpl::start_runtime()`, which spawns the scheduler observer that publishes the CFS pick into procfs as `current_agent`. Token-rate windows use durable fixed epochs and therefore do not need an in-process reset timer. `from_config`/`new` do *not* start the runtime themselves. The CLI, Tauri app, and `starlings-server` intentionally construct from config and then call `start_runtime`; new entry points must use `boot()` or perform that same explicit startup.
 
 Agent creation flows through `create_agent_full`, which *admits* the agent to the priority `scheduler` (non-blocking — `scheduler.admit`) and enqueues it into the CFS run queue. Admission is to the *system*, not the CPU: a freshly-created agent isn't executing, so creation never blocks on the concurrency gate (this is the #38 fix — previously creation called the blocking `schedule()`, so the 11th live agent stalled ~10s then failed with `QueueFull`). The agent is marked `Running` only for the duration of each turn in `send_message` (`set_running`/`set_queued`), so `running_agents` reflects real concurrency; concurrent *execution* is bounded by the `rate_limiter` (`budgets.max_concurrent`, default 3). The blocking `AgentScheduler::schedule` / `MAX_CONCURRENT_AGENTS = 10` machinery remains as a standalone primitive but is no longer on the creation path.
 
@@ -75,6 +77,8 @@ When adding a new subsystem, wire it through `AgentKernelImpl::with_context_mana
 
 0. **Declaration check** — the tool must have a validated security declaration; unknown or undeclared tools fail closed.
 1. **Namespace visibility** — if the tool is tagged with a namespace, the calling agent must be a member; `NotInNamespace` otherwise. Untagged tools are global.
+   - **Run mode (lockdown)** — an agent in research mode (see Harness below) may only call tools whose declaration is read-only until its plan is approved; `ChangeRequiresPlanApproval` otherwise. Agents with no run mode are unaffected. This stage runs before the capability check, so no capability lifts it.
+   - **Skill restriction** — after an agent turn loads a skill that is restricted (untrusted skills by default, see `docs/SKILLS.md`), tools that are not read-only and not declared by the skills loaded in that turn are denied until the turn ends; `OutsideSkillDeclaration` otherwise. It only narrows: loading a skill never adds a capability, approval, MAC rule or run mode.
 2. **Capability check** — the validated declaration supplies the required capabilities (for example, `http_get` requires `CAP_NET_ACCESS`); `MissingCapability` otherwise.
 3. **MAC check** — `MacEngine::check(pid, action, resource)`; `MacDeny` if the policy returns Deny.
 4. **Approval check** — tools with a non-`None` approval policy require an exact, single-use grant.
@@ -88,7 +92,27 @@ The gate maintains a translation table from kernel `Uuid` agent IDs to `agent_st
 
 When adding a new tool, **classify it in `syscall_gate::classify_tool`** so it inherits the right action label and capability requirement. Don't bypass the gate from new code paths.
 
-### Linux → Agent OS mapping (load-bearing convention)
+### Harness (user-space orchestrator)
+
+`crates/harness` drives one request through Triage → Understand → DefineDone → Plan → Research → Report → AwaitApproval → Execute → Verify → Final (see `docs/HARNESS.md`). It is user space: it talks to the kernel only through `harness::KernelPort`, and it must stay out of the kernel crate. The rule it exists for, **research runs, changes wait for approval**, is enforced by the gate's run-mode stage (`crates/kernel/src/syscall_gate/run_mode.rs`), not by prompts: approvals are bound to `(conversation, plan_version, digest)` and never survive a plan change or a restart. Sub-agents are created with `AgentKernelImpl::spawn_supervised_agent` (`crates/kernel/src/supervisor.rs`), which attenuates capabilities and gives each its own cgroup. Session documents (`brief.md`, `done.md`, `plan.md`, `findings.md`, `decisions.md`, `log.md`) live in the agent's KV data under `session:<conversation>:` and are mirrored to `<workspace>/.starlings/session/`. After Execute, the done-contract is checked by `harness::IndependentVerifier`: file checks by harness code, `state_assertion` by a separate read-only verifier agent (`spawn_verifier_agent`) whose verdicts must cite evidence found in its own signed receipt; a failed check starts a bounded repair loop and the result is a signed verification record (`crates/kernel/src/receipt/verification.rs`). Prompts are files in `crates/harness/prompts/`. Tests use a scripted in-process model (`crates/harness/tests/suite/common.rs`); the one live-model pass and its open faults are in `docs/LIVE_ACCEPTANCE.md`.
+
+```bash
+cargo test --package starlings-harness
+cargo run --package starlings-cli -- --orchestrate
+```
+
+### Conversation protocol (one runtime for every surface)
+
+Threads, turns, typed items and server requests (`user_question`, `tool_approval`, `plan_approval`) are wire types in `crates/kernel/src/conversation.rs` (protocol 2; see `docs/PROTOCOL.md`). The kernel authorizes each operation and routes it to a registered `ConversationHost`; the host is `harness_server::ConversationHub` in `crates/harness-server`, which is user space because it runs `harness::Orchestrator` for orchestrated turns. `starlings-server` installs the hub for wire clients (SDK `ThreadClient`, TUI, desktop). **The `starlings` CLI no longer builds its own `AgentExecutor`**: it installs the same hub in process and drives it through `crates/cli/src/session.rs::run_turn`, so a direct turn is the kernel's `send_message` path with its budgets, receipts and gate. `starlings acp` (`crates/cli/src/acp/`, ACP protocol version 1, see `docs/ACP.md`) is another client of the hub.
+
+Rules that must hold: a turn pauses to ask only for the request kinds its client declared (`ClientCapabilities`; all-false is the unchanged headless behaviour); only `conversation::authorize_answer` decides who may answer, and `approve_tool_call` stays off the wire and off MCP so an agent can never approve its own call; an approved call still goes through `authorize_and_acquire_call`. Each surface crate exports `surface_capabilities()`; `tests/src/surface_parity.rs` renders `docs/PARITY.md` from them (regenerate with `STARLINGS_UPDATE_PARITY=1`).
+
+```bash
+cargo test --package starlings-harness-server     # wire, authorization, reconnect, orchestrator-over-wire
+cargo test --package starlings-cli --test acp
+```
+
+### Linux → Starlings mapping (load-bearing convention)
 
 | Module | Role |
 |---|---|
@@ -98,10 +122,11 @@ When adding a new tool, **classify it in `syscall_gate::classify_tool`** so it i
 | `tools`, `tool_descriptors`, `mount_table`, `custom_tools` | VFS: tools are files, descriptors mount at paths |
 | `ipc` | Inter-agent messaging + delegation, broker-routed; agent discovery is via the agent directory (`discover_agents`). (Raw socket/pipe primitives were unwired scaffold and removed — `IpcManager` is the live path.) |
 | `mac`, `permissions`, `namespaces`, `sandbox`, `cgroups` | Security: SELinux-style MAC, capabilities, isolation |
-| `init_system`, `agentctl`, `agentps` | systemd-style service files + dependency ordering |
+| `init_system`, `starlingsctl`, `agentps` | systemd-style service files + dependency ordering |
 | `syscall_interface` | Numbered syscalls with errno + capability checks |
 | `procfs`, `observability`, `event_loop` | /proc filesystem + audit logging |
 | `agentpkg`, `package`, `marketplace` | apt-like package manager |
+| `skills` | Loadable modules with module signing: signed, declared procedures loaded as data |
 | `execution`, `planning`, `editing`, `delegation` | The think→act→observe loop and multi-agent delegation |
 | `connector`, `mcp`, `github`, `database` | External-system integrations |
 
@@ -109,7 +134,7 @@ The mapping isn't cosmetic — module boundaries, naming, and even error semanti
 
 ### Persistence
 
-State persists through `SqliteContextManager` (`crates/kernel/src/context.rs`) using bundled `rusqlite`. Both the `agent_os.db` schema and conversation/message structures are owned there — don't open separate SQLite handles elsewhere in the kernel.
+State persists through `SqliteContextManager` (`crates/kernel/src/context.rs`) using bundled `rusqlite`. Both the `starlings.db` schema and conversation/message structures are owned there — don't open separate SQLite handles elsewhere in the kernel.
 
 ### LLM adapters
 
@@ -125,7 +150,7 @@ Each adapter in `crates/adapters/src/` implements `LlmProviderAdapter` (defined 
 ## Conventions
 
 - **Conventional Commits** are required (`feat:`, `fix:`, `docs:`, `test:`, `refactor:`, `chore:`).
-- **License**: AGPL-3.0. Modifications must remain AGPL-licensed.
+- **License**: Apache-2.0 (see `LICENSE` and `NOTICE`). Releases up to v0.3.0 were AGPL-3.0-only.
 - **Rust toolchain**: MSRV 1.97; `rust-toolchain.toml` pins CI/local work to
   Rust 1.97.1.
 - **Workspace deps**: shared versions live in the root `Cargo.toml` `[workspace.dependencies]` table; member crates should reference them via `workspace = true` rather than pinning their own versions.

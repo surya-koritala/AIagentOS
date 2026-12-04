@@ -1,19 +1,21 @@
 <p align="center">
-  <img src="docs/assets/system-map.jpg" alt="AI Agent OS system map: entry surfaces flow through the ToolRegistry, mandatory SyscallGate checks, ResourceBroker, and then host resources" width="100%">
+  <img src="docs/assets/system-map.jpg" alt="Starlings system map: entry surfaces flow through the ToolRegistry, mandatory SyscallGate checks, ResourceBroker, and then host resources" width="100%">
 </p>
 
 <p align="center"><em>Deterministically rendered from <a href="docs/assets/system-map.html">HTML/CSS source</a>; the flow mirrors the public authorization path in this repository.</em></p>
 
-<h1 align="center">AI Agent OS</h1>
+<h1 align="center">Starlings</h1>
 
 <p align="center">
   <strong>A Rust runtime that governs AI agents like an operating system governs processes.</strong>
 </p>
 
+<p align="center"><em>Formerly AI Agent OS.</em></p>
+
 <p align="center">
-  <a href="https://github.com/surya-koritala/AIagentOS/actions"><img src="https://github.com/surya-koritala/AIagentOS/actions/workflows/ci.yml/badge.svg" alt="CI status"></a>
-  <a href="https://github.com/surya-koritala/AIagentOS/releases/latest"><img src="https://img.shields.io/github/v/release/surya-koritala/AIagentOS?display_name=tag" alt="Latest release"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL%20v3-blue.svg" alt="AGPL-3.0 license"></a>
+  <a href="https://github.com/surya-koritala/starlings/actions"><img src="https://github.com/surya-koritala/starlings/actions/workflows/ci.yml/badge.svg" alt="CI status"></a>
+  <a href="https://github.com/surya-koritala/starlings/releases/latest"><img src="https://img.shields.io/github/v/release/surya-koritala/starlings?display_name=tag" alt="Latest release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg" alt="Apache-2.0 license"></a>
   <img src="https://img.shields.io/badge/Rust-workspace-f46623?logo=rust" alt="Rust workspace">
 </p>
 
@@ -28,7 +30,7 @@
 > **v0.3.0 is the latest stable release. v0.4.0-rc.1 is the restricted
 > Ubuntu 22.04 x86_64 CLI candidate and is not a production-qualified v1.0
 > application.** Trust that candidate only when its
-> [GitHub prerelease](https://github.com/surya-koritala/AIagentOS/releases/tag/v0.4.0-rc.1)
+> [GitHub prerelease](https://github.com/surya-koritala/starlings/releases/tag/v0.4.0-rc.1)
 > contains all five signed qualification reports and every artifact described
 > in the [verification and install guide](docs/LINUX_CLI_RC.md). Publication is
 > blocked until the
@@ -37,7 +39,7 @@
 > SLO, and game-day workflow results.
 > Remaining security,
 > isolation, recovery, provider, UX, and release-governance work is tracked in
-> the [production roadmap](https://github.com/surya-koritala/AIagentOS/issues/105).
+> the [production roadmap](https://github.com/surya-koritala/starlings/issues/105).
 > Use [CHANGELOG.md](CHANGELOG.md) to distinguish stable, candidate, and
 > unreleased behavior.
 
@@ -46,12 +48,19 @@ for exact native targets, runtime dependencies, candidate asset names, and
 verification commands. The stable release currently has no downloadable binaries;
 native ARM CI evidence does not yet establish a public installer support promise.
 
-## What is AI Agent OS?
+## What is Starlings?
 
-AI Agent OS is a user-space control plane and runtime for long-lived AI agents.
+Starlings is a user-space control plane and runtime for long-lived AI agents.
 It creates agents, schedules their work, bounds context and resource use,
 brokers communication, persists state, and authorizes tool calls outside the
 language model.
+
+Starlings is the agent layer; it does not run models. Inference belongs to an
+engine such as [Glyd](https://github.com/surya-koritala/Glyd), which loads a
+model and serves tokens over an HTTP API. Starlings talks to that API (or to a
+hosted provider) and owns everything around the model call: the agent loop,
+tools, policy checks, budgets, memory and audit. Neither project links the
+other's code.
 
 It is **not** a chatbot, a Linux distribution, a bootable kernel, or a replacement
 for the host operating system. The Linux analogy describes its responsibility:
@@ -64,7 +73,7 @@ Running one agent is straightforward. Running many agents with different
 permissions, budgets, workspaces, lifecycles, and communication boundaries
 requires a shared governance layer.
 
-AI Agent OS provides:
+Starlings provides:
 
 - **Process management** — create, pause/resume, checkpoint, stop, and kill agents
 - **Fair scheduling** — cooperative, CFS-inspired weighted turn admission
@@ -85,15 +94,15 @@ AI Agent OS provides:
 > agents and fail closed. See the
 > [sandbox qualification contract](docs/SANDBOX_QUALIFICATION.md); independent
 > penetration testing remains tracked by
-> [#127](https://github.com/surya-koritala/AIagentOS/issues/127).
+> [#127](https://github.com/surya-koritala/starlings/issues/127).
 > Signed packages are engineering-qualified; the project-wide independent
 > penetration test and v1 release decision remain tracked by
-> [#127](https://github.com/surya-koritala/AIagentOS/issues/127).
+> [#127](https://github.com/surya-koritala/starlings/issues/127).
 
 ## See governance in action
 
 <p align="center">
-  <img src="docs/assets/governance-demo.gif" alt="Real AI Agent OS terminal demo showing capability, quota, namespace and MAC enforcement with four violations contained" width="100%">
+  <img src="docs/assets/governance-demo.gif" alt="Real Starlings terminal demo showing capability, quota, namespace and MAC enforcement with four violations contained" width="100%">
 </p>
 
 The animation is generated from the real keyless demo—not a mocked interface.
@@ -114,7 +123,7 @@ The scheduling states, fairness unit, queue bounds, and Linux EEVDF differences
 are documented in [docs/SCHEDULER.md](docs/SCHEDULER.md).
 The token estimate, pinned-state, durable spill, page-in, and backpressure
 contract is documented in [docs/CONTEXT_PRESSURE.md](docs/CONTEXT_PRESSURE.md).
-The tenant-safe live snapshot used by the SDK, `agentctl`, TUI, and desktop is
+The tenant-safe live snapshot used by the SDK, `starlingsctl`, TUI, and desktop is
 documented in [docs/OPERATIONS_API.md](docs/OPERATIONS_API.md). The focused TUI
 and desktop Operations views expose scope-safe agent enforcement and context
 pressure, provider health, loaded packages, services, tunables, and gate
@@ -130,7 +139,7 @@ bounds both its pending event projection and retained output.
 Press `g` to load durable checkpoints for the selected agent, `(`/`)` to select
 one, `e` to resume it explicitly, or `K` to delete it only after typing the full
 frozen checkpoint ID. These operations use the same authenticated public
-`KernelClient` path as `agentctl` and the desktop client.
+`KernelClient` path as `starlingsctl` and the desktop client.
 Press `A` in the TUI, or use **Load audit** in the desktop Operations view, to
 load bounded node-control, cluster-membership, and certificate-rollout history.
 These are sequential system-only public API reads, not an atomic snapshot;
@@ -142,9 +151,33 @@ Declarative service boot ordering and the current supervision boundary are in
 
 ## Quick Start
 
+### Three commands: a terminal agent on Linux
+
+Install, point it at any OpenAI-compatible model endpoint (a local llama.cpp,
+Ollama or vLLM server, OpenRouter, Glyd, or another URL), run:
+
+```bash
+# 1. Install into ~/.local/bin. Read the script first; it verifies the
+#    release's SHA-256 (and Sigstore signature when cosign is installed).
+curl --proto '=https' --tlsv1.2 -fsSLO https://raw.githubusercontent.com/surya-koritala/AIagentOS/main/scripts/install.sh
+bash install.sh                  # no release archive yet? bash scripts/install.sh --from-source in a clone
+
+# 2. Configure a model (docs/QUICKSTART.md has a recipe per endpoint), then check it
+starlings models
+
+# 3. Run
+starlings -c "summarize what this project does"
+```
+
+[docs/QUICKSTART.md](docs/QUICKSTART.md) has the configuration for each
+endpoint, where to keep API keys, the sandbox prerequisite (bubblewrap) and
+uninstalling. No model endpoint was reachable while this was developed: the
+install path was run end to end, the provider recipes were not exercised
+against a live endpoint.
+
 ### One command: bring up the server
 
-The primary entry surface is `agent-server` — a long-lived kernel exposing the
+The primary entry surface is `starlings-server` — a long-lived kernel exposing the
 JSON syscall protocol over TCP. One command builds the image, starts it, waits
 until it actually answers a syscall, and prints the reply:
 
@@ -155,12 +188,12 @@ until it actually answers a syscall, and prints the reply:
 That brings up a running, reachable, persistent server on
 `tcp://localhost:7777` with **no API keys and no Ollama required** (the
 enforcement / non-LLM syscalls boot keyless). State (the SQLite DB + rendered
-config) persists in the `agentos-data` volume across restarts.
+config) persists in the `starlings-data` volume across restarts.
 
 Equivalent raw one-liner, plus a manual round-trip:
 
 ```bash
-docker compose up -d --build agentos-server
+docker compose up -d --build starlings-server
 # Send a real NodeInfo syscall and read the reply:
 exec 3<>/dev/tcp/127.0.0.1/7777; printf '{"op":"node_info"}\n' >&3; head -1 <&3
 # -> {"status":"node_info","agent_count":0,"running_agents":0}
@@ -168,30 +201,30 @@ exec 3<>/dev/tcp/127.0.0.1/7777; printf '{"op":"node_info"}\n' >&3; head -1 <&3
 
 ### Manage signed agent packages
 
-`agentctl` uses the authenticated public wire API for the complete signed
+`starlingsctl` uses the authenticated public wire API for the complete signed
 package lifecycle. Trust a publisher's raw Ed25519 public key, publish its
 bounded `.agent` archive, install an exact version, and run it:
 
 ```bash
-cargo run -p agent-cli --bin agentctl --locked -- \
-  --addr 127.0.0.1:7777 --token "$AGENT_SERVER_TOKEN" \
+cargo run -p starlings-cli --bin starlingsctl --locked -- \
+  --addr 127.0.0.1:7777 --token "$STARLINGS_SERVER_TOKEN" \
   package-trust-key publisher-id release-1 publisher.ed25519.pub \
   2026-01-01T00:00:00Z
-cargo run -p agent-cli --bin agentctl --locked -- \
-  --addr 127.0.0.1:7777 --token "$AGENT_SERVER_TOKEN" \
+cargo run -p starlings-cli --bin starlingsctl --locked -- \
+  --addr 127.0.0.1:7777 --token "$STARLINGS_SERVER_TOKEN" \
   package-publish example-agent-1.0.0.agent
-cargo run -p agent-cli --bin agentctl --locked -- \
-  --addr 127.0.0.1:7777 --token "$AGENT_SERVER_TOKEN" \
+cargo run -p starlings-cli --bin starlingsctl --locked -- \
+  --addr 127.0.0.1:7777 --token "$STARLINGS_SERVER_TOKEN" \
   package-install example-agent =1.0.0
-cargo run -p agent-cli --bin agentctl --locked -- \
-  --addr 127.0.0.1:7777 --token "$AGENT_SERVER_TOKEN" \
+cargo run -p starlings-cli --bin starlingsctl --locked -- \
+  --addr 127.0.0.1:7777 --token "$STARLINGS_SERVER_TOKEN" \
   package-run example-agent
 ```
 
 Search, fetch, list, upgrade, rollback, yank, remove, and key revocation are
 also exposed. Fetch refuses to overwrite an existing output file. Revocation,
 yanking, rollback, and removal require `--confirm` plus the exact target; run
-`agentctl --help` for the full usage contract.
+`starlingsctl --help` for the full usage contract.
 
 ### Validate policy and inspect system audits
 
@@ -199,8 +232,8 @@ Canonical policy authoring is offline and machine-readable; it uses the same
 MAC evaluator as the runtime:
 
 ```bash
-agentctl policy-validate config/policy.toml
-agentctl policy-explain config/policy.toml \
+starlingsctl policy-validate config/policy.toml
+starlingsctl policy-explain config/policy.toml \
   --subject profile:read-only --action read --object /workspace/notes
 ```
 
@@ -208,10 +241,10 @@ Trusted system operators can inspect live gate counters and durable node or
 cluster audit records through the public SDK/wire path:
 
 ```bash
-agentctl --addr 127.0.0.1:7777 --token "$AGENT_SERVER_TOKEN" gate-stats
-agentctl --addr 127.0.0.1:7777 --token "$AGENT_SERVER_TOKEN" node-control-audit 100
-agentctl --addr 127.0.0.1:7777 --token "$AGENT_SERVER_TOKEN" cluster-membership-audit 100
-agentctl --addr 127.0.0.1:7777 --token "$AGENT_SERVER_TOKEN" cluster-certificate-rollout-audit 100
+starlingsctl --addr 127.0.0.1:7777 --token "$STARLINGS_SERVER_TOKEN" gate-stats
+starlingsctl --addr 127.0.0.1:7777 --token "$STARLINGS_SERVER_TOKEN" node-control-audit 100
+starlingsctl --addr 127.0.0.1:7777 --token "$STARLINGS_SERVER_TOKEN" cluster-membership-audit 100
+starlingsctl --addr 127.0.0.1:7777 --token "$STARLINGS_SERVER_TOKEN" cluster-certificate-rollout-audit 100
 ```
 
 Tenant API keys, including tenant Admin keys, cannot read these global views.
@@ -226,21 +259,21 @@ or filesystem paths—and includes unresolved protection and external-system
 boundaries:
 
 ```bash
-cargo run -p agent-cli --bin agentctl --locked -- \
-  --addr 127.0.0.1:7777 --token "$AGENT_SERVER_TOKEN" data-inventory
+cargo run -p starlings-cli --bin starlingsctl --locked -- \
+  --addr 127.0.0.1:7777 --token "$STARLINGS_SERVER_TOKEN" data-inventory
 ```
 
 The Compose server creates or reuses an owner-only SQLCipher key in the separate
-`agentos-keys` volume, fails closed if that key cannot authenticate persistent
+`starlings-keys` volume, fails closed if that key cannot authenticate persistent
 state, and encrypts the database, WAL, and backups. It also enables automatic
-hourly integrity-verified backups in `agentos-backups`, runs one at startup,
+hourly integrity-verified backups in `starlings-backups`, runs one at startup,
 keeps at least 24, and expires additional backups after seven days. Back up the
 key volume independently: an encrypted backup intentionally does not contain
 its decryption key. Inspect bounded health:
 
 ```bash
-cargo run -p agent-cli --bin agentctl --locked -- \
-  --addr 127.0.0.1:7777 --token "$AGENT_SERVER_TOKEN" backup-status
+cargo run -p starlings-cli --bin starlingsctl --locked -- \
+  --addr 127.0.0.1:7777 --token "$STARLINGS_SERVER_TOKEN" backup-status
 ```
 
 Create a consistent backup while the server is running. The supplied path must
@@ -249,9 +282,9 @@ untracked snapshots to arbitrary host paths. The operation requires trusted
 system-operator access:
 
 ```bash
-cargo run -p agent-cli --bin agentctl --locked -- \
-  --addr 127.0.0.1:7777 --token "$AGENT_SERVER_TOKEN" \
-  backup-create /var/lib/agentos/backups nightly_2026_07_25
+cargo run -p starlings-cli --bin starlingsctl --locked -- \
+  --addr 127.0.0.1:7777 --token "$STARLINGS_SERVER_TOKEN" \
+  backup-create /var/lib/starlings/backups nightly_2026_07_25
 ```
 
 Confirmed agent, user, or tenant erasure first locks this managed root and
@@ -274,39 +307,39 @@ trust JSON in an independent recovery location, and mount the owner-only
 private key into the server:
 
 ```bash
-cargo run -p agent-cli --bin agentctl --locked -- \
+cargo run -p starlings-cli --bin starlingsctl --locked -- \
   backup-key-generate release-2026.1 \
-  /etc/agentos/backup-keys/release-2026.1.pk8 \
-  /srv/recovery/agentos-trust/release-2026.1.json
+  /etc/starlings/backup-keys/release-2026.1.pk8 \
+  /srv/recovery/starlings-trust/release-2026.1.json
 ```
 
-Set `AGENTOS_BACKUP_SIGNING_KEY_PATH` and
-`AGENTOS_BACKUP_SIGNING_KEY_ID=release-2026.1` together. New scheduled and live
+Set `STARLINGS_BACKUP_SIGNING_KEY_PATH` and
+`STARLINGS_BACKUP_SIGNING_KEY_ID=release-2026.1` together. New scheduled and live
 operator backups will be signed. After selecting a recovery point, create its
 non-overwriting recovery anchor in a separately governed location. The
 signature proves who created the backup; the anchor pins the exact signed
 manifest so a different, older valid backup is rejected:
 
 ```bash
-cargo run -p agent-cli --bin agentctl --locked -- \
-  backup-anchor-create /var/lib/agentos/backups/nightly_2026_07_25 \
-  /srv/recovery/agentos-trust/release-2026.1.json \
-  /srv/recovery/agentos-anchors/nightly_2026_07_25.json \
-  --storage-key /etc/agentos/storage-keys/storage-generation-1.json
+cargo run -p starlings-cli --bin starlingsctl --locked -- \
+  backup-anchor-create /var/lib/starlings/backups/nightly_2026_07_25 \
+  /srv/recovery/starlings-trust/release-2026.1.json \
+  /srv/recovery/starlings-anchors/nightly_2026_07_25.json \
+  --storage-key /etc/starlings/storage-keys/storage-generation-1.json
 
-cargo run -p agent-cli --bin agentctl --locked -- \
-  backup-verify /var/lib/agentos/backups/nightly_2026_07_25 \
-  --storage-key /etc/agentos/storage-keys/storage-generation-1.json \
-  --require-signature /srv/recovery/agentos-trust/release-2026.1.json \
-  --require-anchor /srv/recovery/agentos-anchors/nightly_2026_07_25.json
+cargo run -p starlings-cli --bin starlingsctl --locked -- \
+  backup-verify /var/lib/starlings/backups/nightly_2026_07_25 \
+  --storage-key /etc/starlings/storage-keys/storage-generation-1.json \
+  --require-signature /srv/recovery/starlings-trust/release-2026.1.json \
+  --require-anchor /srv/recovery/starlings-anchors/nightly_2026_07_25.json
 
-# Stop agent-server first. The confirmation flag cannot bypass the lock.
-cargo run -p agent-cli --bin agentctl --locked -- \
+# Stop starlings-server first. The confirmation flag cannot bypass the lock.
+cargo run -p starlings-cli --bin starlingsctl --locked -- \
   backup-disaster-recover \
-  /var/lib/agentos/backups/nightly_2026_07_25 \
-  /etc/agentos/config.toml \
-  /srv/recovery/agentos-trust/release-2026.1.json \
-  /srv/recovery/agentos-anchors/nightly_2026_07_25.json \
+  /var/lib/starlings/backups/nightly_2026_07_25 \
+  /etc/starlings/config.toml \
+  /srv/recovery/starlings-trust/release-2026.1.json \
+  /srv/recovery/starlings-anchors/nightly_2026_07_25.json \
   --confirm-offline
 ```
 
@@ -342,12 +375,12 @@ expected installation UUID must come from independently retained installation
 records; do not copy it blindly from the candidate backup:
 
 ```bash
-cargo run -p agent-cli --bin agentctl --locked -- \
+cargo run -p starlings-cli --bin starlingsctl --locked -- \
   backup-corruption-recover \
-  /var/lib/agentos/backups/nightly_2026_07_25 \
-  /etc/agentos/config.toml \
-  /srv/recovery/agentos-trust/release-2026.1.json \
-  /srv/recovery/agentos-anchors/nightly_2026_07_25.json \
+  /var/lib/starlings/backups/nightly_2026_07_25 \
+  /etc/starlings/config.toml \
+  /srv/recovery/starlings-trust/release-2026.1.json \
+  /srv/recovery/starlings-anchors/nightly_2026_07_25.json \
   5df0185b-03c3-4f1d-8026-2d99d4d82f22 \
   --confirm-offline
 ```
@@ -364,17 +397,17 @@ so transport it through a trusted channel, keep its directory owner-only, and
 securely remove it after the destination is verified:
 
 ```bash
-cargo run -p agent-cli --bin agentctl --locked -- \
-  storage-portable-export /var/lib/agentos/agent_os.db \
-  /srv/transfer/agentos-portable \
-  --storage-key /etc/agentos/storage-keys/storage-generation-1.json \
+cargo run -p starlings-cli --bin starlingsctl --locked -- \
+  storage-portable-export /var/lib/starlings/starlings.db \
+  /srv/transfer/starlings-portable \
+  --storage-key /etc/starlings/storage-keys/storage-generation-1.json \
   --confirm-offline
-cargo run -p agent-cli --bin agentctl --locked -- \
-  storage-portable-verify /srv/transfer/agentos-portable
-cargo run -p agent-cli --bin agentctl --locked -- \
-  storage-portable-import /srv/transfer/agentos-portable \
-  /var/lib/agentos-new/agent_os.db \
-  --storage-key /etc/agentos/storage-keys/storage-generation-2.json \
+cargo run -p starlings-cli --bin starlingsctl --locked -- \
+  storage-portable-verify /srv/transfer/starlings-portable
+cargo run -p starlings-cli --bin starlingsctl --locked -- \
+  storage-portable-import /srv/transfer/starlings-portable \
+  /var/lib/starlings-new/starlings.db \
+  --storage-key /etc/starlings/storage-keys/storage-generation-2.json \
   --confirm-offline
 ```
 
@@ -395,8 +428,8 @@ qualification, and exact-artifact release checklist are documented in
 
 ```bash
 # Clone
-git clone https://github.com/surya-koritala/AIagentOS.git
-cd AIagentOS
+git clone https://github.com/surya-koritala/starlings.git
+cd Starlings
 
 # Run the complete locked workspace regression suite
 cargo test --workspace --exclude tauri-app --locked
@@ -404,12 +437,8 @@ cargo test --workspace --exclude tauri-app --locked
 # Run the deterministic enforcement demo (no API key or model)
 cargo run --package os-benchmark --bin governance-demo --locked
 
-# Run the CLI agent (requires Azure OpenAI or OpenAI API key)
-export AZURE_OPENAI_API_KEY="your-key"
-export AZURE_OPENAI_ENDPOINT="https://your-resource.openai.azure.com"
-export AZURE_OPENAI_DEPLOYMENT="gpt-4o"
-export AZURE_OPENAI_API_VERSION="2024-08-01-preview"
-cargo run --package agent-cli
+# Run the CLI agent (configure a model provider first: docs/QUICKSTART.md)
+cargo run --package starlings-cli
 ```
 
 ## Kernel modules
@@ -423,7 +452,7 @@ cargo run --package agent-cli
 | **Networking** | `ipc` |
 | **Security** | `mac`, `permissions`, `namespaces`, `sandbox` |
 | **Resource Control** | `cgroups`, `rate_limit`, `production` |
-| **Init & Services** | `init_system`, `agentps` (the `agentctl` operator is an SDK-backed CLI binary) |
+| **Init & Services** | `init_system`, `agentps` (the `starlingsctl` operator is an SDK-backed CLI binary) |
 | **Observability** | `observability`, `procfs`, `event_loop` |
 | **Syscall Layer** | `syscall_server` JSON ABI (`syscall_interface` is experimental) |
 | **Execution** | `execution`, `planning`, `editing`, `delegation` |
@@ -443,23 +472,23 @@ source. Standalone supporting modules are classified individually in the
 [secondary-capability disposition](docs/SECONDARY_CAPABILITIES.md); their mere
 presence in the Rust crate is not a v1 support claim.
 
-| Linux | AI Agent OS | Status |
+| Linux | Starlings | Status |
 |-------|-------------|--------|
-| Capabilities | Validated declarations plus gate checks on every public tool path | Public-API E2E — [#108](https://github.com/surya-koritala/AIagentOS/issues/108) |
-| SELinux / AppArmor | `MacEngine` and declarative policy | Public-API E2E — [#108](https://github.com/surya-koritala/AIagentOS/issues/108) |
-| cgroups | Token and agent-count accounting/limits | Integrated — [#109](https://github.com/surya-koritala/AIagentOS/issues/109) |
-| `task_struct` | `AgentStruct` (Uuid + u64 PID translation) | Unit-tested — [#112](https://github.com/surya-koritala/AIagentOS/issues/112) |
-| Signals (SIGKILL, SIGSTOP) | Agent signal/state primitives | Unit-tested — [#112](https://github.com/surya-koritala/AIagentOS/issues/112) |
-| Unix sockets / IPC | Messaging, delegation, and discovery | Unit-tested — [#112](https://github.com/surya-koritala/AIagentOS/issues/112) |
-| systemd | Validated service files, dependencies, durable health/restart supervision, and rolling reload | Production-qualified — [#118](https://github.com/surya-koritala/AIagentOS/issues/118) |
-| syscall interface | Versioned JSON wire protocol; numbered table explicitly experimental | Public-API E2E — [#116](https://github.com/surya-koritala/AIagentOS/issues/116) |
-| `fork()/clone()` | `agent_clone(flags)` primitive | Unit-tested — [#112](https://github.com/surya-koritala/AIagentOS/issues/112) |
-| CFS-inspired scheduler | Cooperative weighted turn/provider admission, bounded aging, priority inheritance, and metrics | Production-qualified — [#114](https://github.com/surya-koritala/AIagentOS/issues/114) |
-| Context pressure (not virtual memory) | Hierarchical active-prompt admission, durable-byte quotas, verified/retained spills, explicit backpressure | Production-qualified — [#115](https://github.com/surya-koritala/AIagentOS/issues/115) |
-| Namespaces | Tool and IPC visibility primitives | Unit-tested — [#107](https://github.com/surya-koritala/AIagentOS/issues/107) |
+| Capabilities | Validated declarations plus gate checks on every public tool path | Public-API E2E — [#108](https://github.com/surya-koritala/starlings/issues/108) |
+| SELinux / AppArmor | `MacEngine` and declarative policy | Public-API E2E — [#108](https://github.com/surya-koritala/starlings/issues/108) |
+| cgroups | Token and agent-count accounting/limits | Integrated — [#109](https://github.com/surya-koritala/starlings/issues/109) |
+| `task_struct` | `AgentStruct` (Uuid + u64 PID translation) | Unit-tested — [#112](https://github.com/surya-koritala/starlings/issues/112) |
+| Signals (SIGKILL, SIGSTOP) | Agent signal/state primitives | Unit-tested — [#112](https://github.com/surya-koritala/starlings/issues/112) |
+| Unix sockets / IPC | Messaging, delegation, and discovery | Unit-tested — [#112](https://github.com/surya-koritala/starlings/issues/112) |
+| systemd | Validated service files, dependencies, durable health/restart supervision, and rolling reload | Production-qualified — [#118](https://github.com/surya-koritala/starlings/issues/118) |
+| syscall interface | Versioned JSON wire protocol; numbered table explicitly experimental | Public-API E2E — [#116](https://github.com/surya-koritala/starlings/issues/116) |
+| `fork()/clone()` | `agent_clone(flags)` primitive | Unit-tested — [#112](https://github.com/surya-koritala/starlings/issues/112) |
+| CFS-inspired scheduler | Cooperative weighted turn/provider admission, bounded aging, priority inheritance, and metrics | Production-qualified — [#114](https://github.com/surya-koritala/starlings/issues/114) |
+| Context pressure (not virtual memory) | Hierarchical active-prompt admission, durable-byte quotas, verified/retained spills, explicit backpressure | Production-qualified — [#115](https://github.com/surya-koritala/starlings/issues/115) |
+| Namespaces | Tool and IPC visibility primitives | Unit-tested — [#107](https://github.com/surya-koritala/starlings/issues/107) |
 | VFS + mount | Experimental descriptor/mount prototypes, excluded from v1 | Scaffolded — [ADR 0001](docs/ADR-0001-PUBLIC-ABI.md) |
-| `/proc` + sysctl analogue | Remote tenant-safe typed snapshot, scoped gate/package views, and durable audited tunables | Production-qualified — [#117](https://github.com/surya-koritala/AIagentOS/issues/117) |
-| apt/rpm | Signed data archives, tenant trust/revocation, semver lockfiles, durable registry, and transactional install/upgrade/rollback/remove | Production-qualified engineering path — [#119](https://github.com/surya-koritala/AIagentOS/issues/119) |
+| `/proc` + sysctl analogue | Remote tenant-safe typed snapshot, scoped gate/package views, and durable audited tunables | Production-qualified — [#117](https://github.com/surya-koritala/starlings/issues/117) |
+| apt/rpm | Signed data archives, tenant trust/revocation, semver lockfiles, durable registry, and transactional install/upgrade/rollback/remove | Production-qualified engineering path — [#119](https://github.com/surya-koritala/starlings/issues/119) |
 
 ## How enforcement works in practice
 
@@ -502,7 +531,7 @@ replay, namespace/tenant isolation, and public-path behavior are covered by
 
 The MAC policy at step 2 is **authorable as a declarative document** —
 operators write rules in TOML, validate and dry-run them with canonical
-`agentctl policy-validate` / `agentctl policy-explain` JSON commands, and point
+`starlingsctl policy-validate` / `starlingsctl policy-explain` JSON commands, and point
 the kernel at a `policy_file`. See [docs/POLICY.md](docs/POLICY.md).
 
 ## Demos and benchmarks
@@ -539,7 +568,7 @@ cargo run --package os-benchmark --bin resilience-qualification --locked -- \
 cargo run --package os-benchmark --bin soak-qualification --locked -- --validate
 
 # Non-evidence five-second resource sampler regression
-export AGENTOS_QUALIFICATION_ENVIRONMENT="local-smoke"
+export STARLINGS_QUALIFICATION_ENVIRONMENT="local-smoke"
 cargo run --package os-benchmark --bin soak-qualification --locked -- \
   --smoke --state-dir target/qualification/resource-soak-smoke-state \
   --output target/qualification/resource-soak-smoke.json
@@ -554,7 +583,7 @@ The versioned [production observability contract](docs/OBSERVABILITY.md) now
 defines bounded metrics, request correlation, release-candidate SLO targets,
 checked-in Prometheus alerts, and their runbooks. The 24-hour soak, chaos,
 executed human game-day, and publishable performance qualification still remain tracked by
-[#125](https://github.com/surya-koritala/AIagentOS/issues/125).
+[#125](https://github.com/surya-koritala/starlings/issues/125).
 The [capacity qualification guide](docs/CAPACITY_QUALIFICATION.md) defines the
 strict idle, many-agent, long-context, tool-heavy, provider-latency,
 tenant-contention, signed-package, and restart workload suite. Fixture results
@@ -584,7 +613,7 @@ that must be produced when people run the exercise.
 
 - [`ROADMAP.md`](ROADMAP.md) — current phase plan with exit criteria (start here)
 - [`CLAUDE.md`](CLAUDE.md) — orientation for AI assistants working in the repo
-- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — Linux kernel → AI Agent OS mapping
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — Linux kernel → Starlings mapping
 - [`docs/POLICY.md`](docs/POLICY.md) — authoring, validating, and explaining MAC policy
 - [`docs/ACCOUNTING.md`](docs/ACCOUNTING.md) — usage, pricing, quotas, and metrics contract
 - [`docs/OBSERVABILITY.md`](docs/OBSERVABILITY.md) — SLOs, traces, metrics, alerts, and runbooks
@@ -621,8 +650,8 @@ contract](docs/PROVIDERS.md).
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). The project uses AGPL-3.0 — all modifications must be shared.
+See [CONTRIBUTING.md](CONTRIBUTING.md). Contributions are accepted under the Apache License 2.0.
 
 ## License
 
-[AGPL-3.0](LICENSE) — like Linux uses GPL-2.0, we use AGPL-3.0 to ensure all improvements to the OS are shared with the community.
+[Apache-2.0](LICENSE); see [NOTICE](NOTICE). Releases up to and including v0.3.0 were published as AI Agent OS under AGPL-3.0-only and remain under that license.

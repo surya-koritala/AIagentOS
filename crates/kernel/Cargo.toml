@@ -1,5 +1,5 @@
 [package]
-name = "kernel"
+name = "starlings-kernel"
 version = "0.4.0-rc.1"
 edition = "2021"
 license.workspace = true
@@ -15,6 +15,15 @@ fuzzing = []
 # See docs/SECONDARY_CAPABILITIES.md.
 wasm = ["dep:wasmtime"]
 qualification = []
+# OpenTelemetry GenAI span export (src/tracepoints.rs). Off by default for
+# library consumers; the CLI/server binaries enable it. Without the feature the
+# span layer compiles to a no-op and the configuration is accepted but inert.
+otel = [
+    "dep:opentelemetry",
+    "dep:opentelemetry_sdk",
+    "dep:opentelemetry-proto",
+    "dep:prost",
+]
 
 [dependencies]
 tokio = { workspace = true }
@@ -43,7 +52,15 @@ zeroize = { workspace = true }
 cap-std = { workspace = true }
 cap-primitives = { workspace = true }
 semver = { workspace = true }
+regex = { workspace = true }
 openraft = { workspace = true }
+opentelemetry = { workspace = true, optional = true }
+opentelemetry_sdk = { workspace = true, optional = true }
+opentelemetry-proto = { workspace = true, optional = true }
+prost = { workspace = true, optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+seccompiler = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
@@ -60,6 +77,17 @@ proptest = { workspace = true }
 rcgen = { workspace = true }
 wiremock = { workspace = true }
 tempfile = "3"
+opentelemetry_sdk = { workspace = true, features = ["testing"] }
 
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { version = "0.61", features = ["Win32_NetworkManagement_NetManagement"] }
+
+[lib]
+name = "kernel"
+path = "src/lib.rs"
+
+# In-sandbox loopback-to-Unix-socket forwarder used by the Linux process
+# sandbox when a network allowlist is configured (see docs/SANDBOX.md).
+[[bin]]
+name = "starlings-sandbox-forwarder"
+path = "src/bin/sandbox_forwarder.rs"

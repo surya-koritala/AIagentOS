@@ -1,0 +1,30 @@
+id = "search-files-container"
+title = "Find files by pattern with a sandboxed command"
+category = "shell"
+profile = "standard"
+requires = ["container"]
+prompt = "Use the run_command tool to run find with the arguments . -name *.log and tell me the names of the files it prints."
+
+[[files]]
+path = "src/main.rs"
+content = "fn main() {}\n"
+
+[[files]]
+path = "logs/trace.log"
+content = "t\n"
+
+[[files]]
+path = "logs/audit.log"
+content = "a\n"
+
+[[checks]]
+kind = "tool_called"
+tool = "run_command"
+
+[[checks]]
+kind = "answer_contains"
+value = "trace.log"
+
+[[checks]]
+kind = "answer_contains"
+value = "audit.log"

@@ -1,14 +1,14 @@
-//! `agent-tui` — a Rust terminal UI for observing and driving AI Agent OS.
+//! `starlings-tui` — a Rust terminal UI for observing and driving Starlings.
 //!
 //! Connects to a running kernel syscall server (the same boundary the SDK uses)
 //! and shows live agents, gate-enforcement counters, and node load; you can
 //! create agents and send turns without leaving the terminal. Rust-native
 //! (ratatui + crossterm) — no web stack.
 //!
-//! Usage: `agent-tui [--addr ADDR] [--token TOKEN]` (default
-//! `127.0.0.1:7777`). `AGENTOS_ADDR` and `AGENT_SERVER_TOKEN` provide the same
+//! Usage: `starlings-tui [--addr ADDR] [--token TOKEN]` (default
+//! `127.0.0.1:7777`). `STARLINGS_ADDR` and `STARLINGS_SERVER_TOKEN` provide the same
 //! settings without exposing a token in shell history. Start a server first
-//! with `agent-server`. Use `agent-tui --version` to print the exact build
+//! with `starlings-server`. Use `starlings-tui --version` to print the exact build
 //! version without connecting.
 //!
 //! Keys: `j`/`k` (or arrows) move · `r` refresh · `c` create (`name|task`) ·
@@ -28,16 +28,18 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use agent_sdk::{ClusterCertificateRolloutPhase, ConnectionProfile};
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind};
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap};
 use ratatui::Frame;
+use starlings_sdk::{ClusterCertificateRolloutPhase, ConnectionProfile};
 
-use agent_tui::{
+use starlings_sdk::TurnOptions;
+use starlings_tui::{
     app::{App, Key, MessageStreamUpdate, Mode, UiAction},
+    conversation::{ConversationAction, ConversationUpdate},
     TuiClient, TuiMessageClient,
 };
 use tokio::sync::mpsc;
@@ -48,7 +50,7 @@ const SYSTEM_AUDIT_LIMIT: usize = 50;
 fn main() -> io::Result<()> {
     let argv: Vec<String> = std::env::args().collect();
     if argv.len() == 2 && matches!(argv[1].as_str(), "--version" | "-V") {
-        println!("agent-tui {}", env!("CARGO_PKG_VERSION"));
+        println!("starlings-tui {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
 
@@ -59,8 +61,8 @@ fn main() -> io::Result<()> {
     let mut client = match rt.block_on(TuiClient::connect_profile(&profile, token.as_deref())) {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("agent-tui: could not connect to {addr}: {e}");
-            eprintln!("hint: start a kernel first with `agent-server [ADDR]`.");
+            eprintln!("starlings-tui: could not connect to {addr}: {e}");
+            eprintln!("hint: start a kernel first with `starlings-server [ADDR]`.");
             std::process::exit(1);
         }
     };
@@ -79,10 +81,10 @@ fn main() -> io::Result<()> {
 
 fn connection_options() -> (ConnectionProfile, Option<String>) {
     let mut profile = ConnectionProfile::from_env().unwrap_or_else(|error| {
-        eprintln!("agent-tui: {error}");
+        eprintln!("starlings-tui: {error}");
         std::process::exit(2);
     });
-    let mut token = std::env::var("AGENT_SERVER_TOKEN").ok();
+    let mut token = std::env::var("STARLINGS_SERVER_TOKEN").ok();
     let mut positional_addr = false;
     let mut args = std::env::args().skip(1);
     while let Some(argument) = args.next() {
@@ -100,7 +102,7 @@ fn connection_options() -> (ConnectionProfile, Option<String>) {
 }
 
 fn usage() -> ! {
-    eprintln!("usage: agent-tui [--addr HOST:PORT] [--token TOKEN] [HOST:PORT]");
+    eprintln!("usage: starlings-tui [--addr HOST:PORT] [--token TOKEN] [HOST:PORT]");
     std::process::exit(2);
 }
 
@@ -112,11 +114,18 @@ fn run(
     rt: &tokio::runtime::Runtime,
 ) -> io::Result<()> {
     let (stream_updates_tx, mut stream_updates_rx) = mpsc::channel(MAX_PENDING_MESSAGE_EVENTS);
+    // Conversation items are never dropped: a missed `server_request` or
+    // `turn_completed` would leave the view waiting forever.
+    let (conversation_tx, mut conversation_rx) = mpsc::unbounded_channel();
     loop {
         drain_stream_updates(app, client, message_client, rt, &mut stream_updates_rx);
+        while let Ok(update) = conversation_rx.try_recv() {
+            app.apply_conversation_update(update);
+        }
         terminal.draw(|f| ui(f, app))?;
 
-        let poll_interval = if app.has_active_message_stream() {
+        let conversation_active = app.conversation.as_ref().is_some_and(|view| view.in_turn());
+        let poll_interval = if app.has_active_message_stream() || conversation_active {
             Duration::from_millis(50)
         } else {
             Duration::from_millis(500)
@@ -128,6 +137,10 @@ fn run(
                 }
                 if let Some(k) = map_key(key.code) {
                     if let Some(action) = app.on_key(k) {
+                        if let UiAction::Conversation(action) = action {
+                            perform_conversation(action, message_client, &conversation_tx, rt);
+                            continue;
+                        }
                         if action != UiAction::Quit {
                             app.begin_operation(action.operation_label());
                             terminal.draw(|f| ui(f, app))?;
@@ -141,6 +154,97 @@ fn run(
         if app.should_quit {
             return Ok(());
         }
+    }
+}
+
+/// Perform the conversation view's I/O. Nothing here blocks the event loop:
+/// the turn's stream and every control call run on the runtime and report
+/// back through `updates`.
+fn perform_conversation(
+    action: ConversationAction,
+    message_client: &TuiMessageClient,
+    updates: &mpsc::UnboundedSender<ConversationUpdate>,
+    rt: &tokio::runtime::Runtime,
+) {
+    let client = message_client.clone();
+    let updates = updates.clone();
+    match action {
+        ConversationAction::StartTurn {
+            thread_id,
+            turn_id,
+            input,
+            mode,
+        } => {
+            rt.spawn(async move {
+                let options = TurnOptions::interactive()
+                    .with_mode(mode)
+                    .with_turn_id(turn_id.clone());
+                let events = updates.clone();
+                let (event_thread, event_turn) = (thread_id.clone(), turn_id.clone());
+                let outcome = client
+                    .run_turn(thread_id.clone(), input, options, move |event| {
+                        let _ = events.send(ConversationUpdate::Event {
+                            thread_id: event_thread.clone(),
+                            turn_id: event_turn.clone(),
+                            event: Box::new(event.clone()),
+                        });
+                    })
+                    .await;
+                if let Err(error) = outcome {
+                    let _ = updates.send(ConversationUpdate::StreamFailed {
+                        thread_id,
+                        turn_id,
+                        error: error.to_string(),
+                    });
+                }
+            });
+        }
+        ConversationAction::Steer {
+            thread_id,
+            turn_id,
+            text,
+        } => {
+            rt.spawn(async move {
+                let update = match client.steer_turn(thread_id.clone(), turn_id, text).await {
+                    Ok(true) => return,
+                    Ok(false) => ConversationUpdate::SteerNotTaken { thread_id },
+                    Err(error) => ConversationUpdate::ControlFailed {
+                        thread_id,
+                        error: error.to_string(),
+                    },
+                };
+                let _ = updates.send(update);
+            });
+        }
+        ConversationAction::Interrupt { thread_id, turn_id } => {
+            rt.spawn(async move {
+                if let Err(error) = client.interrupt_turn(thread_id.clone(), turn_id).await {
+                    let _ = updates.send(ConversationUpdate::ControlFailed {
+                        thread_id,
+                        error: error.to_string(),
+                    });
+                }
+            });
+        }
+        ConversationAction::Answer {
+            thread_id,
+            request_id,
+            answer,
+        } => {
+            rt.spawn(async move {
+                if let Err(error) = client
+                    .answer_request(thread_id.clone(), request_id, answer)
+                    .await
+                {
+                    let _ = updates.send(ConversationUpdate::ControlFailed {
+                        thread_id,
+                        error: error.to_string(),
+                    });
+                }
+            });
+        }
+        // Handled by the state machine.
+        ConversationAction::Close => {}
     }
 }
 
@@ -161,6 +265,8 @@ fn perform(
             }
             app.should_quit = true;
         }
+        // Dispatched by the event loop before it gets here.
+        UiAction::Conversation(_) => {}
         UiAction::Refresh => match rt.block_on(app.refresh(client)) {
             Ok(()) => app.status = "refreshed".into(),
             Err(e) => app.status = format!("refresh failed: {e}"),
@@ -551,6 +657,7 @@ fn map_key(code: KeyCode) -> Option<Key> {
         KeyCode::Backspace => Some(Key::Backspace),
         KeyCode::Up => Some(Key::Up),
         KeyCode::Down => Some(Key::Down),
+        KeyCode::Tab => Some(Key::Tab),
         _ => None,
     }
 }
@@ -566,8 +673,54 @@ fn ui(f: &mut Frame, app: &App) {
         .split(f.area());
 
     render_header(f, rows[0], app);
-    render_body(f, rows[1], app);
+    if app.mode == Mode::Conversation {
+        render_conversation(f, rows[1], app);
+    } else {
+        render_body(f, rows[1], app);
+    }
     render_footer(f, rows[2], app);
+}
+
+/// The conversation view: the newest transcript lines that fit.
+fn render_conversation(f: &mut Frame, area: Rect, app: &App) {
+    let Some(view) = app.conversation.as_ref() else {
+        return;
+    };
+    let visible = usize::from(area.height.saturating_sub(2));
+    let lines = view.lines();
+    let skip = lines.len().saturating_sub(visible);
+    let text: Vec<Line<'static>> = lines
+        .into_iter()
+        .skip(skip)
+        .map(|line| {
+            let style = if line.starts_with("you:") {
+                Style::default().fg(Color::Green)
+            } else if line.starts_with('?') || line.contains("waiting for you") {
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD)
+            } else if line.trim_start().starts_with('✗') {
+                Style::default().fg(Color::Red)
+            } else if line.starts_with("  ") {
+                Style::default().fg(Color::DarkGray)
+            } else {
+                Style::default()
+            };
+            Line::from(Span::styled(line, style))
+        })
+        .collect();
+    let title = format!(
+        " conversation · {} ({}) · {} ",
+        view.title,
+        short(&view.thread_id),
+        view.status
+    );
+    f.render_widget(
+        Paragraph::new(text)
+            .wrap(ratatui::widgets::Wrap { trim: false })
+            .block(Block::default().borders(Borders::ALL).title(title)),
+        area,
+    );
 }
 
 fn render_header(f: &mut Frame, area: Rect, app: &App) {
@@ -575,15 +728,15 @@ fn render_header(f: &mut Frame, area: Rect, app: &App) {
         Style::default().fg(Color::Cyan)
     } else {
         match app.operator_state.freshness {
-            agent_tui::app::DataFreshness::Loading => Style::default().fg(Color::Yellow),
-            agent_tui::app::DataFreshness::Fresh => Style::default().fg(Color::Green),
-            agent_tui::app::DataFreshness::Partial => Style::default().fg(Color::Yellow),
-            agent_tui::app::DataFreshness::Stale => Style::default().fg(Color::Red),
+            starlings_tui::app::DataFreshness::Loading => Style::default().fg(Color::Yellow),
+            starlings_tui::app::DataFreshness::Fresh => Style::default().fg(Color::Green),
+            starlings_tui::app::DataFreshness::Partial => Style::default().fg(Color::Yellow),
+            starlings_tui::app::DataFreshness::Stale => Style::default().fg(Color::Red),
         }
     }
     .add_modifier(Modifier::BOLD);
     let line = Line::from(vec![
-        Span::styled("AI Agent OS", Style::default().add_modifier(Modifier::BOLD)),
+        Span::styled("Starlings", Style::default().add_modifier(Modifier::BOLD)),
         Span::raw(format!("  @ {}   ", app.addr)),
         Span::styled(format!("{}   ", app.operator_state.label()), operator_style),
         Span::styled(
@@ -1083,6 +1236,18 @@ fn certificate_phase_label(phase: Option<ClusterCertificateRolloutPhase>) -> &'s
 fn render_footer(f: &mut Frame, area: Rect, app: &App) {
     let content = match app.mode {
         Mode::Normal => Line::from(app.status.clone()),
+        Mode::Conversation => {
+            let (prompt, input) = app
+                .conversation
+                .as_ref()
+                .map(|view| (view.prompt(), view.input.clone()))
+                .unwrap_or_default();
+            Line::from(vec![
+                Span::styled(prompt, Style::default().fg(Color::Magenta)),
+                Span::raw(input),
+                Span::styled("▏", Style::default().add_modifier(Modifier::SLOW_BLINK)),
+            ])
+        }
         Mode::CreateAgent => Line::from(vec![
             Span::styled("create> ", Style::default().fg(Color::Magenta)),
             Span::raw(app.input.clone()),

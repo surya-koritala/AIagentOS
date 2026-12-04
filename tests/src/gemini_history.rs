@@ -48,8 +48,10 @@ fn register(kernel: &AgentKernelImpl, server: &MockServer) {
 #[tokio::test]
 async fn streamed_native_signed_boundaries_survive_governed_tools_and_restart() {
     let server = MockServer::start().await;
-    let root =
-        std::env::temp_dir().join(format!("agentos-streamed-native-{}", uuid::Uuid::new_v4()));
+    let root = std::env::temp_dir().join(format!(
+        "starlings-streamed-native-{}",
+        uuid::Uuid::new_v4()
+    ));
     std::fs::create_dir_all(&root).unwrap();
     let root = std::fs::canonicalize(root).unwrap();
     std::fs::write(root.join("fixture.txt"), "owned streaming fixture").unwrap();
@@ -122,7 +124,7 @@ async fn streamed_native_signed_boundaries_survive_governed_tools_and_restart() 
     let versions: (i64, i64) = connection.query_row("SELECT schema_version, min_reader_schema_version FROM storage_meta WHERE singleton = 1", [], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
     assert_eq!(
         versions,
-        (12, 12),
+        (14, 12),
         "readers that flatten short signed chunks must be excluded"
     );
     drop(connection);
@@ -162,7 +164,7 @@ async fn streamed_native_signed_boundaries_survive_governed_tools_and_restart() 
 #[tokio::test]
 async fn signed_parallel_tool_turn_and_final_text_replay_after_kernel_restart() {
     let server = MockServer::start().await;
-    let root = std::env::temp_dir().join(format!("agentos-gemini-{}", uuid::Uuid::new_v4()));
+    let root = std::env::temp_dir().join(format!("starlings-gemini-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&root).unwrap();
     let root = std::fs::canonicalize(root).unwrap();
     let file = root.join("fixture.txt");
@@ -258,8 +260,10 @@ async fn signed_parallel_tool_turn_and_final_text_replay_after_kernel_restart() 
 #[tokio::test]
 async fn malformed_native_round_never_executes_its_earlier_valid_write() {
     let server = MockServer::start().await;
-    let root =
-        std::env::temp_dir().join(format!("agentos-gemini-malformed-{}", uuid::Uuid::new_v4()));
+    let root = std::env::temp_dir().join(format!(
+        "starlings-gemini-malformed-{}",
+        uuid::Uuid::new_v4()
+    ));
     std::fs::create_dir_all(&root).unwrap();
     let root = std::fs::canonicalize(root).unwrap();
     let file = root.join("fixture.txt");
@@ -280,7 +284,7 @@ async fn malformed_native_round_never_executes_its_earlier_valid_write() {
 #[tokio::test]
 async fn signed_native_text_containing_a_tool_example_is_only_text() {
     let server = MockServer::start().await;
-    let root = std::env::temp_dir().join(format!("agentos-gemini-text-{}", uuid::Uuid::new_v4()));
+    let root = std::env::temp_dir().join(format!("starlings-gemini-text-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&root).unwrap();
     let root = std::fs::canonicalize(root).unwrap();
     let file = root.join("fixture.txt");

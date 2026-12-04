@@ -1,17 +1,17 @@
 # Agent service supervisor
 
-AI Agent OS can boot long-lived agents from declarative TOML definitions and
+Starlings can boot long-lived agents from declarative TOML definitions and
 keep them healthy through a kernel-owned supervisor. Set `service_dir` in the
 main configuration:
 
 ```toml
-service_dir = "/etc/agent-os/services"
+service_dir = "/etc/starlings/services"
 ```
 
 At startup the kernel parses the complete directory before publishing any
 definition. Unknown fields, duplicate names, missing required dependencies,
 cycles, invalid policy, unavailable secret references, and unsupported service
-features reject the whole configuration. `agent-server` registers providers
+features reject the whole configuration. `starlings-server` registers providers
 and then starts services in deterministic dependency order. A failed initial
 boot stops everything started by that attempt in reverse order and exits
 non-zero.
@@ -53,7 +53,7 @@ namespace = "research"
 secret_refs = ["openai"]
 
 [policy.sandbox]
-workspace_dir = "/var/lib/agent-os/researcher"
+workspace_dir = "/var/lib/starlings/researcher"
 allowed_network_hosts = ["api.openai.com"]
 max_disk_usage_bytes = 1073741824
 max_memory_bytes = 536870912
@@ -115,12 +115,12 @@ restarted. Removed durable rows are deleted only after a successful rollout.
 All surfaces call the same system-only supervisor syscalls:
 
 ```bash
-cargo run --package agent-cli --bin agentctl -- services
-cargo run --package agent-cli --bin agentctl -- service-start researcher
-cargo run --package agent-cli --bin agentctl -- service-stop researcher
-cargo run --package agent-cli --bin agentctl -- service-restart researcher
-cargo run --package agent-cli --bin agentctl -- service-reload
-cargo run --package agent-cli --bin agentctl -- service-history researcher 100
+cargo run --package starlings-cli --bin starlingsctl -- services
+cargo run --package starlings-cli --bin starlingsctl -- service-start researcher
+cargo run --package starlings-cli --bin starlingsctl -- service-stop researcher
+cargo run --package starlings-cli --bin starlingsctl -- service-restart researcher
+cargo run --package starlings-cli --bin starlingsctl -- service-reload
+cargo run --package starlings-cli --bin starlingsctl -- service-history researcher 100
 ```
 
 The Rust SDK exposes the corresponding `list_services`, `start_service`,

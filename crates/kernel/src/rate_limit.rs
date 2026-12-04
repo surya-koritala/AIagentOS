@@ -299,6 +299,17 @@ impl RateLimiter {
         .await
     }
 
+    /// Milliseconds from now until `deadline_unix_millis` on the quota clock
+    /// (zero when it has passed).
+    pub(crate) fn millis_until(&self, deadline_unix_millis: u64) -> u64 {
+        deadline_unix_millis.saturating_sub(self.clock.now_unix_millis())
+    }
+
+    /// Wait on the quota clock until `deadline_unix_millis`.
+    pub(crate) async fn sleep_until(&self, deadline_unix_millis: u64) {
+        self.clock.sleep_until(deadline_unix_millis).await;
+    }
+
     /// Reserve the full bounded retry/failover attempt budget before provider
     /// I/O. Cgroup scopes receive the conservative token estimate but never an
     /// additional request count.
@@ -798,7 +809,7 @@ mod tests {
     use std::sync::atomic::{AtomicU32, Ordering as AtomicOrdering};
 
     fn temporary_database_path(test_name: &str) -> std::path::PathBuf {
-        std::env::temp_dir().join(format!("aiagentos-{test_name}-{}.sqlite", Uuid::new_v4()))
+        std::env::temp_dir().join(format!("starlings-{test_name}-{}.sqlite", Uuid::new_v4()))
     }
 
     fn deterministic_limiter(config: RateLimitConfig, clock: Arc<ManualQuotaClock>) -> RateLimiter {

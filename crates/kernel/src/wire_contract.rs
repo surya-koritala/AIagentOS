@@ -31,6 +31,8 @@ pub const WIRE_FEATURES: &[&str] = &[
     "durable_node_identity",
     "durable_generation_checkpoints",
     "memory_lifecycle",
+    "memory_provenance",
+    "memory_consolidation",
     "mutual_tls",
     "node_admission_control",
     "operator_control",
@@ -51,6 +53,11 @@ pub const WIRE_FEATURES: &[&str] = &[
     "namespace_mounts",
     "data_vfs",
     "durable_cloning",
+    "signed_run_receipts",
+    "conversation_threads",
+    "server_requests",
+    "tool_approvals",
+    "orchestrator_turns",
 ];
 
 /// A complete top-level protocol contract returned by `describe_protocol`.
@@ -66,6 +73,10 @@ pub struct ProtocolDescription {
     pub mcp_schema: Value,
     /// Schema for the nested event object carried by `stream_event` replies.
     pub event_schema: Value,
+    /// Schema for the nested item object carried by `turn_item` replies.
+    /// Absent from descriptions written before the conversation layer.
+    #[serde(default)]
+    pub turn_item_schema: Value,
 }
 
 /// Machine-readable bounds shared by the syscall and MCP newline-JSON servers.
@@ -486,11 +497,26 @@ const REQUEST_VARIANTS: &[Variant] = &[
             Field::required("agent_id", S),
             Field::required("content", S),
             Field::optional("category", N),
+            Field::optional("scope", N),
+            Field::optional("confidence", NI),
+            Field::optional("user_stated", B),
+            Field::optional("import_entry", X),
+            Field::optional("trusted", B),
         ],
     },
     Variant {
         tag: "memory_query",
-        fields: &[Field::required("agent_id", S), Field::required("query", S)],
+        fields: &[
+            Field::required("agent_id", S),
+            Field::required("query", S),
+            Field::optional("kinds", A),
+            Field::optional("scopes", A),
+            Field::optional("min_confidence", NI),
+            Field::optional("include_untrusted", B),
+            Field::optional("limit", NI),
+            Field::optional("fact_id", N),
+            Field::optional("list", B),
+        ],
     },
     Variant {
         tag: "memory_update",
@@ -498,6 +524,10 @@ const REQUEST_VARIANTS: &[Variant] = &[
             Field::required("agent_id", S),
             Field::required("fact_id", S),
             Field::required("content", S),
+            Field::optional("confidence", NI),
+            Field::optional("confirm", B),
+            Field::optional("restore_history_id", NI),
+            Field::optional("user_stated", B),
         ],
     },
     Variant {
@@ -505,11 +535,25 @@ const REQUEST_VARIANTS: &[Variant] = &[
         fields: &[
             Field::required("agent_id", S),
             Field::required("fact_id", S),
+            Field::optional("reason", N),
+            Field::optional("erase", B),
         ],
     },
     Variant {
         tag: "memory_reindex",
         fields: &[Field::required("agent_id", S)],
+    },
+    Variant {
+        tag: "memory_consolidate",
+        fields: &[
+            Field::required("agent_id", S),
+            Field::optional("action", N),
+            Field::optional("dry_run", B),
+            Field::optional("scope", N),
+            Field::optional("proposal_id", N),
+            Field::optional("keep", N),
+            Field::optional("change_id", N),
+        ],
     },
     Variant {
         tag: "storage_put",
@@ -890,6 +934,27 @@ const REQUEST_VARIANTS: &[Variant] = &[
         fields: &[],
     },
     Variant {
+        tag: "list_receipts",
+        fields: &[
+            Field::required("agent_id", S),
+            Field::optional("since", N),
+            Field::optional("until", N),
+            Field::optional("limit", I),
+        ],
+    },
+    Variant {
+        tag: "export_receipt",
+        fields: &[
+            Field::required("agent_id", S),
+            Field::optional("receipt_id", N),
+            Field::optional("request_id", N),
+        ],
+    },
+    Variant {
+        tag: "receipt_public_key",
+        fields: &[],
+    },
+    Variant {
         tag: "erase_data",
         fields: &[Field::required("target", O), Field::required("confirm", B)],
     },
@@ -917,6 +982,98 @@ const REQUEST_VARIANTS: &[Variant] = &[
         tag: "list_service_history",
         fields: &[Field::optional("name", N), Field::optional("limit", I)],
     },
+    // Conversation layer. Keep these twelve together at the end of the
+    // table: they are all protocol-2-only.
+    Variant {
+        tag: "thread_start",
+        fields: &[
+            Field::optional("agent_id", N),
+            Field::optional("title", N),
+            Field::optional("provider", N),
+            Field::optional("profile", N),
+        ],
+    },
+    Variant {
+        tag: "thread_resume",
+        fields: &[Field::required("thread_id", S)],
+    },
+    Variant {
+        tag: "thread_fork",
+        fields: &[Field::required("thread_id", S), Field::optional("title", N)],
+    },
+    Variant {
+        tag: "thread_list",
+        fields: &[],
+    },
+    Variant {
+        tag: "turn_start",
+        fields: &[
+            Field::required("thread_id", S),
+            Field::required("turn_id", S),
+            Field::required("input", S),
+            Field::optional("mode", S),
+            Field::optional("client", O),
+        ],
+    },
+    Variant {
+        tag: "turn_attach",
+        fields: &[
+            Field::required("thread_id", S),
+            Field::required("turn_id", S),
+            Field::optional("after_sequence", NI),
+        ],
+    },
+    Variant {
+        tag: "turn_steer",
+        fields: &[
+            Field::required("thread_id", S),
+            Field::required("turn_id", S),
+            Field::required("text", S),
+        ],
+    },
+    Variant {
+        tag: "turn_interrupt",
+        fields: &[
+            Field::required("thread_id", S),
+            Field::required("turn_id", S),
+        ],
+    },
+    Variant {
+        tag: "turn_status",
+        fields: &[Field::required("thread_id", S)],
+    },
+    Variant {
+        tag: "server_request_answer",
+        fields: &[
+            Field::required("thread_id", S),
+            Field::required("request_id", S),
+            Field::required("answer", O),
+        ],
+    },
+    Variant {
+        tag: "thread_files_list",
+        fields: &[Field::required("thread_id", S)],
+    },
+    Variant {
+        tag: "thread_files_read",
+        fields: &[Field::required("thread_id", S), Field::required("name", S)],
+    },
+];
+
+/// Operations of the conversation layer. All are protocol-2-only.
+pub const CONVERSATION_OPERATIONS: &[&str] = &[
+    "thread_start",
+    "thread_resume",
+    "thread_fork",
+    "thread_list",
+    "turn_start",
+    "turn_attach",
+    "turn_steer",
+    "turn_interrupt",
+    "turn_status",
+    "server_request_answer",
+    "thread_files_list",
+    "thread_files_read",
 ];
 
 /// Generate one deterministic, syntactically valid request fixture for every
@@ -935,6 +1092,9 @@ pub fn conformance_request_fixtures(protocol_version: u32) -> Result<Vec<Value>,
     Ok(REQUEST_VARIANTS
         .iter()
         .filter(|variant| {
+            protocol_version >= 2 || !CONVERSATION_OPERATIONS.contains(&variant.tag)
+        })
+        .filter(|variant| {
             protocol_version >= 2
                 || !matches!(
                     variant.tag,
@@ -945,6 +1105,7 @@ pub fn conformance_request_fixtures(protocol_version: u32) -> Result<Vec<Value>,
                         | "storage_data_inventory"
                         | "ping"
                         | "erase_data"
+                        | "memory_consolidate"
                         | "prove_node_identity"
                         | "set_node_availability"
                         | "set_node_profile"
@@ -981,13 +1142,29 @@ pub fn conformance_request_fixtures(protocol_version: u32) -> Result<Vec<Value>,
                 {
                     continue;
                 }
+                // Provenance options on the memory operations arrived with
+                // protocol 2; the frozen v1 fixtures keep the original fields.
+                if protocol_version == 1
+                    && matches!(
+                        variant.tag,
+                        "memory_store" | "memory_query" | "memory_update" | "memory_delete"
+                    )
+                    && (!matches!(
+                        field.name,
+                        "agent_id" | "content" | "category" | "query" | "fact_id"
+                    ) || (variant.tag == "memory_query" && field.name == "fact_id"))
+                {
+                    continue;
+                }
                 let value = match (field.name, field.kind) {
                     ("protocol_version", JsonKind::Integer) => {
                         Value::Number(protocol_version.into())
                     }
-                    ("agent_id", JsonKind::String) => {
+                    ("agent_id" | "thread_id", JsonKind::String) => {
                         Value::String("00000000-0000-0000-0000-000000000001".into())
                     }
+                    ("mode", JsonKind::String) => Value::String("direct".into()),
+                    ("answer", JsonKind::Object) => serde_json::json!({"decision": "approve"}),
                     ("child_agent_id", JsonKind::String) => {
                         Value::String("00000000-0000-0000-0000-000000000005".into())
                     }
@@ -1256,6 +1433,10 @@ const REPLY_VARIANTS: &[Variant] = &[
         fields: &[Field::required("count", I)],
     },
     Variant {
+        tag: "memory_consolidation",
+        fields: &[Field::required("result", X)],
+    },
+    Variant {
         tag: "storage_ok",
         fields: &[],
     },
@@ -1463,6 +1644,18 @@ const REPLY_VARIANTS: &[Variant] = &[
         fields: &[Field::required("inventory", O)],
     },
     Variant {
+        tag: "receipts",
+        fields: &[Field::required("receipts", A)],
+    },
+    Variant {
+        tag: "receipt",
+        fields: &[Field::required("envelope", S)],
+    },
+    Variant {
+        tag: "receipt_public_key",
+        fields: &[Field::required("public_key", S)],
+    },
+    Variant {
         tag: "data_erased",
         fields: &[Field::required("receipt", ON)],
     },
@@ -1481,6 +1674,53 @@ const REPLY_VARIANTS: &[Variant] = &[
     Variant {
         tag: "service_history",
         fields: &[Field::required("entries", A)],
+    },
+    Variant {
+        tag: "thread",
+        fields: &[Field::required("thread", O)],
+    },
+    Variant {
+        tag: "threads",
+        fields: &[Field::required("threads", A)],
+    },
+    Variant {
+        tag: "turn_item",
+        fields: &[
+            Field::required("thread_id", S),
+            Field::required("turn_id", S),
+            Field::required("sequence", I),
+            Field::required("item", O),
+        ],
+    },
+    Variant {
+        tag: "turn_keepalive",
+        fields: &[
+            Field::required("thread_id", S),
+            Field::required("turn_id", S),
+        ],
+    },
+    Variant {
+        tag: "turn_control",
+        fields: &[Field::required("accepted", B)],
+    },
+    Variant {
+        tag: "turn_status",
+        fields: &[Field::required("turn", ON)],
+    },
+    Variant {
+        tag: "server_request_answered",
+        fields: &[
+            Field::required("request_id", S),
+            Field::required("resolution", S),
+        ],
+    },
+    Variant {
+        tag: "thread_files",
+        fields: &[Field::required("files", A)],
+    },
+    Variant {
+        tag: "thread_file",
+        fields: &[Field::required("file", O), Field::required("content", S)],
     },
     Variant {
         tag: "error",
@@ -1524,6 +1764,164 @@ const EVENT_VARIANTS: &[Variant] = &[
     },
 ];
 
+/// Items carried by `turn_item` replies (`conversation::TurnItem`).
+const TURN_ITEM_VARIANTS: &[Variant] = &[
+    Variant {
+        tag: "turn_started",
+        fields: &[Field::required("mode", S)],
+    },
+    Variant {
+        tag: "agent_message_delta",
+        fields: &[Field::required("delta", S)],
+    },
+    Variant {
+        tag: "agent_message",
+        fields: &[Field::required("content", S)],
+    },
+    Variant {
+        tag: "reasoning",
+        fields: &[Field::required("text", S)],
+    },
+    Variant {
+        tag: "tool_call_started",
+        fields: &[
+            Field::required("call_id", S),
+            Field::required("name", S),
+            Field::required("arguments", S),
+            Field::optional("read_only", B),
+        ],
+    },
+    Variant {
+        tag: "tool_call_completed",
+        fields: &[
+            Field::required("call_id", S),
+            Field::required("name", S),
+            Field::required("decision", S),
+            Field::optional("reason", S),
+            Field::required("duration_ms", I),
+            Field::required("result_preview", S),
+            Field::required("arguments_digest", S),
+            Field::required("result_digest", S),
+        ],
+    },
+    Variant {
+        tag: "context_pressure",
+        fields: &[
+            Field::required("active_tokens", I),
+            Field::required("budget_tokens", I),
+            Field::required("evicted_messages", I),
+            Field::required("spill_key", S),
+        ],
+    },
+    Variant {
+        tag: "steering_applied",
+        fields: &[Field::required("message", S)],
+    },
+    Variant {
+        tag: "server_request",
+        fields: &[Field::required("request", O)],
+    },
+    Variant {
+        tag: "server_request_resolved",
+        fields: &[
+            Field::required("request_id", S),
+            Field::required("resolution", S),
+        ],
+    },
+    Variant {
+        tag: "mode_chosen",
+        fields: &[Field::required("mode", S), Field::required("reason", S)],
+    },
+    Variant {
+        tag: "phase_changed",
+        fields: &[Field::required("from", S), Field::required("to", S)],
+    },
+    Variant {
+        tag: "brief_updated",
+        fields: &[
+            Field::required("file", S),
+            Field::required("version", I),
+            Field::required("digest", S),
+        ],
+    },
+    Variant {
+        tag: "plan_updated",
+        fields: &[Field::required("version", I), Field::required("digest", S)],
+    },
+    Variant {
+        tag: "file_updated",
+        fields: &[
+            Field::required("file", S),
+            Field::required("version", I),
+            Field::required("digest", S),
+        ],
+    },
+    Variant {
+        tag: "subagent_started",
+        fields: &[
+            Field::required("step_id", S),
+            Field::required("role", S),
+            Field::required("agent_id", S),
+            Field::required("read_only", B),
+        ],
+    },
+    Variant {
+        tag: "subagent_finished",
+        fields: &[
+            Field::required("step_id", S),
+            Field::required("role", S),
+            Field::required("status", S),
+            Field::required("summary", S),
+            Field::required("tool_calls", I),
+            Field::required("tokens", I),
+        ],
+    },
+    Variant {
+        tag: "tool_denied",
+        fields: &[
+            Field::required("agent_id", S),
+            Field::required("tool", S),
+            Field::required("reason", S),
+        ],
+    },
+    Variant {
+        tag: "report",
+        fields: &[Field::required("report", O)],
+    },
+    Variant {
+        tag: "plan_approved",
+        fields: &[
+            Field::required("plan_version", I),
+            Field::required("automatic", B),
+        ],
+    },
+    Variant {
+        tag: "verification",
+        fields: &[
+            Field::required("result", S),
+            Field::required("verified", A),
+            Field::required("not_verified", A),
+        ],
+    },
+    Variant {
+        tag: "error",
+        fields: &[
+            Field::required("code", S),
+            Field::required("message", S),
+            Field::required("retryable", B),
+        ],
+    },
+    Variant {
+        tag: "turn_completed",
+        fields: &[
+            Field::required("stop_reason", S),
+            Field::required("content", S),
+            Field::required("usage", O),
+            Field::optional("receipt_id", S),
+        ],
+    },
+];
+
 fn tagged_union_schema(title: &str, tag: &str, variants: &[Variant]) -> Value {
     let one_of = variants
         .iter()
@@ -1555,13 +1953,13 @@ fn tagged_union_schema(title: &str, tag: &str, variants: &[Variant]) -> Value {
 fn mcp_schema() -> Value {
     json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "AI Agent OS MCP JSON-RPC request",
+        "title": "Starlings MCP JSON-RPC request",
         "type": "object",
         "properties": {
             "jsonrpc": {"const": "2.0"},
             "id": {},
             "method": {
-                "enum": ["initialize", "ping", "agentos/authenticate", "tools/list", "tools/call"]
+                "enum": ["initialize", "ping", "starlings/authenticate", "tools/list", "tools/call"]
             },
             "params": {"type": ["object", "null"]}
         },
@@ -1603,13 +2001,18 @@ pub fn protocol_description() -> ProtocolDescription {
                 "after all replies are consumed, client half-closes output and waits for peer EOF"
                     .into(),
         },
-        request_schema: tagged_union_schema("AI Agent OS syscall request", "op", REQUEST_VARIANTS),
-        reply_schema: tagged_union_schema("AI Agent OS syscall reply", "status", REPLY_VARIANTS),
+        request_schema: tagged_union_schema("Starlings syscall request", "op", REQUEST_VARIANTS),
+        reply_schema: tagged_union_schema("Starlings syscall reply", "status", REPLY_VARIANTS),
         mcp_schema: mcp_schema(),
         event_schema: tagged_union_schema(
-            "AI Agent OS message stream event",
+            "Starlings message stream event",
             "event",
             EVENT_VARIANTS,
+        ),
+        turn_item_schema: tagged_union_schema(
+            "Starlings conversation turn item",
+            "item",
+            TURN_ITEM_VARIANTS,
         ),
     }
 }
@@ -1639,6 +2042,7 @@ mod tests {
             (&description.request_schema, "op"),
             (&description.reply_schema, "status"),
             (&description.event_schema, "event"),
+            (&description.turn_item_schema, "item"),
         ] {
             let values = tags(schema, tag);
             let unique = values.iter().collect::<std::collections::HashSet<_>>();
@@ -1816,8 +2220,8 @@ mod tests {
                     });
             }
         }
-        assert_eq!(conformance_request_fixtures(1).unwrap().len(), 97);
-        assert_eq!(conformance_request_fixtures(2).unwrap().len(), 128);
+        assert_eq!(conformance_request_fixtures(1).unwrap().len(), 100);
+        assert_eq!(conformance_request_fixtures(2).unwrap().len(), 144);
         assert!(conformance_request_fixtures(0).is_err());
         assert!(conformance_request_fixtures(PROTOCOL_VERSION + 1).is_err());
     }

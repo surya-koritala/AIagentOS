@@ -20,8 +20,15 @@ use crate::{AgentId, ContextError};
 mod branching;
 #[path = "context/clone_store.rs"]
 mod clone_store;
+#[path = "context/consolidation.rs"]
+pub mod consolidation;
+#[path = "context/fact_bytes.rs"]
+mod fact_bytes;
 #[path = "context/fact_index.rs"]
 pub(crate) mod fact_index;
+#[path = "context/memory_store.rs"]
+pub mod memory_store;
+mod run_receipts;
 #[path = "context/shared_spills.rs"]
 mod shared_spills;
 pub use branching::{
@@ -29,6 +36,15 @@ pub use branching::{
     MAX_EXECUTION_SNAPSHOT_DEPTH,
 };
 pub(crate) use clone_store::clone_request_digest;
+pub use consolidation::{
+    AppliedChange, ConsolidationJudge, ConsolidationOptions, ConsolidationReport, JudgeVerdict,
+    MemoryProposal, NoJudge, ProposalKind, ProposalStatus,
+};
+pub use memory_store::{
+    render_memory_block, MemoryActor, MemoryConfig, MemoryHistoryEntry, MemoryHit, MemoryKind,
+    MemoryListFilter, MemoryQuery, MemoryRevision, MemoryScope, MemorySource, MemoryStatus,
+    MemoryTrust, MemoryTurnContext, NewMemory,
+};
 
 /// A message in the agent's conversation history.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -56,24 +72,89 @@ pub struct TaskResult {
     pub completed_at: DateTime<Utc>,
 }
 
-/// Category for long-term memory facts.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Kind of a long-term memory entry.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum FactCategory {
+    /// How the user likes things done.
     Preference,
+    /// A pattern learned from experience (kept for older entries; new
+    /// entries use `Lesson`).
     LearnedPattern,
+    /// A statement about the world.
     Fact,
+    /// A standing instruction. Shown to models as an instruction only when a
+    /// user stated or confirmed it.
     Instruction,
+    /// A repeatable way of doing a task.
+    Procedure,
+    /// Information about one project.
+    ProjectNote,
+    /// Something learned from a mistake or a correction.
+    Lesson,
 }
 
-/// A fact stored in long-term memory.
+fn default_fact_confidence() -> u8 {
+    memory_store::DEFAULT_CONFIDENCE
+}
+
+fn default_fact_version() -> u32 {
+    1
+}
+
+/// An entry in long-term memory, with its provenance.
+///
+/// The first six fields are the original fact shape; the rest default when
+/// absent, so facts serialized before provenance existed still deserialize
+/// (as private, unattributed, untrusted entries of medium confidence).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Fact {
     pub id: uuid::Uuid,
     pub content: String,
+    /// Kind of entry.
     pub category: FactCategory,
     pub created_at: DateTime<Utc>,
     pub last_accessed_at: DateTime<Utc>,
     pub embedding: Option<Vec<f32>>,
+    /// Who may see the entry inside its tenant.
+    #[serde(default)]
+    pub scope: MemoryScope,
+    /// Where the entry came from.
+    #[serde(default)]
+    pub source: MemorySource,
+    /// Conversation the entry was learned in.
+    #[serde(default)]
+    pub source_session: Option<String>,
+    /// Agent that wrote the current version.
+    #[serde(default)]
+    pub source_agent: Option<AgentId>,
+    /// When the current version was written.
+    #[serde(default = "Utc::now")]
+    pub updated_at: DateTime<Utc>,
+    /// Confidence from 0 to 100.
+    #[serde(default = "default_fact_confidence")]
+    pub confidence: u8,
+    /// Whether a user stands behind the entry.
+    #[serde(default)]
+    pub trust: MemoryTrust,
+    /// Lifecycle state. Live entries are always `Active`; other states appear
+    /// only on archived versions.
+    #[serde(default)]
+    pub status: MemoryStatus,
+    /// Entry this one replaced, if it replaced a different entry.
+    #[serde(default)]
+    pub supersedes: Option<uuid::Uuid>,
+    /// Times the entry was returned by a retrieval.
+    #[serde(default)]
+    pub use_count: u64,
+    /// When the entry was last returned by a retrieval.
+    #[serde(default)]
+    pub last_used_at: Option<DateTime<Utc>>,
+    /// When a user confirmed the entry, if one did.
+    #[serde(default)]
+    pub confirmed_at: Option<DateTime<Utc>>,
+    /// Version number, starting at 1 and raised by every change.
+    #[serde(default = "default_fact_version")]
+    pub version: u32,
 }
 
 /// Durable usage record used for billing/metric reconciliation tests and
@@ -173,6 +254,21 @@ pub const DURABLE_DATA_CATALOG: &[DurableDataClassification] = &[
         table: "fact_index_generations",
         owner: "agent",
         deletion: "erase-after-facts",
+    },
+    DurableDataClassification {
+        table: "fact_history",
+        owner: "agent",
+        deletion: "erase",
+    },
+    DurableDataClassification {
+        table: "memory_proposals",
+        owner: "agent",
+        deletion: "erase",
+    },
+    DurableDataClassification {
+        table: "memory_consolidation_runs",
+        owner: "agent",
+        deletion: "erase",
     },
     DurableDataClassification {
         table: "conversations",
@@ -453,6 +549,11 @@ pub const DURABLE_DATA_CATALOG: &[DurableDataClassification] = &[
         table: "schema_migrations",
         owner: "system",
         deletion: "retain",
+    },
+    DurableDataClassification {
+        table: "run_receipts",
+        owner: "agent+tenant",
+        deletion: "erase with agent or tenant",
     },
     DurableDataClassification {
         table: "deletion_receipts",
@@ -906,7 +1007,7 @@ fn record_deleted_rows(
 
 #[cfg(test)]
 fn crash_erasure_after_step_for_test(step: &str) {
-    if std::env::var("AIAGENTOS_TEST_EXIT_ERASURE_AFTER_STEP").as_deref() == Ok(step) {
+    if std::env::var("STARLINGS_TEST_EXIT_ERASURE_AFTER_STEP").as_deref() == Ok(step) {
         std::process::exit(87);
     }
 }
@@ -917,7 +1018,7 @@ fn crash_erasure_after_step_for_test(_step: &str) {}
 
 #[cfg(test)]
 fn crash_multi_table_mutation_after_step_for_test(step: &str) {
-    if std::env::var("AIAGENTOS_TEST_EXIT_MULTI_TABLE_AFTER_STEP").as_deref() == Ok(step) {
+    if std::env::var("STARLINGS_TEST_EXIT_MULTI_TABLE_AFTER_STEP").as_deref() == Ok(step) {
         std::process::exit(86);
     }
 }
@@ -935,7 +1036,7 @@ thread_local! {
 
 #[cfg(test)]
 fn crash_quota_mutation_after_step_for_test(statement: &str) {
-    let target = std::env::var("AIAGENTOS_TEST_EXIT_QUOTA_AFTER_STEP")
+    let target = std::env::var("STARLINGS_TEST_EXIT_QUOTA_AFTER_STEP")
         .ok()
         .and_then(|value| value.parse::<usize>().ok());
     QUOTA_MUTATION_STEP_FOR_TEST.with(|counter| {
@@ -1008,6 +1109,15 @@ pub struct SqliteContextManager {
     /// without touching persistence.
     embedder: Arc<dyn Embedder>,
     fact_cache: Mutex<fact_index::FactCache>,
+    /// Per-agent memory byte totals for quota checks, so a memory write does
+    /// not rescan the whole store while holding the connection.
+    fact_bytes: fact_bytes::FactBytesMemo,
+    /// How memory reaches the prompt and whether responses are stored.
+    memory_config: RwLock<MemoryConfig>,
+    /// Skill settings (`[skills]`); see [`crate::skills`].
+    skill_config: RwLock<crate::skills::SkillConfig>,
+    memory_turn_contexts:
+        Mutex<std::collections::HashMap<AgentId, memory_store::MemoryTurnContext>>,
     #[cfg(test)]
     fail_next_agent_save: AtomicBool,
     #[cfg(test)]
@@ -1037,6 +1147,22 @@ impl SqliteContextManager {
             self.conn.clear_poison();
             poisoned.into_inner()
         })
+    }
+
+    /// Replace the skill settings.
+    pub fn set_skill_config(&self, config: crate::skills::SkillConfig) {
+        *self
+            .skill_config
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = config;
+    }
+
+    /// The skill settings in force.
+    pub fn skill_config(&self) -> crate::skills::SkillConfig {
+        *self
+            .skill_config
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Create a new SqliteContextManager with the given database path.
@@ -1156,7 +1282,7 @@ impl SqliteContextManager {
         } else {
             None
         };
-        let conn =
+        let mut conn =
             Connection::open(db_path).map_err(|e| ContextError::StorageError(e.to_string()))?;
         if let Some(key) = encryption_key.as_ref() {
             key.apply(&conn)?;
@@ -1229,6 +1355,7 @@ impl SqliteContextManager {
             )));
         }
         let mgr = Self {
+            fact_bytes: fact_bytes::FactBytesMemo::install(&mut conn)?,
             conn: Mutex::new(conn),
             _storage_lease: storage_lease,
             encryption_key,
@@ -1236,6 +1363,9 @@ impl SqliteContextManager {
             storage_limits: RwLock::new(ContextStorageLimits::default()),
             embedder: crate::memory_manager::default_embedder(),
             fact_cache: Mutex::new(fact_index::FactCache::default()),
+            memory_config: RwLock::new(MemoryConfig::default()),
+            skill_config: RwLock::new(crate::skills::SkillConfig::default()),
+            memory_turn_contexts: Mutex::new(std::collections::HashMap::new()),
             #[cfg(test)]
             fail_next_agent_save: AtomicBool::new(false),
             #[cfg(test)]
@@ -1264,10 +1394,11 @@ impl SqliteContextManager {
 
     /// Create an in-memory context manager (for testing).
     pub fn in_memory() -> Result<Self, ContextError> {
-        let conn =
+        let mut conn =
             Connection::open_in_memory().map_err(|e| ContextError::StorageError(e.to_string()))?;
         let schema_version = crate::schema::preflight(&conn)?;
         let mgr = Self {
+            fact_bytes: fact_bytes::FactBytesMemo::install(&mut conn)?,
             conn: Mutex::new(conn),
             _storage_lease: None,
             encryption_key: None,
@@ -1275,6 +1406,9 @@ impl SqliteContextManager {
             storage_limits: RwLock::new(ContextStorageLimits::default()),
             embedder: crate::memory_manager::default_embedder(),
             fact_cache: Mutex::new(fact_index::FactCache::default()),
+            memory_config: RwLock::new(MemoryConfig::default()),
+            skill_config: RwLock::new(crate::skills::SkillConfig::default()),
+            memory_turn_contexts: Mutex::new(std::collections::HashMap::new()),
             #[cfg(test)]
             fail_next_agent_save: AtomicBool::new(false),
             #[cfg(test)]
@@ -2417,6 +2551,9 @@ impl SqliteContextManager {
         }
         branching::init_schema(conn)?;
         fact_index::init_schema(conn)?;
+        run_receipts::init_schema(conn)?;
+        memory_store::init_schema(conn)?;
+        consolidation::init_schema(conn)?;
         crate::schema::complete_migration(conn, schema_version)?;
         transaction.commit().map_err(|error| {
             quota_error(format!(
@@ -4190,6 +4327,50 @@ impl ContextManager for SqliteContextManager {
     }
 
     async fn store_fact(&self, agent_id: AgentId, fact: Fact) -> Result<(), ContextError> {
+        self.store_fact_with_change(agent_id, fact, "replace", "client", None)
+            .await
+    }
+
+    async fn query_memory(
+        &self,
+        agent_id: AgentId,
+        query: &str,
+    ) -> Result<Vec<Fact>, ContextError> {
+        if self.embedder.is_remote() {
+            let has_facts = self
+                .locked_conn()
+                .query_row(
+                    "SELECT 1 FROM facts WHERE agent_id=?1 LIMIT 1",
+                    [agent_id.to_string()],
+                    |_| Ok(()),
+                )
+                .optional()
+                .map_err(|error| ContextError::StorageError(error.to_string()))?
+                .is_some();
+            if !has_facts {
+                return Ok(Vec::new());
+            }
+        }
+        if self.embedder.is_remote() {
+            self.prepare_remote_embeddings(agent_id).await?;
+        }
+        let query_vector = self.embed_text(query).await?;
+        self.cached_query_memory(agent_id, &query_vector)
+    }
+}
+
+impl SqliteContextManager {
+    /// Persist an entry with the provenance it carries. When an entry with the
+    /// same id already exists and differs, the existing version is archived
+    /// first under `change`, so a replacement never loses the previous value.
+    pub(crate) async fn store_fact_with_change(
+        &self,
+        agent_id: AgentId,
+        mut fact: Fact,
+        change: &str,
+        actor: &str,
+        change_id: Option<&str>,
+    ) -> Result<(), ContextError> {
         let embedding = self.embed_text(&fact.content).await?;
         let mut conn = self.locked_conn();
         let transaction = conn
@@ -4241,14 +4422,44 @@ impl ContextManager for SqliteContextManager {
             incoming_bytes,
             replaced_bytes,
         )?;
+        // Live rows are always active; a replacement archives what it replaces.
+        fact.status = MemoryStatus::Active;
+        fact.version = fact.version.max(1);
+        // A change that creates an entry is recorded on it so the change can be
+        // reverted; a replacement keeps no such mark.
+        let mut origin_change = change_id;
+        if let Some(previous) = memory_store::load_entry(&transaction, fact.id)? {
+            origin_change = None;
+            if previous.fact.content != fact.content
+                || previous.fact.trust != fact.trust
+                || previous.fact.confidence != fact.confidence
+                || previous.fact.source != fact.source
+            {
+                memory_store::archive_entry(
+                    &transaction,
+                    &previous,
+                    memory_store::ArchiveRecord {
+                        status: MemoryStatus::Superseded { by: fact.id },
+                        change,
+                        actor,
+                        change_id,
+                    },
+                )?;
+            }
+            fact.version = fact.version.max(previous.fact.version.saturating_add(1));
+        }
+        let provenance = memory_store::provenance_columns(agent_id, &fact)?;
 
         transaction
             .execute(
                 "INSERT OR REPLACE INTO facts
                 (id, agent_id, content, category, created_at, last_accessed_at,
                  embedding_json, embedding_blob, embedding_model, embedding_version,
-                 embedding_dim, content_hash)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?8, ?9, ?10, ?11)",
+                 embedding_dim, content_hash, tenant_id, scope_kind, scope_key,
+                 source_json, source_session, source_agent, updated_at, confidence, trust,
+                 supersedes, use_count, last_used_at, confirmed_at, version, origin_change)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
+                     ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)",
                 params![
                     fact.id.to_string(),
                     agent_id.to_string(),
@@ -4261,41 +4472,36 @@ impl ContextManager for SqliteContextManager {
                     i64::from(embedding_version),
                     i64::try_from(embedding_dim).unwrap_or(i64::MAX),
                     content_hash,
+                    tenant_id,
+                    provenance.scope_kind,
+                    provenance.scope_key,
+                    provenance.source_json,
+                    provenance.source_session,
+                    provenance.source_agent,
+                    provenance.updated_at,
+                    provenance.confidence,
+                    provenance.trust,
+                    provenance.supersedes,
+                    provenance.use_count,
+                    provenance.last_used_at,
+                    provenance.confirmed_at,
+                    i64::from(fact.version),
+                    origin_change,
                 ],
             )
             .map_err(|e| ContextError::StorageError(e.to_string()))?;
+        self.fact_bytes.carry_row(
+            &transaction,
+            agent_id,
+            previous_generation,
+            fact.id,
+            i64::try_from(replaced_bytes).unwrap_or(i64::MAX),
+        )?;
         self.sync_cached_fact(&transaction, agent_id, previous_generation, fact.id)?;
         transaction
             .commit()
             .map_err(|error| ContextError::StorageError(error.to_string()))?;
         Ok(())
-    }
-
-    async fn query_memory(
-        &self,
-        agent_id: AgentId,
-        query: &str,
-    ) -> Result<Vec<Fact>, ContextError> {
-        if self.embedder.is_remote() {
-            let has_facts = self
-                .locked_conn()
-                .query_row(
-                    "SELECT 1 FROM facts WHERE agent_id=?1 LIMIT 1",
-                    [agent_id.to_string()],
-                    |_| Ok(()),
-                )
-                .optional()
-                .map_err(|error| ContextError::StorageError(error.to_string()))?
-                .is_some();
-            if !has_facts {
-                return Ok(Vec::new());
-            }
-        }
-        if self.embedder.is_remote() {
-            self.prepare_remote_embeddings(agent_id).await?;
-        }
-        let query_vector = self.embed_text(query).await?;
-        self.cached_query_memory(agent_id, &query_vector)
     }
 }
 
@@ -4703,16 +4909,20 @@ impl SqliteContextManager {
     }
 
     fn context_storage_usage_locked(
+        &self,
         conn: &Connection,
         agent_id: AgentId,
         tenant_id: &str,
     ) -> Result<ContextStorageUsage, ContextError> {
+        // Long-term memory is counted from remembered per-agent totals; the
+        // statement below covers every other kind of stored context.
+        let facts = self
+            .fact_bytes
+            .usage(conn, &agent_id.to_string(), tenant_id)?;
         let (agent, tenant, global) = conn
             .query_row(
                 &format!("WITH shared_spill_bytes AS ({}), context_bytes(agent_id, byte_count) AS (
                     SELECT agent_id, LENGTH(CAST(context_json AS BLOB)) FROM contexts
-                    UNION ALL
-                    SELECT agent_id, SUM(LENGTH(CAST(content AS BLOB)) + COALESCE(LENGTH(CAST(embedding_json AS BLOB)), 0) + COALESCE(LENGTH(embedding_blob), 0)) FROM facts GROUP BY agent_id
                     UNION ALL
                     SELECT c.agent_id, LENGTH(CAST(c.messages_json AS BLOB)) + COALESCE(s.logical_bytes - 2, 0)
                         + CASE WHEN s.message_count > 0 AND json_array_length(c.messages_json) > 0 THEN 1 ELSE 0 END
@@ -4748,9 +4958,9 @@ impl SqliteContextManager {
             )
             .map_err(|error| ContextError::StorageError(error.to_string()))?;
         Ok(ContextStorageUsage {
-            agent_bytes: agent.max(0) as u64,
-            tenant_bytes: tenant.max(0) as u64,
-            global_bytes: global.max(0) as u64,
+            agent_bytes: agent.saturating_add(facts.agent).max(0) as u64,
+            tenant_bytes: tenant.saturating_add(facts.tenant).max(0) as u64,
+            global_bytes: global.saturating_add(facts.global).max(0) as u64,
         })
     }
 
@@ -4770,7 +4980,7 @@ impl SqliteContextManager {
         if limits.per_agent_bytes == 0 && limits.per_tenant_bytes == 0 && limits.global_bytes == 0 {
             return Ok(());
         }
-        let usage = Self::context_storage_usage_locked(conn, agent_id, tenant_id)?;
+        let usage = self.context_storage_usage_locked(conn, agent_id, tenant_id)?;
         for (scope, used, limit) in [
             ("agent", usage.agent_bytes, limits.per_agent_bytes),
             ("tenant", usage.tenant_bytes, limits.per_tenant_bytes),
@@ -5248,7 +5458,7 @@ impl SqliteContextManager {
         let updated_at = DateTime::parse_from_rfc3339(&updated_at)
             .map_err(|error| ContextError::StorageError(error.to_string()))?
             .with_timezone(&Utc);
-        let storage = Self::context_storage_usage_locked(&conn, agent_id, &tenant_id)?;
+        let storage = self.context_storage_usage_locked(&conn, agent_id, &tenant_id)?;
         let limits = self
             .storage_limits
             .read()
@@ -5991,6 +6201,9 @@ impl SqliteContextManager {
             "contexts",
             "facts",
             "fact_index_generations",
+            "fact_history",
+            "memory_proposals",
+            "memory_consolidation_runs",
             "conversations",
             "usage_log",
             "agent_kv",
@@ -6011,6 +6224,9 @@ impl SqliteContextManager {
                 "contexts" => "agent.contexts",
                 "facts" => "agent.facts",
                 "fact_index_generations" => "agent.fact_index_generations",
+                "fact_history" => "agent.fact_history",
+                "memory_proposals" => "agent.memory_proposals",
+                "memory_consolidation_runs" => "agent.memory_consolidation_runs",
                 "conversations" => "agent.conversations",
                 "usage_log" => "agent.usage_log",
                 "agent_kv" => "agent.agent_kv",
@@ -6022,6 +6238,11 @@ impl SqliteContextManager {
                 _ => unreachable!("agent erasure table list is closed"),
             });
         }
+
+        let deleted = tx
+            .execute("DELETE FROM run_receipts WHERE agent_id = ?1", params![&id])
+            .map_err(|error| ContextError::PersistenceFailed(error.to_string()))?;
+        record_deleted_rows(&mut deleted_rows, "run_receipts", deleted);
 
         let (snapshots, search_rows) = branching::gc(&tx)?;
         record_deleted_rows(&mut deleted_rows, "execution_context_snapshots", snapshots);
@@ -7260,85 +7481,48 @@ impl SqliteContextManager {
         Ok(facts.len())
     }
 
-    /// Update one fact only when it belongs to the supplied agent.
+    /// Update the content of one entry only when it belongs to the supplied
+    /// agent. The previous version is archived, and because this API states no
+    /// provenance the new version is untrusted. Use
+    /// [`SqliteContextManager::revise_memory`] to say who is making the change.
     pub fn update_fact(
         &self,
         agent_id: AgentId,
         fact_id: uuid::Uuid,
         content: &str,
     ) -> Result<bool, ContextError> {
-        let embedding = self.embedder.embed_checked(content)?;
-        let embedding_blob = fact_index::encode(&embedding)?;
-        let mut conn = self.locked_conn();
-        let transaction = conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|error| ContextError::StorageError(error.to_string()))?;
-        let replaced_bytes = transaction.query_row(
-            "SELECT LENGTH(CAST(content AS BLOB)) + COALESCE(LENGTH(CAST(embedding_json AS BLOB)),0) + COALESCE(LENGTH(embedding_blob),0) FROM facts WHERE id=?1 AND agent_id=?2",
-            params![fact_id.to_string(),agent_id.to_string()],|row|row.get::<_,i64>(0)
-        ).optional().map_err(|error| ContextError::StorageError(error.to_string()))?;
-        let Some(replaced_bytes) = replaced_bytes else {
-            return Ok(false);
-        };
-        let tenant = Self::agent_tenant_locked(&transaction, agent_id)?;
-        self.enforce_context_storage_locked(
-            &transaction,
+        self.revise_memory_inner(
             agent_id,
-            &tenant,
-            content.len().saturating_add(embedding_blob.len()) as u64,
-            replaced_bytes.max(0) as u64,
-        )?;
-        let previous_generation = fact_index::generation(&transaction, agent_id)?;
-        let updated = transaction
-            .execute(
-                "UPDATE facts
-                 SET content = ?1, last_accessed_at = ?2, embedding_json = NULL, embedding_blob = ?3,
-                     embedding_model = ?4, embedding_version = ?5,
-                     embedding_dim = ?6, content_hash = ?7
-                 WHERE id = ?8 AND agent_id = ?9",
-                params![
-                    content,
-                    Utc::now().to_rfc3339(),
-                    embedding_blob,
-                    self.embedder.model_id(),
-                    i64::from(self.embedder.version()),
-                    i64::try_from(self.embedder.dim()).unwrap_or(i64::MAX),
-                    memory_content_hash(content),
-                    fact_id.to_string(),
-                    agent_id.to_string(),
-                ],
-            )
-            .map_err(|error| ContextError::StorageError(error.to_string()))?;
-        self.sync_cached_fact(&transaction, agent_id, previous_generation, fact_id)?;
-        transaction
-            .commit()
-            .map_err(|error| ContextError::StorageError(error.to_string()))?;
-        Ok(updated == 1)
+            fact_id,
+            &MemoryRevision {
+                content: Some(content.to_string()),
+                confidence: None,
+            },
+            &MemoryActor::Client,
+            true,
+            "update",
+            None,
+        )
+        .map(|updated| updated.is_some())
     }
 
-    /// Delete one fact only when it belongs to the supplied agent.
+    /// Withdraw one entry only when it belongs to the supplied agent. The
+    /// entry stops being retrievable and is kept in history as a retraction;
+    /// use [`SqliteContextManager::erase_memory_entry`] to erase it.
     pub fn delete_fact(
         &self,
         agent_id: AgentId,
         fact_id: uuid::Uuid,
     ) -> Result<bool, ContextError> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| ContextError::StorageError("SQLite mutex poisoned".into()))?;
-        let deleted = conn
-            .execute(
-                "DELETE FROM facts WHERE id = ?1 AND agent_id = ?2",
-                params![fact_id.to_string(), agent_id.to_string()],
-            )
-            .map_err(|error| ContextError::StorageError(error.to_string()))?;
-        if deleted == 1 {
-            self.fact_cache
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .remove(agent_id);
-        }
-        Ok(deleted == 1)
+        self.retract_memory_inner(
+            agent_id,
+            fact_id,
+            "deleted by its owner",
+            &MemoryActor::Client,
+            true,
+            "retract",
+            None,
+        )
     }
 
     /// Irreversibly erase all tenant-owned identities, credentials, agents,
@@ -7425,6 +7609,9 @@ impl SqliteContextManager {
             "contexts",
             "facts",
             "fact_index_generations",
+            "fact_history",
+            "memory_proposals",
+            "memory_consolidation_runs",
             "conversations",
             "usage_log",
             "agent_kv",
@@ -7442,6 +7629,9 @@ impl SqliteContextManager {
                 "contexts" => "tenant.contexts",
                 "facts" => "tenant.facts",
                 "fact_index_generations" => "tenant.fact_index_generations",
+                "fact_history" => "tenant.fact_history",
+                "memory_proposals" => "tenant.memory_proposals",
+                "memory_consolidation_runs" => "tenant.memory_consolidation_runs",
                 "conversations" => "tenant.conversations",
                 "usage_log" => "tenant.usage_log",
                 "agent_kv" => "tenant.agent_kv",
@@ -7468,6 +7658,16 @@ impl SqliteContextManager {
                 shared_rows_before[index].saturating_sub(shared_rows_after[index]),
             );
         }
+        let deleted = transaction
+            .execute(
+                &format!(
+                    "DELETE FROM run_receipts
+                     WHERE tenant_id = ?1 OR agent_id IN ({agent_selector})"
+                ),
+                [tenant_id],
+            )
+            .map_err(|error| ContextError::StorageError(error.to_string()))?;
+        record_deleted_rows(&mut deleted_rows, "run_receipts", deleted);
         for table in ["context_spills", "generation_checkpoints"] {
             let deleted = transaction
                 .execute(
@@ -7898,7 +8098,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
 
         let root = std::env::temp_dir().join(format!(
-            "aiagentos-checkpoint-permissions-{}",
+            "starlings-checkpoint-permissions-{}",
             uuid::Uuid::new_v4()
         ));
         std::fs::create_dir_all(&root).unwrap();
@@ -7994,6 +8194,7 @@ mod tests {
             created_at: Utc::now(),
             last_accessed_at: Utc::now(),
             embedding: None,
+            ..Fact::default()
         };
         mgr.store_fact(id, fact.clone()).await.unwrap();
 
@@ -8026,6 +8227,7 @@ mod tests {
             created_at: Utc::now(),
             last_accessed_at: Utc::now(),
             embedding: None,
+            ..Fact::default()
         };
         mgr.store_fact(id, fact).await.unwrap();
         let results = mgr.query_memory(id, "coffee").await.unwrap();
@@ -8054,6 +8256,7 @@ mod tests {
                     created_at: Utc::now(),
                     last_accessed_at: Utc::now(),
                     embedding: None,
+                    ..Fact::default()
                 },
             )
             .await
@@ -8090,6 +8293,7 @@ mod tests {
                     created_at: Utc::now(),
                     last_accessed_at: Utc::now(),
                     embedding: None,
+                    ..Fact::default()
                 },
             )
             .await
@@ -8104,6 +8308,7 @@ mod tests {
                 created_at: Utc::now(),
                 last_accessed_at: Utc::now(),
                 embedding: None,
+                ..Fact::default()
             },
         )
         .await
@@ -8145,6 +8350,7 @@ mod tests {
                     created_at: Utc::now(),
                     last_accessed_at: Utc::now(),
                     embedding: None,
+                    ..Fact::default()
                 },
             )
             .await
@@ -8224,6 +8430,7 @@ mod tests {
                                     created_at: Utc::now(),
                                     last_accessed_at: Utc::now(),
                                     embedding: None,
+                                    ..Fact::default()
                                 },
                             ))
                             .unwrap();
@@ -8279,6 +8486,7 @@ mod tests {
                         created_at: Utc::now(),
                         last_accessed_at: Utc::now(),
                         embedding: None,
+                        ..Fact::default()
                     },
                 )
                 .await
@@ -8761,6 +8969,7 @@ mod tests {
                     created_at: now,
                     last_accessed_at: now,
                     embedding: None,
+                    ..Fact::default()
                 },
             )
             .await
@@ -8911,6 +9120,9 @@ mod tests {
             "contexts",
             "facts",
             "fact_index_generations",
+            "fact_history",
+            "memory_proposals",
+            "memory_consolidation_runs",
             "conversations",
             "usage_log",
             "agent_kv",
@@ -9116,6 +9328,7 @@ mod tests {
                     created_at: now,
                     last_accessed_at: now,
                     embedding: None,
+                    ..Fact::default()
                 },
             )
             .await
@@ -9374,9 +9587,9 @@ mod tests {
             let child = std::process::Command::new(std::env::current_exe().unwrap())
                 .arg("--ignored")
                 .arg("user_erasure_crash_child_only")
-                .env("AIAGENTOS_TEST_ERASURE_DB", &database.path)
-                .env("AIAGENTOS_TEST_ERASURE_USER", &user)
-                .env("AIAGENTOS_TEST_EXIT_ERASURE_AFTER_STEP", step)
+                .env("STARLINGS_TEST_ERASURE_DB", &database.path)
+                .env("STARLINGS_TEST_ERASURE_USER", &user)
+                .env("STARLINGS_TEST_EXIT_ERASURE_AFTER_STEP", step)
                 .status()
                 .unwrap();
             assert_eq!(
@@ -9438,10 +9651,10 @@ mod tests {
     #[test]
     #[ignore = "child-process helper for user-erasure crash regression"]
     fn user_erasure_crash_child_only() {
-        let Some(database) = std::env::var_os("AIAGENTOS_TEST_ERASURE_DB") else {
+        let Some(database) = std::env::var_os("STARLINGS_TEST_ERASURE_DB") else {
             return;
         };
-        let user = std::env::var("AIAGENTOS_TEST_ERASURE_USER")
+        let user = std::env::var("STARLINGS_TEST_ERASURE_USER")
             .expect("user erasure crash helper requires a user id");
         let manager = SqliteContextManager::new(std::path::Path::new(&database)).unwrap();
         let _ = manager.erase_user_data(&user).unwrap();
@@ -9492,9 +9705,9 @@ mod tests {
             let child = std::process::Command::new(std::env::current_exe().unwrap())
                 .arg("--ignored")
                 .arg("tenant_erasure_crash_child_only")
-                .env("AIAGENTOS_TEST_ERASURE_DB", &database.path)
-                .env("AIAGENTOS_TEST_ERASURE_TENANT", tenant)
-                .env("AIAGENTOS_TEST_EXIT_ERASURE_AFTER_STEP", step)
+                .env("STARLINGS_TEST_ERASURE_DB", &database.path)
+                .env("STARLINGS_TEST_ERASURE_TENANT", tenant)
+                .env("STARLINGS_TEST_EXIT_ERASURE_AFTER_STEP", step)
                 .status()
                 .unwrap();
             assert_eq!(
@@ -9546,6 +9759,9 @@ mod tests {
             "contexts",
             "facts",
             "fact_index_generations",
+            "fact_history",
+            "memory_proposals",
+            "memory_consolidation_runs",
             "conversations",
             "usage_log",
             "agent_kv",
@@ -9602,10 +9818,10 @@ mod tests {
     #[test]
     #[ignore = "child-process helper for tenant-erasure crash regression"]
     fn tenant_erasure_crash_child_only() {
-        let Some(database) = std::env::var_os("AIAGENTOS_TEST_ERASURE_DB") else {
+        let Some(database) = std::env::var_os("STARLINGS_TEST_ERASURE_DB") else {
             return;
         };
-        let tenant = std::env::var("AIAGENTOS_TEST_ERASURE_TENANT")
+        let tenant = std::env::var("STARLINGS_TEST_ERASURE_TENANT")
             .expect("tenant erasure crash helper requires a tenant id");
         let manager = SqliteContextManager::new(std::path::Path::new(&database)).unwrap();
         let _ = manager.erase_tenant_data(&tenant).unwrap();
@@ -9644,9 +9860,9 @@ mod tests {
             let child = std::process::Command::new(std::env::current_exe().unwrap())
                 .arg("--ignored")
                 .arg("agent_erasure_crash_child_only")
-                .env("AIAGENTOS_TEST_ERASURE_DB", &database.path)
-                .env("AIAGENTOS_TEST_ERASURE_AGENT", agent.to_string())
-                .env("AIAGENTOS_TEST_EXIT_ERASURE_AFTER_STEP", step)
+                .env("STARLINGS_TEST_ERASURE_DB", &database.path)
+                .env("STARLINGS_TEST_ERASURE_AGENT", agent.to_string())
+                .env("STARLINGS_TEST_EXIT_ERASURE_AFTER_STEP", step)
                 .status()
                 .unwrap();
             assert_eq!(
@@ -9704,10 +9920,10 @@ mod tests {
     #[test]
     #[ignore = "child-process helper for agent-erasure crash regression"]
     fn agent_erasure_crash_child_only() {
-        let Some(database) = std::env::var_os("AIAGENTOS_TEST_ERASURE_DB") else {
+        let Some(database) = std::env::var_os("STARLINGS_TEST_ERASURE_DB") else {
             return;
         };
-        let agent = std::env::var("AIAGENTOS_TEST_ERASURE_AGENT")
+        let agent = std::env::var("STARLINGS_TEST_ERASURE_AGENT")
             .ok()
             .and_then(|value| uuid::Uuid::parse_str(&value).ok())
             .expect("agent erasure crash helper requires a valid agent id");
@@ -9862,7 +10078,7 @@ mod tests {
 
     #[test]
     fn legacy_usage_cost_is_backfilled_to_exact_micros() {
-        let conn = Connection::open_in_memory().unwrap();
+        let mut conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
             "CREATE TABLE usage_log (
                 id TEXT PRIMARY KEY,
@@ -9880,6 +10096,7 @@ mod tests {
         )
         .unwrap();
         let mgr = SqliteContextManager {
+            fact_bytes: fact_bytes::FactBytesMemo::install(&mut conn).unwrap(),
             conn: Mutex::new(conn),
             _storage_lease: None,
             encryption_key: None,
@@ -9887,6 +10104,9 @@ mod tests {
             storage_limits: RwLock::new(ContextStorageLimits::default()),
             embedder: crate::memory_manager::default_embedder(),
             fact_cache: Mutex::new(fact_index::FactCache::default()),
+            memory_config: RwLock::new(MemoryConfig::default()),
+            skill_config: RwLock::new(crate::skills::SkillConfig::default()),
+            memory_turn_contexts: Mutex::new(std::collections::HashMap::new()),
             fail_next_agent_save: AtomicBool::new(false),
             fail_agent_status_update_after: AtomicUsize::new(0),
         };
@@ -9958,7 +10178,7 @@ mod tests {
         fn new(label: &str) -> Self {
             Self {
                 path: std::env::temp_dir().join(format!(
-                    "aiagentos-quota-{label}-{}.db",
+                    "starlings-quota-{label}-{}.db",
                     uuid::Uuid::new_v4()
                 )),
             }
@@ -10365,9 +10585,9 @@ mod tests {
                 let child = std::process::Command::new(std::env::current_exe().unwrap())
                     .arg("--ignored")
                     .arg("context_multi_table_mutation_crash_child_only")
-                    .env("AIAGENTOS_TEST_MULTI_TABLE_DB", &database.path)
-                    .env("AIAGENTOS_TEST_MULTI_TABLE_OPERATION", operation)
-                    .env("AIAGENTOS_TEST_EXIT_MULTI_TABLE_AFTER_STEP", step)
+                    .env("STARLINGS_TEST_MULTI_TABLE_DB", &database.path)
+                    .env("STARLINGS_TEST_MULTI_TABLE_OPERATION", operation)
+                    .env("STARLINGS_TEST_EXIT_MULTI_TABLE_AFTER_STEP", step)
                     .status()
                     .unwrap();
                 assert_eq!(
@@ -10395,10 +10615,10 @@ mod tests {
     #[test]
     #[ignore = "child-process helper for context multi-table crash regression"]
     fn context_multi_table_mutation_crash_child_only() {
-        let Some(database) = std::env::var_os("AIAGENTOS_TEST_MULTI_TABLE_DB") else {
+        let Some(database) = std::env::var_os("STARLINGS_TEST_MULTI_TABLE_DB") else {
             return;
         };
-        let operation = std::env::var("AIAGENTOS_TEST_MULTI_TABLE_OPERATION")
+        let operation = std::env::var("STARLINGS_TEST_MULTI_TABLE_OPERATION")
             .expect("multi-table crash helper requires an operation");
         run_context_multi_table_operation(std::path::Path::new(&database), &operation);
         panic!("multi-table crash helper did not terminate at the requested statement");
@@ -10681,9 +10901,9 @@ mod tests {
                 let child = std::process::Command::new(std::env::current_exe().unwrap())
                     .arg("--ignored")
                     .arg("quota_multi_table_mutation_crash_child_only")
-                    .env("AIAGENTOS_TEST_QUOTA_CRASH_DB", &database.path)
-                    .env("AIAGENTOS_TEST_QUOTA_CRASH_OPERATION", operation)
-                    .env("AIAGENTOS_TEST_EXIT_QUOTA_AFTER_STEP", step.to_string())
+                    .env("STARLINGS_TEST_QUOTA_CRASH_DB", &database.path)
+                    .env("STARLINGS_TEST_QUOTA_CRASH_OPERATION", operation)
+                    .env("STARLINGS_TEST_EXIT_QUOTA_AFTER_STEP", step.to_string())
                     .status()
                     .unwrap();
                 assert_eq!(
@@ -10717,10 +10937,10 @@ mod tests {
     #[test]
     #[ignore = "child-process helper for quota multi-table crash regression"]
     fn quota_multi_table_mutation_crash_child_only() {
-        let Some(database) = std::env::var_os("AIAGENTOS_TEST_QUOTA_CRASH_DB") else {
+        let Some(database) = std::env::var_os("STARLINGS_TEST_QUOTA_CRASH_DB") else {
             return;
         };
-        let operation = std::env::var("AIAGENTOS_TEST_QUOTA_CRASH_OPERATION")
+        let operation = std::env::var("STARLINGS_TEST_QUOTA_CRASH_OPERATION")
             .expect("quota crash helper requires an operation");
         run_quota_multi_table_operation(std::path::Path::new(&database), &operation);
         panic!("quota crash helper did not terminate at the requested mutation");
@@ -11544,6 +11764,70 @@ mod tests {
             .collect()
     }
 
+    /// Facts written before entries carried provenance must survive the
+    /// upgrade unchanged and get the documented defaults: an agent-scoped,
+    /// active entry of unknown (`Legacy`) origin that no user stands behind,
+    /// at the default confidence.
+    #[tokio::test]
+    async fn released_fixture_facts_upgrade_to_legacy_untrusted_entries() {
+        let root = released_storage_fixture_root();
+        let manifest: ReleasedStorageFixtureManifest =
+            toml::from_str(&std::fs::read_to_string(root.join("releases.toml")).unwrap()).unwrap();
+        for fixture in manifest.release {
+            let sql = std::fs::read_to_string(root.join(&fixture.sql_file)).unwrap();
+            let database = QuotaTestDatabase::new(&format!("memory-upgrade-{}", fixture.tag));
+            Connection::open(&database.path)
+                .unwrap()
+                .execute_batch(&sql)
+                .unwrap();
+            let manager = SqliteContextManager::new(&database.path).unwrap();
+            let agent_id = uuid::Uuid::parse_str(&fixture.agent_id).unwrap();
+
+            let entries = manager
+                .list_memory(agent_id, &MemoryListFilter::default())
+                .unwrap();
+            assert_eq!(entries.len(), 1, "{}", fixture.tag);
+            let entry = &entries[0];
+            assert_eq!(entry.content, fixture.memory_marker, "{}", fixture.tag);
+            assert_eq!(entry.source, MemorySource::Legacy, "{}", fixture.tag);
+            assert_eq!(entry.trust, MemoryTrust::Untrusted, "{}", fixture.tag);
+            assert_eq!(entry.status, MemoryStatus::Active, "{}", fixture.tag);
+            assert_eq!(entry.scope, MemoryScope::Agent, "{}", fixture.tag);
+            assert_eq!(
+                entry.confidence,
+                memory_store::DEFAULT_CONFIDENCE,
+                "{}",
+                fixture.tag
+            );
+            assert_eq!(entry.version, 1, "{}", fixture.tag);
+            assert_eq!(entry.use_count, 0, "{}", fixture.tag);
+            assert!(entry.confirmed_at.is_none(), "{}", fixture.tag);
+            assert!(manager
+                .memory_history(agent_id, entry.id)
+                .unwrap()
+                .is_empty());
+
+            // The old retrieval call still finds the upgraded entry, and the
+            // prompt renders it only inside the unverified block.
+            let found = manager
+                .query_memory(agent_id, &fixture.memory_marker)
+                .await
+                .unwrap();
+            assert_eq!(found.len(), 1, "{}", fixture.tag);
+            let hits = manager
+                .recall_memory(agent_id, &MemoryQuery::new(fixture.memory_marker.clone()))
+                .await
+                .unwrap();
+            let block = render_memory_block(&hits, 1024).unwrap();
+            assert!(
+                block.contains(memory_store::UNVERIFIED_BLOCK_OPEN),
+                "{}",
+                fixture.tag
+            );
+            assert!(!block.contains("Trusted entries"), "{}", fixture.tag);
+        }
+    }
+
     #[tokio::test]
     async fn every_published_release_fixture_upgrades_atomically_and_retains_state() {
         let root = released_storage_fixture_root();
@@ -11790,7 +12074,7 @@ mod tests {
         let error = SqliteContextManager::new(&database.path)
             .err()
             .expect("an unrelated application database must be rejected");
-        assert!(error.to_string().contains("is not an AI Agent OS store"));
+        assert!(error.to_string().contains("is not an Starlings store"));
         let connection = Connection::open(&database.path).unwrap();
         let contexts_exist = connection
             .query_row(
@@ -11819,7 +12103,7 @@ mod tests {
             .expect("an unrelated unowned database must not be adopted");
         assert!(error
             .to_string()
-            .contains("has no recognized AI Agent OS legacy tables"));
+            .contains("has no recognized Starlings legacy tables"));
         let connection = Connection::open(&database.path).unwrap();
         let contexts_exist = connection
             .query_row(
@@ -12853,6 +13137,7 @@ mod tests {
             created_at: Utc::now(),
             last_accessed_at: Utc::now(),
             embedding: None,
+            ..Fact::default()
         };
         assert!(manager
             .store_fact(fact_agent, fact)
@@ -13026,6 +13311,7 @@ mod tests {
             created_at: Utc::now(),
             last_accessed_at: Utc::now(),
             embedding: None,
+            ..Fact::default()
         };
         manager.store_fact(owner, fact.clone()).await.unwrap();
         assert!(manager

@@ -1,6 +1,6 @@
 # Cooperative scheduler contract
 
-AI Agent OS schedules agent turns and provider requests. It does **not**
+Starlings schedules agent turns and provider requests. It does **not**
 schedule CPU instructions and does not preempt arbitrary Rust futures. The
 implementation is CFS-inspired token fairness at cooperative boundaries; it is
 not equivalent to Linux CFS or modern Linux EEVDF.
@@ -88,7 +88,7 @@ experimental classes.
 ## Difference from Linux EEVDF
 
 Linux EEVDF uses eligible virtual deadlines, lag, CPU runtime, and kernel
-preemption. AI Agent OS chooses lowest vruntime over token-accounted cooperative
+preemption. Starlings chooses lowest vruntime over token-accounted cooperative
 turn waiters. The weight table is reused; the execution contract is not. We call
 this `CFS-inspired turn admission`, never a CPU scheduler.
 

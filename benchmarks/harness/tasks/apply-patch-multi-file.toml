@@ -1,0 +1,43 @@
+id = "apply-patch-multi-file"
+title = "Change two files and create a third in one patch"
+category = "multi-file-patch"
+profile = "standard"
+prompt = "Rename the setting max_conn to max_connections in both server.cfg and client.cfg, and create MIGRATION.txt containing the line 'max_conn -> max_connections'. Make all three changes with a single apply_patch call so that they are applied together."
+
+[[files]]
+path = "server.cfg"
+content = """
+host = 0.0.0.0
+max_conn = 64
+"""
+
+[[files]]
+path = "client.cfg"
+content = """
+retries = 2
+max_conn = 8
+"""
+
+[[checks]]
+kind = "tool_called"
+tool = "apply_patch"
+
+[[checks]]
+kind = "file_contains"
+path = "server.cfg"
+value = "max_connections = 64"
+
+[[checks]]
+kind = "file_contains"
+path = "client.cfg"
+value = "max_connections = 8"
+
+[[checks]]
+kind = "file_contains"
+path = "client.cfg"
+value = "retries = 2"
+
+[[checks]]
+kind = "file_contains"
+path = "MIGRATION.txt"
+value = "max_conn -> max_connections"

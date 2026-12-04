@@ -564,23 +564,28 @@ pub(crate) fn register_functions(connection: &Connection) -> Result<(), ContextE
             integrity_error(format!("cannot register accounting MAC function: {error}"))
         })?;
     connection
-        .create_scalar_function(XOR_FUNCTION, 2, flags, |context: &FunctionContext<'_>| {
-            let left = context.get::<Vec<u8>>(0)?;
-            let right = context.get::<Vec<u8>>(1)?;
-            if left.len() != MAC_BYTES || right.len() != MAC_BYTES {
-                return Err(rusqlite::Error::UserFunctionError(Box::new(
-                    std::io::Error::new(
-                        std::io::ErrorKind::InvalidData,
-                        "accounting XOR operands must be 32 bytes",
-                    ),
-                )));
-            }
-            Ok(left
-                .iter()
-                .zip(right)
-                .map(|(left, right)| left ^ right)
-                .collect::<Vec<_>>())
-        })
+        .create_scalar_function(
+            XOR_FUNCTION,
+            2,
+            flags,
+            |context: &mut FunctionContext<'_>| {
+                let left = context.get::<Vec<u8>>(0)?;
+                let right = context.get::<Vec<u8>>(1)?;
+                if left.len() != MAC_BYTES || right.len() != MAC_BYTES {
+                    return Err(rusqlite::Error::UserFunctionError(Box::new(
+                        std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "accounting XOR operands must be 32 bytes",
+                        ),
+                    )));
+                }
+                Ok(left
+                    .iter()
+                    .zip(right)
+                    .map(|(left, right)| left ^ right)
+                    .collect::<Vec<_>>())
+            },
+        )
         .map_err(|error| {
             integrity_error(format!("cannot register accounting XOR function: {error}"))
         })
@@ -739,7 +744,7 @@ mod tests {
         fn new(label: &str) -> Self {
             Self {
                 path: std::env::temp_dir().join(format!(
-                    "aiagentos-accounting-integrity-{label}-{}.db",
+                    "starlings-accounting-integrity-{label}-{}.db",
                     uuid::Uuid::new_v4()
                 )),
             }

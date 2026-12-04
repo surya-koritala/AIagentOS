@@ -70,7 +70,7 @@ def run(output: Path) -> None:
         "fixture_parent_scope": "globally_traversable_disposable_tmp",
         "observations": {},
     }
-    with tempfile.TemporaryDirectory(prefix="aiagentos-app-sandbox-", dir="/private/tmp") as temporary:
+    with tempfile.TemporaryDirectory(prefix="starlings-app-sandbox-", dir="/private/tmp") as temporary:
         root = Path(temporary).resolve()
         root.chmod(0o755)
         workspace, outside = root / "workspace", root / "outside"
@@ -89,7 +89,7 @@ def run(output: Path) -> None:
         executable_directory.mkdir(parents=True)
         binary = executable_directory / "sandbox-probe"
         (bundle / "Contents/Info.plist").write_bytes(plistlib.dumps({
-            "CFBundleIdentifier": "dev.aiagentos.ci.sandboxprobe",
+            "CFBundleIdentifier": "dev.starlings.ci.sandboxprobe",
             "CFBundleExecutable": "sandbox-probe",
             "CFBundleName": "SandboxProbe",
             "CFBundlePackageType": "APPL",
@@ -116,7 +116,7 @@ def run(output: Path) -> None:
         }))
         signed = command([
             "/usr/bin/codesign", "--force", "--sign", "-", "--identifier",
-            "dev.aiagentos.ci.sandboxprobe", "--entitlements", str(entitlements), str(bundle),
+            "dev.starlings.ci.sandboxprobe", "--entitlements", str(entitlements), str(bundle),
         ])
         if signed.returncode:
             raise ValueError("disposable ad-hoc fixture signing failed")

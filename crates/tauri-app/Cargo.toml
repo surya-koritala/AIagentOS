@@ -13,7 +13,8 @@ required-features = ["desktop-shell"]
 [features]
 default = ["desktop-shell"]
 desktop-shell = [
-    "dep:agent-cli",
+    "dep:starlings-cli",
+    "dep:harness-server",
     "dep:keyring",
     "dep:tauri",
     "dep:tauri-build",
@@ -22,9 +23,10 @@ desktop-shell = [
 ]
 
 [dependencies]
-kernel = { path = "../kernel", version = "=0.4.0-rc.1" }
-agent-sdk = { path = "../sdk", version = "=0.4.0-rc.1" }
-agent-cli = { path = "../cli", version = "=0.4.0-rc.1", optional = true }
+kernel = { package = "starlings-kernel", path = "../kernel", version = "=0.4.0-rc.1" }
+starlings-sdk = { path = "../sdk", version = "=0.4.0-rc.1" }
+starlings-cli = { path = "../cli", version = "=0.4.0-rc.1", optional = true }
+harness-server = { package = "starlings-harness-server", path = "../harness-server", version = "=0.4.0-rc.1", optional = true }
 tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

@@ -1,7 +1,7 @@
-use agent_sdk::{KernelClient, WireErrorCode};
 use kernel::syscall_server::{Syscall, SyscallServer};
 use kernel::{AgentConfig, AgentKernelImpl, IsolationLevel, Priority, SandboxConfig};
 use serde_json::json;
+use starlings_sdk::{KernelClient, WireErrorCode};
 use std::{path::PathBuf, sync::Arc};
 
 struct Fixture {
@@ -13,7 +13,7 @@ struct Fixture {
 
 impl Fixture {
     async fn new() -> Self {
-        let root = std::env::temp_dir().join(format!("agentos-vfs-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("starlings-vfs-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join("proof.txt"), "governed file contents").unwrap();
         let kernel = Arc::new(AgentKernelImpl::new().unwrap());
@@ -165,7 +165,7 @@ async fn vfs_drain_denies_new_work_but_permits_handle_reclamation() {
     let control = f.kernel.cluster_control.status().unwrap();
     client
         .set_node_availability(
-            agent_sdk::NodeAvailability::Draining,
+            starlings_sdk::NodeAvailability::Draining,
             control.generation,
             "VFS drain regression",
         )
@@ -196,7 +196,7 @@ async fn vfs_mutations_require_the_exact_destination_ownership_fence() {
     let f = Fixture::new().await;
     let agent = f.agent("fenced").await.to_string();
     let mut client = f.client().await;
-    let proof = agent_sdk::AgentMutationFenceProof {
+    let proof = starlings_sdk::AgentMutationFenceProof {
         cluster_id: uuid::Uuid::new_v4().to_string(),
         owner_node_id: f.kernel.cluster_control.status().unwrap().identity.node_id,
         authority_term: 1,

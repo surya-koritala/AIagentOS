@@ -17,6 +17,7 @@ fn arb_standard_message() -> impl Strategy<Value = StandardMessage> {
         "[a-zA-Z0-9 .,!?]{5,100}",
     )
         .prop_map(|(role, content)| StandardMessage {
+            attachments: Vec::new(),
             provider_metadata: None,
             role: role.to_string(),
             content,

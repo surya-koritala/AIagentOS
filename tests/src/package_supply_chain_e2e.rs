@@ -2,16 +2,16 @@
 
 use std::sync::Arc;
 
-use agent_sdk::{
-    KernelClient, PackageArchive, PackageFile, PackageFileKind, PackageManifest, PackagePayload,
-    PackageSbom, PackageSigningKey, SbomComponent,
-};
 use kernel::agent_package::AgentManifest;
 use kernel::auth::Role;
 use kernel::sandbox::SandboxManager;
 use kernel::syscall_server::SyscallServer;
 use kernel::AgentKernelImpl;
 use semver::Version;
+use starlings_sdk::{
+    KernelClient, PackageArchive, PackageFile, PackageFileKind, PackageManifest, PackagePayload,
+    PackageSbom, PackageSigningKey, SbomComponent,
+};
 
 fn package(name: &str, version: &str, publisher: &str) -> PackagePayload {
     PackagePayload {
@@ -47,7 +47,7 @@ fn package(name: &str, version: &str, publisher: &str) -> PackagePayload {
         sbom: PackageSbom {
             format: "SPDX-2.3".into(),
             components: vec![SbomComponent {
-                name: "agentos-kernel-api".into(),
+                name: "starlings-kernel-api".into(),
                 version: "1".into(),
                 license: Some("AGPL-3.0-only".into()),
                 checksum_sha256: None,

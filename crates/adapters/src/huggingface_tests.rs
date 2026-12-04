@@ -182,6 +182,7 @@ mod tests {
             id: "previous".into(),
             name: "lookup".into(),
             arguments: serde_json::json!({}),
+            malformed: None,
         }]);
         let response = session
             .send_with_options(
@@ -260,12 +261,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn huggingface_chat_rejects_malformed_native_calls_without_partial_execution() {
+    async fn huggingface_chat_flags_malformed_native_calls_instead_of_failing() {
         let server = MockServer::start().await;
         Mock::given(method("POST")).respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
             "choices":[{"message":{"content":null,"tool_calls":[
                 {"id":"a","type":"function","function":{"name":"lookup","arguments":"{}"}},
-                {"id":"b","type":"function","function":{"name":"lookup","arguments":"private invalid"}}
+                {"id":"b","type":"function","function":{"name":"lookup","arguments":"private invalid"}},
+                {"id":"c","type":"function","function":{"name":"lookup","arguments":"[1,2]"}}
             ]}}]
         }))).mount(&server).await;
         let session = HuggingFaceAdapter::new("secret-key".into())
@@ -274,15 +276,50 @@ mod tests {
             .create_session()
             .await
             .unwrap();
-        let error = session
+        // Argument text that is not a JSON object is model output, not a
+        // protocol failure: the call is returned flagged, with empty arguments,
+        // so the executor can explain the error to the model and nothing
+        // executes with partial input.
+        let response = session
             .send(vec![StandardMessage::user("private invalid")])
+            .await
+            .unwrap();
+        assert_eq!(response.tool_calls.len(), 3);
+        assert!(response.tool_calls[0].malformed.is_none());
+        let invalid = response.tool_calls[1].malformed.as_ref().unwrap();
+        assert_eq!(invalid.raw, "private invalid");
+        assert!(invalid.error.starts_with("invalid JSON"));
+        assert!(!invalid.error.contains("secret-key"));
+        let non_object = response.tool_calls[2].malformed.as_ref().unwrap();
+        assert_eq!(non_object.raw, "[1,2]");
+        assert_eq!(non_object.error, "arguments must be a JSON object");
+        for call in &response.tool_calls[1..] {
+            assert_eq!(call.arguments, serde_json::json!({}));
+        }
+    }
+
+    #[tokio::test]
+    async fn huggingface_chat_still_rejects_structurally_invalid_tool_calls() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "choices":[{"message":{"content":null,"tool_calls":[
+                    {"id":"a","type":"function","function":{"name":"lookup"}}
+                ]}}]
+            })))
+            .mount(&server)
+            .await;
+        let session = HuggingFaceAdapter::new("secret-key".into())
+            .with_chat_completions()
+            .with_base_url(server.uri())
+            .create_session()
+            .await
+            .unwrap();
+        let error = session
+            .send(vec![StandardMessage::user("hi")])
             .await
             .unwrap_err();
         assert!(matches!(error, kernel::ConnectorError::ProtocolError(_)));
-        assert!(
-            !error.to_string().contains("private invalid")
-                && !error.to_string().contains("secret-key")
-        );
     }
 
     #[tokio::test]
@@ -308,6 +345,7 @@ mod tests {
             id: "call".into(),
             name: "lookup".into(),
             arguments: serde_json::json!({"id":7}),
+            malformed: None,
         }]);
         let native = adapter.translate_to_provider(&message);
         assert_eq!(

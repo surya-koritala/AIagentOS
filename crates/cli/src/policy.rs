@@ -189,7 +189,7 @@ decision = "allow"
     #[test]
     fn policy_file_loading_rejects_oversized_and_non_utf8_input() {
         let oversized =
-            std::env::temp_dir().join(format!("agentctl-policy-{}.toml", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("starlingsctl-policy-{}.toml", uuid::Uuid::new_v4()));
         std::fs::write(&oversized, vec![b'x'; MAX_POLICY_BYTES + 1])
             .expect("write oversized policy");
         let oversized_error = load_policy(&oversized).expect_err("oversized policy must fail");
@@ -197,7 +197,7 @@ decision = "allow"
         assert!(oversized_error.contains("exceeds"));
 
         let non_utf8 =
-            std::env::temp_dir().join(format!("agentctl-policy-{}.toml", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("starlingsctl-policy-{}.toml", uuid::Uuid::new_v4()));
         std::fs::write(&non_utf8, [0xff, 0xfe]).expect("write non-UTF-8 policy");
         let utf8_error = load_policy(&non_utf8).expect_err("non-UTF-8 policy must fail");
         let _ = std::fs::remove_file(&non_utf8);

@@ -1,9 +1,9 @@
 //! `--help` must be answerable without a kernel, a database, or a server.
 //!
 //! Both shipped operator binaries previously reached initialization before
-//! looking at the flag: `agent --help` booted the kernel, created the data
+//! looking at the flag: `starlings --help` booted the kernel, created the data
 //! directory, persisted a `cli-agent` row, and then failed on an unreachable
-//! provider, while `agentctl --help` opened a TCP connection and reported a
+//! provider, while `starlingsctl --help` opened a TCP connection and reported a
 //! transport error. Documentation requests must stay free of side effects, and
 //! argument errors must stay distinguishable from operational failures.
 
@@ -17,7 +17,7 @@ struct IsolatedHome(PathBuf);
 
 impl IsolatedHome {
     fn new() -> Self {
-        let path = std::env::temp_dir().join(format!("agentos-help-{}", uuid::Uuid::new_v4()));
+        let path = std::env::temp_dir().join(format!("starlings-help-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&path).expect("isolated home");
         Self(path)
     }
@@ -51,7 +51,7 @@ fn run_isolated(path: &str, args: &[&str], home: &Path) -> Output {
         command.env(key, home);
     }
     // A developer shell may export these; the help path must not consult them.
-    for key in ["AGENT_SERVER_TOKEN", "AGENT_SERVER_ADDR"] {
+    for key in ["STARLINGS_SERVER_TOKEN", "STARLINGS_SERVER_ADDR"] {
         command.env_remove(key);
     }
     command
@@ -121,12 +121,12 @@ fn assert_unknown_flag_is_a_usage_error(binary: &str, path: &str) {
 
 #[test]
 fn shipped_operator_binaries_print_help_without_side_effects() {
-    assert_help_is_clean("agent", env!("CARGO_BIN_EXE_agent"));
-    assert_help_is_clean("agentctl", env!("CARGO_BIN_EXE_agentctl"));
+    assert_help_is_clean("starlings", env!("CARGO_BIN_EXE_starlings"));
+    assert_help_is_clean("starlingsctl", env!("CARGO_BIN_EXE_starlingsctl"));
 }
 
 #[test]
 fn shipped_operator_binaries_reject_unknown_options_before_doing_work() {
-    assert_unknown_flag_is_a_usage_error("agent", env!("CARGO_BIN_EXE_agent"));
-    assert_unknown_flag_is_a_usage_error("agentctl", env!("CARGO_BIN_EXE_agentctl"));
+    assert_unknown_flag_is_a_usage_error("starlings", env!("CARGO_BIN_EXE_starlings"));
+    assert_unknown_flag_is_a_usage_error("starlingsctl", env!("CARGO_BIN_EXE_starlingsctl"));
 }

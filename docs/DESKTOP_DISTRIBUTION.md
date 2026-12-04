@@ -23,7 +23,7 @@ proofs do not replace native platform signing.
 ## Signed updater contract
 
 The desktop embeds a Tauri minisign public key and checks one HTTPS endpoint:
-`https://github.com/surya-koritala/AIagentOS/releases/latest/download/latest.json`.
+`https://github.com/surya-koritala/starlings/releases/latest/download/latest.json`.
 The private key and its password are never stored in the repository. Release
 jobs require `TAURI_SIGNING_PRIVATE_KEY` and
 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` from protected GitHub Actions secrets;

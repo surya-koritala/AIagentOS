@@ -144,6 +144,51 @@ impl MacEngine {
         (effective, None)
     }
 
+    /// Whether the loaded policy denies `action` for this agent **whatever the
+    /// resource is**. This is the argument-independent half of [`check`]: it
+    /// returns `true` only when no resource string and no resource label could
+    /// produce `Allow` or `Audit`, so a caller may hide the action without
+    /// changing any enforcement outcome. When the answer depends on the
+    /// resource it returns `false`.
+    ///
+    /// It walks the rules in the same first-match order as [`evaluate`],
+    /// looking only at rules whose subject and action match:
+    ///
+    /// - a catch-all object (`*` or `**`) decides every remaining resource, so
+    ///   its decision is the answer;
+    /// - a resource-specific `allow`/`audit` rule means some resource may be
+    ///   permitted, so the action is not statically denied;
+    /// - a resource-specific `deny` rule only removes resources, so the walk
+    ///   continues;
+    /// - when the rules are exhausted the engine default (deny) applies.
+    ///
+    /// [`check`]: Self::check
+    /// [`evaluate`]: Self::evaluate
+    pub fn denies_action_for_every_resource(&self, agent_id: AgentId, action: &str) -> bool {
+        if !self.enforcing {
+            return false;
+        }
+        let subject_label = self
+            .labels
+            .get(&agent_id)
+            .map(|s| s.as_str())
+            .unwrap_or("unconfined");
+        for rule in &self.rules {
+            if !Self::matches(&rule.subject, subject_label) || !Self::matches(&rule.action, action)
+            {
+                continue;
+            }
+            let denies = !matches!(rule.decision.as_str(), "allow" | "audit");
+            if rule.object == "*" || rule.object == "**" {
+                return denies;
+            }
+            if !denies {
+                return false;
+            }
+        }
+        self.default == MacDecision::Deny
+    }
+
     /// Label matching (supports the bare `*` catch-all and exact equality).
     /// Used for subject and action fields, which are always labels.
     fn matches(pattern: &str, value: &str) -> bool {
@@ -221,6 +266,27 @@ impl MacEngine {
     /// Get agent's label.
     pub fn get_label(&self, agent_id: AgentId) -> Option<&str> {
         self.labels.get(&agent_id).map(|s| s.as_str())
+    }
+
+    /// Deterministic description of every MAC input that can change the
+    /// verdict for `agent_id`: mode, default decision, the ordered rule list,
+    /// resource labels (sorted) and the agent's own label. Audit receipts hash
+    /// this to name the policy a run was evaluated against.
+    pub fn policy_material(&self, agent_id: AgentId) -> serde_json::Value {
+        let mut resource_labels: Vec<(&String, &SecurityLabel)> =
+            self.resource_labels.iter().collect();
+        resource_labels.sort();
+        serde_json::json!({
+            "enforcing": self.enforcing,
+            "default": format!("{:?}", self.default),
+            "rules": self
+                .rules
+                .iter()
+                .map(|rule| [&rule.subject, &rule.action, &rule.object, &rule.decision])
+                .collect::<Vec<_>>(),
+            "resource_labels": resource_labels,
+            "subject_label": self.get_label(agent_id),
+        })
     }
 }
 

@@ -1,4 +1,4 @@
-//! Example WASM tool module for AI Agent OS.
+//! Example WASM tool module for Starlings.
 //!
 //! Demonstrates a simple module that provides file search and word count tools.
 //! In a real deployment, this would be compiled to wasm32-wasi and loaded by the kernel.

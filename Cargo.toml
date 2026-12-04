@@ -8,6 +8,8 @@ members = [
     "crates/sdk",
     "crates/tui",
     "crates/coding-agent",
+    "crates/harness",
+    "crates/harness-server",
     "tests",
     "examples",
     "benchmarks",
@@ -15,20 +17,23 @@ members = [
 resolver = "2"
 
 [workspace.package]
-license = "AGPL-3.0-only"
+license = "Apache-2.0"
 rust-version = "1.97"
 
 [workspace.dependencies]
+# seccomp-BPF compiler for the Linux process sandbox (Apache-2.0 OR BSD-3-Clause).
+seccompiler = "0.5"
 tokio = { version = "1", features = ["full"] }
 async-trait = "0.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "1.1"
+regex = "1"
 thiserror = "2"
 anyhow = "1"
-rusqlite = { version = "0.32", features = ["backup", "bundled-sqlcipher-vendored-openssl", "functions"] }
+rusqlite = { version = "0.43", features = ["backup", "bundled-sqlcipher-vendored-openssl", "fallible_uint", "functions", "hooks"] }
 reqwest = { version = "0.12", features = ["json", "stream", "multipart", "blocking"] }
-wasmtime = "49.0.2"
+wasmtime = "49.0.7"
 dashmap = "6"
 tokio-util = "0.7"
 uuid = { version = "1", features = ["v4", "serde"] }
@@ -42,8 +47,17 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 dirs = "6"
 scraper = "0.27"
 chromiumoxide = { version = "0.8", features = ["tokio-runtime"] }
+# Linux desktop accessibility (AT-SPI2) for the optional desktop helper.
+atspi = { version = "0.30", default-features = false, features = ["proxies", "connection", "zbus", "tokio"] }
+x11rb = { version = "0.14", default-features = false }
+png = { version = "0.18", default-features = false }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "logging", "tls12"] }
-rustls = { version = "0.23.45", default-features = false, features = ["ring", "logging", "std", "tls12"] }
+# 0.23.46 is the floor: it fixes RUSTSEC-2026-0346..0349. Cargo.lock holds
+# 0.23.47 on purpose. 0.23.48 carries no further security fix but deprecates
+# `rustls::crypto::ring::default_provider`, whose only documented replacement is
+# the aws-lc-rs provider (a new C build dependency and a change of TLS key
+# exchange). Take 0.23.48 or later together with that provider decision.
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "logging", "std", "tls12"] }
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
 # SHA-256 for hashing auth secrets (API keys / session tokens) at rest. Already
 # in the dependency tree via rustls/rcgen (the "ring" feature above), so this
@@ -52,10 +66,18 @@ ring = "0.17"
 tempfile = "3"
 base64 = "0.23"
 zeroize = "1"
-cap-std = "4.0.2"
-cap-primitives = "4.0.2"
+cap-std = "4.0.3"
+cap-primitives = "4.0.3"
 semver = { version = "1", features = ["serde"] }
 openraft = { version = "=0.9.24", features = ["serde", "storage-v2"] }
+# OpenTelemetry span export (kernel `otel` feature). The API and SDK build the
+# span tree; `opentelemetry-proto` supplies prost-generated OTLP messages, so
+# no `protoc` is needed at build time. The OTLP/HTTP exporter itself lives in
+# the kernel and reuses the workspace `reqwest` client and its TLS stack.
+opentelemetry = { version = "0.33", default-features = false, features = ["trace"] }
+opentelemetry_sdk = { version = "0.33", default-features = false, features = ["trace"] }
+opentelemetry-proto = { version = "0.33", default-features = false, features = ["gen-tonic-messages", "trace"] }
+prost = { version = "0.14", default-features = false, features = ["std"] }
 
 # Build footprint. Cargo's default dev profile emits full DWARF for this crate
 # *and* every dependency, and `[profile.test]` inherits it. With ~200 crates

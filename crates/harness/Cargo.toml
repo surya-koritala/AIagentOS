@@ -1,0 +1,31 @@
+[package]
+name = "starlings-harness"
+version = "0.4.0-rc.1"
+edition = "2021"
+license.workspace = true
+rust-version.workspace = true
+description = "User-space orchestrator for Starlings: understand, define done, plan, delegate, report, wait for approval."
+
+[lib]
+name = "harness"
+path = "src/lib.rs"
+
+[dependencies]
+kernel = { package = "starlings-kernel", path = "../kernel", version = "=0.4.0-rc.1" }
+tokio = { workspace = true }
+async-trait = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+uuid = { workspace = true }
+chrono = { workspace = true }
+ring = { workspace = true }
+regex = { workspace = true }
+futures = "0.3"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+proptest = { workspace = true }
+tempfile = { workspace = true }
+tokio-util = { workspace = true }
+toml = { workspace = true }

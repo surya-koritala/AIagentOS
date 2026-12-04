@@ -5,14 +5,14 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use agent_sdk::{MessageStreamEvent, WireErrorCode};
-use agent_tui::TuiClient;
 use kernel::connector::{
     LlmProviderAdapter, LlmRequestOptions, LlmResponse, LlmSession, ProviderCapabilities,
     ProviderEventSink, ProviderStreamEvent, ProviderType, StandardMessage, ToolDefinition,
 };
 use kernel::syscall_server::SyscallServer;
 use kernel::{AgentKernelImpl, ConnectorError, ProviderId};
+use starlings_sdk::{MessageStreamEvent, WireErrorCode};
+use starlings_tui::TuiClient;
 
 struct BlockingStreamAdapter {
     id: ProviderId,

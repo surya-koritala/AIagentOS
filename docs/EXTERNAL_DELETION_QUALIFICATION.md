@@ -1,6 +1,6 @@
 # External deletion and retention qualification
 
-AI Agent OS can erase its live SQLite state, kernel-owned resources, and every
+Starlings can erase its live SQLite state, kernel-owned resources, and every
 verified backup in the configured managed backup root. It cannot directly
 erase copies controlled by providers, infrastructure, registries, telemetry
 services, or remote object stores. This gate makes the target deployment's
@@ -131,8 +131,8 @@ Configure:
 
 - a GitHub environment named `external-data-qualification`;
 - a dedicated self-hosted Linux x86_64 runner labeled
-  `agentos-external-data`; and
-- environment variable `AGENTOS_EXTERNAL_DELETION_EVIDENCE_DIR`, pointing to
+  `starlings-external-data`; and
+- environment variable `STARLINGS_EXTERNAL_DELETION_EVIDENCE_DIR`, pointing to
   the protected external evidence directory.
 
 Dispatch

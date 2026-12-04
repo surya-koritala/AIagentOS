@@ -1,6 +1,6 @@
 # Example WASM Tool Module
 
-A simple example module demonstrating the AI Agent OS module system.
+A simple example module demonstrating the Starlings module system.
 
 ## Capabilities
 

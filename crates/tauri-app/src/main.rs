@@ -30,6 +30,17 @@ fn main() {
     // matching the CLI and starlings-server. Durable quota uses fixed SQLite epochs
     // and needs no reset task. Held for the app's lifetime.
     let _runtime = kernel.start_runtime();
+    // Serve the conversation layer (threads, turns, server requests and the
+    // orchestrator) from this kernel, as `starlings-server` does.
+    match harness_server::HubConfig::from_config(&config) {
+        Ok(hub_config) => {
+            harness_server::ConversationHub::install(&kernel, hub_config);
+        }
+        Err(error) => {
+            eprintln!("Invalid [orchestrator] configuration: {error}");
+            std::process::exit(1);
+        }
+    }
     let client =
         tauri::async_runtime::block_on(DesktopClient::connect_embedded(Arc::clone(&kernel)))
             .expect("Failed to start authenticated desktop kernel client");
@@ -43,6 +54,13 @@ fn main() {
             commands::send_message,
             commands::stream_message,
             commands::cancel_message,
+            commands::start_turn,
+            commands::answer_server_request,
+            commands::steer_turn,
+            commands::interrupt_turn,
+            commands::get_thread,
+            commands::list_thread_files,
+            commands::read_thread_file,
             commands::pause_agent,
             commands::resume_agent,
             commands::stop_agent,

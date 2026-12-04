@@ -612,6 +612,123 @@ impl DesktopClient {
             .await
     }
 
+    /// Run one conversation turn on the dedicated stream connection and
+    /// forward every item, server requests included (as `server_request`
+    /// items). The thread is started on the agent first (idempotent) over
+    /// the control connection. The desktop declares that it answers
+    /// questions, tool approvals and plan approvals; answers go through
+    /// [`answer_server_request`](Self::answer_server_request).
+    pub async fn run_turn<F>(
+        &self,
+        agent_id: impl Into<String>,
+        turn_id: impl Into<String>,
+        input: impl Into<String>,
+        mode: starlings_sdk::TurnMode,
+        mut on_item: F,
+    ) -> Result<starlings_sdk::TurnOutcome, SdkError>
+    where
+        F: FnMut(&starlings_sdk::TurnItem),
+    {
+        let agent_id = agent_id.into();
+        self.cancellation
+            .lock()
+            .await
+            .thread_start(starlings_sdk::ThreadStartOptions {
+                agent_id: Some(agent_id.clone()),
+                ..starlings_sdk::ThreadStartOptions::default()
+            })
+            .await?;
+        let options = starlings_sdk::TurnOptions::interactive()
+            .with_mode(mode)
+            .with_turn_id(turn_id);
+        self.stream
+            .lock()
+            .await
+            .run_turn(agent_id, input, options, move |_, event| match event {
+                starlings_sdk::TurnEvent::Item(item) => on_item(item),
+                starlings_sdk::TurnEvent::Request(request) => {
+                    on_item(&starlings_sdk::TurnItem::ServerRequest {
+                        request: request.clone(),
+                    })
+                }
+            })
+            .await
+    }
+
+    /// Answer a server request of a running turn. Returns how it resolved.
+    pub async fn answer_server_request(
+        &self,
+        thread_id: impl Into<String>,
+        request_id: impl Into<String>,
+        answer: starlings_sdk::ServerRequestAnswer,
+    ) -> Result<String, SdkError> {
+        self.cancellation
+            .lock()
+            .await
+            .answer_server_request(thread_id, request_id, answer)
+            .await
+    }
+
+    /// Queue a user message for the running direct turn.
+    pub async fn steer_turn(
+        &self,
+        thread_id: impl Into<String>,
+        turn_id: impl Into<String>,
+        text: impl Into<String>,
+    ) -> Result<bool, SdkError> {
+        self.cancellation
+            .lock()
+            .await
+            .turn_steer(thread_id, turn_id, text)
+            .await
+    }
+
+    /// Stop the running or waiting turn.
+    pub async fn interrupt_turn(
+        &self,
+        thread_id: impl Into<String>,
+        turn_id: impl Into<String>,
+    ) -> Result<bool, SdkError> {
+        self.cancellation
+            .lock()
+            .await
+            .turn_interrupt(thread_id, turn_id)
+            .await
+    }
+
+    /// The thread, its current turn and its pending server requests.
+    pub async fn thread(
+        &self,
+        thread_id: impl Into<String>,
+    ) -> Result<starlings_sdk::ThreadInfo, SdkError> {
+        self.cancellation
+            .lock()
+            .await
+            .thread_resume(thread_id)
+            .await
+    }
+
+    /// The thread's session documents (brief, plan, findings, …).
+    pub async fn thread_files(
+        &self,
+        thread_id: impl Into<String>,
+    ) -> Result<Vec<starlings_sdk::ThreadFile>, SdkError> {
+        self.cancellation.lock().await.thread_files(thread_id).await
+    }
+
+    /// One session document.
+    pub async fn thread_file(
+        &self,
+        thread_id: impl Into<String>,
+        name: impl Into<String>,
+    ) -> Result<(starlings_sdk::ThreadFile, String), SdkError> {
+        self.cancellation
+            .lock()
+            .await
+            .thread_file(thread_id, name)
+            .await
+    }
+
     pub async fn pause_agent(&self, agent_id: impl Into<String>) -> Result<(), SdkError> {
         self.inner
             .lock()
@@ -930,6 +1047,36 @@ impl Drop for DesktopUpdateInstallGuard<'_> {
     fn drop(&mut self) {
         self.state.installing.store(false, Ordering::Release);
     }
+}
+
+/// What the desktop app can do, for the parity matrix (`docs/PARITY.md`).
+pub fn surface_capabilities() -> starlings_sdk::parity::SurfaceCapabilities {
+    use starlings_sdk::parity::{Feature, Support, SurfaceCapabilities, UnbuiltReasons};
+    const NOT_WIRED: &str = "the Rust commands and event forwarding exist, but the desktop shell was not compiled where they were written and the Svelte UI does not call them yet";
+    SurfaceCapabilities::new(
+        "desktop",
+        "tauri-app",
+        "the Tauri app; only `DesktopClient` (the library half) is compiled and tested in the default workspace run",
+    )
+    .with(Feature::Streaming, Support::Partial(NOT_WIRED))
+    .with(Feature::Interrupt, Support::Partial(NOT_WIRED))
+    .with(Feature::Steering, Support::Partial(NOT_WIRED))
+    .with(Feature::UserQuestions, Support::Partial(NOT_WIRED))
+    .with(Feature::ToolApprovals, Support::Partial(NOT_WIRED))
+    .with(Feature::PlanMode, Support::Partial(NOT_WIRED))
+    .with(
+        Feature::SubagentVisibility,
+        Support::Partial("sub-agent items are forwarded as turn events; no view renders them yet"),
+    )
+    .with(
+        Feature::MemoryCommands,
+        Support::Pending("no memory commands in the desktop backend"),
+    )
+    .with(
+        Feature::Receipts,
+        Support::Partial("a turn's receipt id is returned to the UI; there is no list or verify view"),
+    )
+    .with_unbuilt(UnbuiltReasons::WAITING_ON_PROTOCOL)
 }
 
 #[cfg(test)]

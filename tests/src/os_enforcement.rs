@@ -1436,3 +1436,464 @@ async fn live_path_group_scoped_tool_isolation() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// Run mode (lockdown) and plan approval.
+//
+// Gate order: declaration → namespace → run mode → capability → MAC →
+// approval → cgroup membership.
+// ---------------------------------------------------------------------------
+
+/// In research mode a changing tool is refused with its own denial even though
+/// the agent holds every capability and MAC allows everything; read-only tools
+/// still pass.
+#[tokio::test]
+async fn research_mode_denies_changing_tools_regardless_of_capabilities() {
+    let (gate, _cg) = fresh_gate();
+    let kid = uuid::Uuid::new_v4();
+    gate.register_agent(kid, CapabilitySet::all(), None);
+    gate.enter_research_mode(kid, "conv-1").unwrap();
+
+    for tool in [
+        "write_file",
+        "edit_file",
+        "create_directory",
+        "memory_store",
+    ] {
+        match gate.check_tool_call(kid, tool, "/tmp/x", 5).await {
+            Err(GateDenial::ChangeRequiresPlanApproval { tool: denied }) => {
+                assert_eq!(denied, tool)
+            }
+            other => panic!("{tool} must wait for plan approval, got {other:?}"),
+        }
+    }
+    gate.check_tool_call(kid, "read_file", "/tmp/x", 5)
+        .await
+        .expect("read-only tools run in research mode");
+
+    let stats = gate.stats();
+    assert_eq!(stats.denied_approval, 4);
+    assert_eq!(stats.denied_capability, 0);
+    assert_eq!(stats.denied_mac, 0);
+    assert_eq!(stats.allowed, 1);
+}
+
+/// Ordering: namespace → run mode → capability → MAC → approval.
+#[tokio::test]
+async fn run_mode_sits_between_namespace_and_capability() {
+    // Namespace wins over run mode: a hidden tool stays hidden.
+    let (gate, _cg) = fresh_gate();
+    gate.register_tool_namespace("write_file", 42);
+    let outsider = uuid::Uuid::new_v4();
+    gate.register_agent(outsider, CapabilitySet::all(), None);
+    gate.enter_research_mode(outsider, "conv-1").unwrap();
+    assert!(matches!(
+        gate.check_tool_call(outsider, "write_file", "/tmp/x", 5)
+            .await,
+        Err(GateDenial::NotInNamespace { .. })
+    ));
+
+    // Run mode wins over capability: an agent with no capabilities is told
+    // the plan is not approved, not that it lacks CAP_FILE_WRITE.
+    let (gate, _cg) = fresh_gate();
+    let powerless = uuid::Uuid::new_v4();
+    gate.register_agent(powerless, CapabilitySet::none(), None);
+    gate.enter_research_mode(powerless, "conv-1").unwrap();
+    assert!(matches!(
+        gate.check_tool_call(powerless, "write_file", "/tmp/x", 5)
+            .await,
+        Err(GateDenial::ChangeRequiresPlanApproval { .. })
+    ));
+    // ...and once the plan is approved the capability check still applies.
+    gate.record_plan(powerless, "conv-1", 1, "sha256:aa")
+        .unwrap();
+    gate.approve_plan(powerless, "conv-1", 1, "sha256:aa")
+        .unwrap();
+    assert!(matches!(
+        gate.check_tool_call(powerless, "write_file", "/tmp/x", 5)
+            .await,
+        Err(GateDenial::MissingCapability(_))
+    ));
+
+    // Run mode wins over MAC and over per-tool approval.
+    let (gate, _cg) = fresh_gate();
+    let kid = uuid::Uuid::new_v4();
+    let pid = gate.register_agent(kid, CapabilitySet::all(), None);
+    gate.set_mac_enforcing(true).await;
+    gate.label_mac_agent(pid, "confined".into()).await;
+    gate.load_mac_policy(vec![PolicyRule {
+        subject: "confined".into(),
+        action: "*".into(),
+        object: "*".into(),
+        decision: "deny".into(),
+    }])
+    .await;
+    gate.enter_research_mode(kid, "conv-1").unwrap();
+    for tool in ["write_file", "run_command", "delete_file"] {
+        assert!(
+            matches!(
+                gate.check_tool_call(kid, tool, "/tmp/x", 5).await,
+                Err(GateDenial::ChangeRequiresPlanApproval { .. })
+            ),
+            "{tool}"
+        );
+    }
+    // With the plan approved, MAC is next; with MAC out of the way, the
+    // per-tool approval is next.
+    gate.record_plan(kid, "conv-1", 1, "sha256:aa").unwrap();
+    gate.approve_plan(kid, "conv-1", 1, "sha256:aa").unwrap();
+    assert!(matches!(
+        gate.check_tool_call(kid, "run_command", "/tmp/x", 5).await,
+        Err(GateDenial::MacDeny { .. })
+    ));
+    gate.set_mac_enforcing(false).await;
+    assert!(matches!(
+        gate.check_tool_call(kid, "run_command", "/tmp/x", 5).await,
+        Err(GateDenial::ApprovalRequired { .. })
+    ));
+    gate.check_tool_call(kid, "write_file", "/tmp/x", 5)
+        .await
+        .expect("an approved plan admits changing tools");
+}
+
+/// The approval is bound to one plan: a new version or digest revokes it, and
+/// an approval for a plan other than the recorded one is refused.
+#[tokio::test]
+async fn plan_approval_is_bound_to_version_and_digest() {
+    use kernel::syscall_gate::{PlanApprovalError, RunMode};
+
+    let (gate, _cg) = fresh_gate();
+    let kid = uuid::Uuid::new_v4();
+    gate.register_agent(kid, CapabilitySet::all(), None);
+
+    // No run mode: the stage does not apply and nothing can be approved.
+    assert!(gate.run_mode(kid).is_none());
+    gate.check_tool_call(kid, "write_file", "/tmp/x", 5)
+        .await
+        .unwrap();
+    assert_eq!(
+        gate.approve_plan(kid, "conv-1", 1, "sha256:aa"),
+        Err(PlanApprovalError::NoRunMode(kid))
+    );
+
+    gate.enter_research_mode(kid, "conv-1").unwrap();
+    assert_eq!(
+        gate.approve_plan(kid, "conv-1", 1, "sha256:aa"),
+        Err(PlanApprovalError::NoPlan)
+    );
+    gate.record_plan(kid, "conv-1", 1, "sha256:aa").unwrap();
+    assert_eq!(
+        gate.approve_plan(kid, "conv-1", 2, "sha256:aa"),
+        Err(PlanApprovalError::PlanMismatch)
+    );
+    assert_eq!(
+        gate.approve_plan(kid, "conv-1", 1, "sha256:bb"),
+        Err(PlanApprovalError::PlanMismatch)
+    );
+    assert_eq!(
+        gate.approve_plan(kid, "other", 1, "sha256:aa"),
+        Err(PlanApprovalError::ConversationMismatch)
+    );
+    assert_eq!(gate.run_mode(kid).unwrap().mode, RunMode::Research);
+
+    gate.approve_plan(kid, "conv-1", 1, "sha256:aa").unwrap();
+    assert_eq!(gate.run_mode(kid).unwrap().mode, RunMode::Execute);
+    gate.check_tool_call(kid, "write_file", "/tmp/x", 5)
+        .await
+        .unwrap();
+
+    // Re-recording the identical plan keeps the approval.
+    gate.record_plan(kid, "conv-1", 1, "sha256:aa").unwrap();
+    assert_eq!(gate.run_mode(kid).unwrap().mode, RunMode::Execute);
+
+    // Editing the plan revokes it.
+    gate.record_plan(kid, "conv-1", 2, "sha256:cc").unwrap();
+    assert_eq!(gate.run_mode(kid).unwrap().mode, RunMode::Research);
+    assert!(matches!(
+        gate.check_tool_call(kid, "write_file", "/tmp/x", 5).await,
+        Err(GateDenial::ChangeRequiresPlanApproval { .. })
+    ));
+    // The old approval cannot be replayed for the new plan.
+    assert_eq!(
+        gate.approve_plan(kid, "conv-1", 1, "sha256:aa"),
+        Err(PlanApprovalError::PlanMismatch)
+    );
+    gate.approve_plan(kid, "conv-1", 2, "sha256:cc").unwrap();
+    assert!(gate.revoke_plan_approval(kid));
+    assert!(matches!(
+        gate.check_tool_call(kid, "write_file", "/tmp/x", 5).await,
+        Err(GateDenial::ChangeRequiresPlanApproval { .. })
+    ));
+}
+
+/// A sub-agent may change state only while it holds a step delegation from an
+/// agent whose plan approval is still in force.
+#[tokio::test]
+async fn step_delegation_follows_the_parents_approval() {
+    use kernel::syscall_gate::PlanApprovalError;
+
+    let (gate, _cg) = fresh_gate();
+    let parent = uuid::Uuid::new_v4();
+    let child = uuid::Uuid::new_v4();
+    gate.register_agent(parent, CapabilitySet::all(), None);
+    gate.register_agent(child, CapabilitySet::all(), None);
+    gate.enter_research_mode(parent, "conv-1").unwrap();
+    gate.enter_research_mode(child, "conv-1").unwrap();
+    gate.record_plan(parent, "conv-1", 1, "sha256:aa").unwrap();
+
+    // No approval yet: nothing to delegate.
+    assert_eq!(
+        gate.delegate_plan_step(parent, child, "s1"),
+        Err(PlanApprovalError::NotApproved)
+    );
+    let denied = |gate: Arc<SyscallGate>| async move {
+        matches!(
+            gate.check_tool_call(child, "write_file", "/tmp/x", 5).await,
+            Err(GateDenial::ChangeRequiresPlanApproval { .. })
+        )
+    };
+    assert!(denied(gate.clone()).await);
+
+    gate.approve_plan(parent, "conv-1", 1, "sha256:aa").unwrap();
+    // The parent's approval alone does not unlock the child.
+    assert!(denied(gate.clone()).await);
+    gate.delegate_plan_step(parent, child, "s1").unwrap();
+    gate.check_tool_call(child, "write_file", "/tmp/x", 5)
+        .await
+        .expect("a delegated step may change state");
+    assert_eq!(
+        gate.run_mode(child).unwrap().delegated_from,
+        Some((parent, "s1".to_string()))
+    );
+    // A sub-agent cannot approve anything itself.
+    assert!(gate.approve_plan(child, "conv-1", 1, "sha256:aa").is_err());
+
+    // Changing the parent's plan locks the child down at once.
+    gate.record_plan(parent, "conv-1", 2, "sha256:bb").unwrap();
+    assert!(denied(gate.clone()).await);
+    // Approving the new plan does not revive the old delegation.
+    gate.approve_plan(parent, "conv-1", 2, "sha256:bb").unwrap();
+    assert!(denied(gate.clone()).await);
+
+    gate.delegate_plan_step(parent, child, "s2").unwrap();
+    gate.check_tool_call(child, "write_file", "/tmp/x", 5)
+        .await
+        .unwrap();
+    gate.end_plan_step_delegation(child);
+    assert!(denied(gate.clone()).await);
+}
+
+/// Arguments that satisfy a tool's schema well enough to reach the gate.
+fn placeholder_arguments(schema: &serde_json::Value) -> serde_json::Value {
+    let mut arguments = serde_json::Map::new();
+    let properties = schema.get("properties").and_then(|value| value.as_object());
+    let required = schema
+        .get("required")
+        .and_then(|value| value.as_array())
+        .cloned()
+        .unwrap_or_default();
+    for name in required.iter().filter_map(|value| value.as_str()) {
+        let kind = properties
+            .and_then(|properties| properties.get(name))
+            .and_then(|property| property.get("type"))
+            .and_then(|kind| kind.as_str())
+            .unwrap_or("string");
+        let value = match kind {
+            "array" => serde_json::json!([]),
+            "object" => serde_json::json!({}),
+            "boolean" => serde_json::json!(false),
+            "integer" | "number" => serde_json::json!(1),
+            _ => serde_json::json!("x"),
+        };
+        arguments.insert(name.to_string(), value);
+    }
+    serde_json::Value::Object(arguments)
+}
+
+/// Live path, every registered tool: in research mode the set of callable
+/// tools is a subset of the read-only tools, even for a full-access agent, and
+/// the changing tools that reach the gate are refused for the plan, not for a
+/// capability.
+#[tokio::test]
+async fn live_path_research_mode_admits_only_read_only_tools() {
+    use kernel::tools::ToolAuthorizationError;
+    use kernel::AgentKernelImpl;
+
+    let kernel = AgentKernelImpl::new().unwrap();
+    let agent = kernel
+        .create_agent_full(agent_cfg("researcher", "full-access"))
+        .await
+        .unwrap()
+        .id;
+    kernel.enter_research_mode(agent, "conv-1").unwrap();
+
+    let mut refused_for_plan = Vec::new();
+    for (name, binding) in kernel.tool_registry.binding_catalog() {
+        let arguments = placeholder_arguments(&binding.parameters_schema);
+        let result = kernel
+            .tool_registry
+            .authorize_and_acquire_call(&kernel.syscall_gate, agent, &name, &arguments)
+            .await;
+        let read_only = kernel.tool_registry.is_read_only(&name) == Some(true);
+        match result {
+            Ok(_) => assert!(read_only, "{name} was admitted in research mode"),
+            Err(ToolAuthorizationError::Denied(GateDenial::ChangeRequiresPlanApproval {
+                ..
+            })) => {
+                assert!(!read_only, "{name} is read-only but was refused");
+                refused_for_plan.push(name);
+            }
+            Err(ToolAuthorizationError::Denied(other)) => {
+                assert!(
+                    read_only,
+                    "{name} must be refused for the plan, got {other:?}"
+                )
+            }
+            // The placeholder arguments did not form a valid request.
+            Err(ToolAuthorizationError::InvalidDeclaration(_)) => {}
+        }
+    }
+    for expected in [
+        "write_file",
+        "edit_file",
+        "create_file",
+        "delete_file",
+        "apply_patch",
+        "run_command",
+        "git_commit",
+        "memory_store",
+        "kv_put",
+        "todo_write",
+        "send_agent_message",
+        "delegate_task",
+    ] {
+        assert!(
+            refused_for_plan.iter().any(|name| name == expected),
+            "{expected} was not refused for the plan: {refused_for_plan:?}"
+        );
+    }
+}
+
+/// Live path: the lockdown is durable in research mode only. The kernel-level
+/// plan approval unlocks a real write, and editing the plan locks it again.
+#[tokio::test]
+async fn live_path_plan_approval_unlocks_and_plan_change_revokes() {
+    use kernel::AgentKernelImpl;
+
+    let kernel = AgentKernelImpl::new().unwrap();
+    let agent = kernel
+        .create_agent_full(agent_cfg("worker", "standard"))
+        .await
+        .unwrap()
+        .id;
+    kernel.enter_research_mode(agent, "conv-1").unwrap();
+    let write = |content: &'static str| {
+        execute_kernel_tool(
+            &kernel,
+            agent,
+            "write_file",
+            serde_json::json!({"path": "note.txt", "content": content}),
+        )
+    };
+
+    let error = write("one").await.unwrap_err().to_string();
+    assert!(error.contains("plan has not been approved"), "{error}");
+
+    kernel.record_plan(agent, "conv-1", 1, "sha256:aa").unwrap();
+    kernel
+        .approve_plan(agent, "conv-1", 1, "sha256:aa")
+        .unwrap();
+    assert!(write("two").await.unwrap().success);
+
+    kernel.record_plan(agent, "conv-1", 2, "sha256:bb").unwrap();
+    let error = write("three").await.unwrap_err().to_string();
+    assert!(error.contains("plan has not been approved"), "{error}");
+    assert!(kernel
+        .approve_plan(agent, "conv-1", 1, "sha256:aa")
+        .is_err());
+
+    kernel.leave_run_mode(agent).unwrap();
+    assert!(write("four").await.unwrap().success);
+}
+
+/// Sub-agents never hold more than their parent, and a read-only sub-agent
+/// cannot write even when its parent's plan is approved.
+#[tokio::test]
+async fn supervised_sub_agents_are_attenuated() {
+    use kernel::supervisor::SubagentSpec;
+    use kernel::AgentKernelImpl;
+
+    let kernel = AgentKernelImpl::new().unwrap();
+    let parent = kernel
+        .create_agent_full(agent_cfg("parent", "standard"))
+        .await
+        .unwrap()
+        .id;
+    kernel.enter_research_mode(parent, "conv-1").unwrap();
+    let spawn = |name: &'static str, read_only: bool, drop: Vec<String>| {
+        kernel.spawn_supervised_agent(
+            parent,
+            SubagentSpec {
+                name: name.into(),
+                task: "step".into(),
+                read_only,
+                drop_capabilities: drop,
+            },
+        )
+    };
+    let capabilities = |agent| {
+        kernel
+            .syscall_gate
+            .agent_info(agent)
+            .unwrap()
+            .capabilities
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let parent_caps = capabilities(parent);
+
+    let reader = spawn("reader", true, Vec::new()).await.unwrap();
+    let writer = spawn("writer", false, Vec::new()).await.unwrap();
+    let narrowed = spawn("narrowed", false, vec!["CAP_EXEC".into()])
+        .await
+        .unwrap();
+    for child in [reader, writer, narrowed] {
+        assert!(capabilities(child).is_subset(&parent_caps));
+        assert!(kernel.is_supervised(child));
+        assert_eq!(kernel.run_mode(child).unwrap().conversation, "conv-1");
+        assert_ne!(
+            kernel.syscall_gate.agent_info(child).unwrap().cgroup,
+            kernel.syscall_gate.agent_info(parent).unwrap().cgroup,
+            "each sub-agent has its own cgroup"
+        );
+    }
+    assert!(!capabilities(reader).contains("CAP_FILE_WRITE"));
+    assert!(capabilities(writer).contains("CAP_FILE_WRITE"));
+    assert!(!capabilities(narrowed).contains("CAP_EXEC"));
+
+    let write = |agent| {
+        execute_kernel_tool(
+            &kernel,
+            agent,
+            "write_file",
+            serde_json::json!({"path": "child.txt", "content": "x"}),
+        )
+    };
+    // Before approval nobody writes.
+    for child in [reader, writer] {
+        let error = write(child).await.unwrap_err().to_string();
+        assert!(error.contains("plan has not been approved"), "{error}");
+    }
+    kernel
+        .record_plan(parent, "conv-1", 1, "sha256:aa")
+        .unwrap();
+    kernel
+        .approve_plan(parent, "conv-1", 1, "sha256:aa")
+        .unwrap();
+    kernel.delegate_plan_step(parent, writer, "s1").unwrap();
+    kernel.delegate_plan_step(parent, reader, "s1").unwrap();
+    assert!(write(writer).await.unwrap().success);
+    // The read-only child is past the lockdown now, and stopped by capability.
+    let error = write(reader).await.unwrap_err().to_string();
+    assert!(error.contains("missing capability"), "{error}");
+}

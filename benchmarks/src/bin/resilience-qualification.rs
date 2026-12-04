@@ -697,7 +697,7 @@ impl TemporaryState {
     }
 
     fn database(&self) -> PathBuf {
-        self.directory.join("agent_os.db")
+        self.directory.join("starlings.db")
     }
 }
 

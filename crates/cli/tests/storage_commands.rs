@@ -23,7 +23,7 @@ impl Drop for TestRoot {
 #[tokio::test(flavor = "multi_thread")]
 async fn backup_create_command_uses_the_live_system_operator_api() {
     let root = TestRoot::new();
-    let database = root.0.join("agent_os.db");
+    let database = root.0.join("starlings.db");
     let backup_root = root.0.join("backups");
     let kernel = Arc::new(kernel::AgentKernelImpl::with_db_path(&database).expect("kernel"));
     kernel
@@ -388,7 +388,7 @@ fn verify_and_offline_restore_commands_complete_a_fresh_host_roundtrip() {
     let source = root.0.join("source.db");
     let backup_root = root.0.join("backups");
     let backup_dir = backup_root.join("release_001");
-    let destination = root.0.join("fresh-host/agent_os.db");
+    let destination = root.0.join("fresh-host/starlings.db");
 
     {
         let kernel = kernel::AgentKernelImpl::with_db_path(&source).expect("source kernel");
@@ -424,7 +424,7 @@ fn verify_and_offline_restore_commands_complete_a_fresh_host_roundtrip() {
     );
     let manifest: kernel::storage::BackupManifest =
         serde_json::from_slice(&verify.stdout).expect("manifest JSON");
-    assert_eq!(manifest.database_file, "agent_os.db");
+    assert_eq!(manifest.database_file, "starlings.db");
 
     let unconfirmed = Command::new(env!("CARGO_BIN_EXE_starlingsctl"))
         .arg("backup-restore")
@@ -467,7 +467,7 @@ fn signed_backup_cli_requires_external_trust_for_verified_restore() {
     let source = root.0.join("source.db");
     let backup_root = root.0.join("backups");
     let backup_dir = backup_root.join("signed_001");
-    let destination = root.0.join("fresh-host/agent_os.db");
+    let destination = root.0.join("fresh-host/starlings.db");
     let private_key = root.0.join("backup-signing.pk8");
     let public_trust = root.0.join("backup-trust.json");
     let recovery_anchor = root.0.join("recovery-anchors/signed_001.json");
@@ -600,7 +600,7 @@ fn storage_encryption_cli_migrates_backs_up_restores_and_rotates_offline() {
     let backup_trust = root.0.join("backup-trust.json");
     let backup_root = root.0.join("encrypted-backups");
     let backup_dir = backup_root.join("encrypted_001");
-    let restored = root.0.join("fresh-host/agent_os.db");
+    let restored = root.0.join("fresh-host/starlings.db");
     let recovery_data_dir = root.0.join("qualified-fresh-host");
     let recovery_config = root.0.join("recovery-config.toml");
     let recovery_anchor = root.0.join("recovery-anchors/encrypted_001.json");
@@ -789,7 +789,7 @@ fn storage_encryption_cli_migrates_backs_up_restores_and_rotates_offline() {
         String::from_utf8_lossy(&failed_recovery.stderr)
     );
     assert!(
-        !failed_data_dir.join("agent_os.db").exists(),
+        !failed_data_dir.join("starlings.db").exists(),
         "failed post-restore qualification must remove a fresh-host destination"
     );
 
@@ -816,7 +816,7 @@ fn storage_encryption_cli_migrates_backs_up_restores_and_rotates_offline() {
         .output()
         .expect("run unconfirmed disaster recovery");
     assert_eq!(unconfirmed_recovery.status.code(), Some(2));
-    assert!(!recovery_data_dir.join("agent_os.db").exists());
+    assert!(!recovery_data_dir.join("starlings.db").exists());
 
     let recovery = Command::new(env!("CARGO_BIN_EXE_starlingsctl"))
         .arg("backup-disaster-recover")
@@ -1085,7 +1085,7 @@ fn corruption_recovery_cli_requires_confirmation_and_returns_forensic_evidence()
 
     let data_dir = root.0.join("data");
     std::fs::create_dir(&data_dir).unwrap();
-    let destination = data_dir.join("agent_os.db");
+    let destination = data_dir.join("starlings.db");
     std::fs::write(&destination, b"corrupt CLI database evidence").unwrap();
     let config_file = root.0.join("recovery-config.toml");
     let escaped_data_dir = data_dir.to_string_lossy().replace('\\', "\\\\");

@@ -19,9 +19,22 @@ moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
   repository URLs follow. The old names are no longer read. Existing
   `ai-agent-os` config/data directories, pre-rename signed `.agent` packages,
   managed-workspace markers and the `agentos/authenticate` MCP method are still
-  accepted. The database filename, backup and cluster signing domains and the
-  remote-backup metadata key are unchanged because they are part of stored
-  formats. See `docs/RENAME_MIGRATION.md`.
+  accepted. Stored and signed format identifiers are covered by the next
+  entry. See `docs/RENAME_MIGRATION.md`.
+
+- Renamed the remaining stored and signed format identifiers to Starlings,
+  writing the new names and still reading the old ones. New data directories
+  use `starlings.db`; a directory that only has `agent_os.db` keeps using it in
+  place. New backups are format 3 (`starlings.db` snapshot,
+  `STARLINGS-BACKUP-MANIFEST-V3` signing domain, `.starlings-backup.lock`,
+  `x-amz-meta-starlings-sha256` object metadata); format 1 and 2 backups, old
+  backup roots and old remote recovery points still verify, restore, expire
+  and fetch, and a manifest cannot be re-labelled between formats. Builds
+  older than this one cannot read format 3 backups. Cluster delegation proofs
+  are now version 2 under a Starlings domain, with version 1 still accepted;
+  the join-challenge prefix was renamed outright. The SQLite `application_id`
+  and the Raft catalog/voter-set digest prefixes are unchanged. See
+  `docs/RENAME_MIGRATION.md`.
 
 - Changed the license from AGPL-3.0-only to Apache-2.0 for the workspace, fuzz
   and example-module crates, added a `NOTICE` file, and removed `AGPL-3.0-only`

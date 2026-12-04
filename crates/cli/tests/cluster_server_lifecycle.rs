@@ -95,7 +95,7 @@ fn write_cluster_config(
     .expect("build test TLS");
     let data_dir = root.join("data");
     let identity = {
-        let kernel = AgentKernelImpl::with_db_path(&data_dir.join("agent_os.db"))
+        let kernel = AgentKernelImpl::with_db_path(&data_dir.join("starlings.db"))
             .expect("initialize durable application identity");
         kernel.cluster_control.identity().clone()
     };

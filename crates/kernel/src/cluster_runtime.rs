@@ -71,7 +71,15 @@ const INITIAL_METRICS_TIMEOUT: Duration = Duration::from_secs(5);
 // enough time to complete the full protocol.
 const MEMBERSHIP_SETTLE_TIMEOUT: Duration = Duration::from_secs(20);
 const AUTHORITY_INITIALIZATION_TIMEOUT: Duration = Duration::from_secs(15);
-const AUTHORITY_DELEGATION_VERSION: u16 = 1;
+/// Delegation proof version signed by this build.
+const AUTHORITY_DELEGATION_VERSION: u16 = 2;
+const AUTHORITY_DELEGATION_DOMAIN: &[u8] = b"Starlings delegated authority command v2";
+/// Proof version and signature domain used by builds from before the
+/// Starlings rename. Read compatibility only, so a follower that has not been
+/// upgraded yet can still delegate to an upgraded leader; never signed here.
+/// The version is part of the signed payload and alone selects the domain.
+const LEGACY_AUTHORITY_DELEGATION_VERSION: u16 = 1;
+const LEGACY_AUTHORITY_DELEGATION_DOMAIN: &[u8] = b"AIagentOS delegated authority command v1";
 const AUTHORITY_DELEGATION_TTL_SECONDS: i64 = 30;
 const AUTHORITY_DELEGATION_CLOCK_SKEW_SECONDS: i64 = 5;
 
@@ -134,16 +142,25 @@ fn append_delegation_field(payload: &mut Vec<u8>, value: &str) -> io::Result<()>
 }
 
 fn authority_delegation_payload(
+    version: u16,
     issuer_node_id: &str,
     operation_id: &str,
     command_sha256: &str,
     issued_at: chrono::DateTime<chrono::Utc>,
     expires_at: chrono::DateTime<chrono::Utc>,
 ) -> io::Result<Vec<u8>> {
-    // Frozen signature domain: cluster signature domains predate the
-    // Starlings rename and stay byte-identical so persisted records verify.
-    let mut payload = b"AIagentOS delegated authority command v1".to_vec();
-    payload.extend_from_slice(&AUTHORITY_DELEGATION_VERSION.to_be_bytes());
+    let domain = match version {
+        AUTHORITY_DELEGATION_VERSION => AUTHORITY_DELEGATION_DOMAIN,
+        LEGACY_AUTHORITY_DELEGATION_VERSION => LEGACY_AUTHORITY_DELEGATION_DOMAIN,
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "authority delegation version is unsupported",
+            ))
+        }
+    };
+    let mut payload = domain.to_vec();
+    payload.extend_from_slice(&version.to_be_bytes());
     append_delegation_field(&mut payload, issuer_node_id)?;
     append_delegation_field(&mut payload, operation_id)?;
     append_delegation_field(&mut payload, command_sha256)?;
@@ -187,6 +204,7 @@ pub(crate) fn sign_authority_delegation(
         .checked_add_signed(chrono::Duration::seconds(AUTHORITY_DELEGATION_TTL_SECONDS))
         .ok_or_else(|| invalid_data("authority delegation expiration overflow"))?;
     let payload = authority_delegation_payload(
+        AUTHORITY_DELEGATION_VERSION,
         issuer_node_id,
         &operation_id,
         &command_sha256,
@@ -218,7 +236,10 @@ fn verify_authority_delegation(
     view: &ReplicatedAuthorityView,
     now: chrono::DateTime<chrono::Utc>,
 ) -> io::Result<()> {
-    if proof.version != AUTHORITY_DELEGATION_VERSION {
+    if !matches!(
+        proof.version,
+        AUTHORITY_DELEGATION_VERSION | LEGACY_AUTHORITY_DELEGATION_VERSION
+    ) {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "authority delegation version is unsupported",
@@ -320,6 +341,7 @@ fn verify_authority_delegation(
             )
         })?;
     let payload = authority_delegation_payload(
+        proof.version,
         &proof.issuer_node_id,
         &proof.operation_id,
         &proof.command_sha256,
@@ -1116,6 +1138,24 @@ fn accepts_client_certificate(
                 .any(|candidate| candidate == fingerprint))
 }
 
+// Frozen pre-rename digest domains, still written as well as read.
+//
+// These three prefixes feed the transport-catalog and voter-set digests that
+// are replicated inside Raft membership and compared for *equality* against
+// the digest each node derives from its own configuration; that comparison
+// drives the membership state machine (`inspect_durable_membership`) and the
+// peer-consistency checks. A stored digest carries no marker of the domain
+// it was computed under, and nodes of different builds must agree on it
+// during a rolling upgrade, so a renamed domain cannot be introduced with a
+// read-old path: an upgraded node would see every existing cluster as
+// conflicting with its configuration and refuse to start. Renaming them
+// needs a versioned membership-metadata migration and is tracked separately
+// (see docs/RENAME_MIGRATION.md).
+const FROZEN_TRANSPORT_CATALOG_DIGEST_DOMAIN_V1: &[u8] = b"AIagentOS OpenRaft transport catalog v1";
+const FROZEN_TRANSPORT_TRUST_EPOCH_DIGEST_DOMAIN_V2: &[u8] =
+    b"AIagentOS OpenRaft transport trust epoch v2";
+const FROZEN_VOTER_SET_DIGEST_DOMAIN_V1: &[u8] = b"AIagentOS OpenRaft voter set v1";
+
 fn append_digest_field(payload: &mut Vec<u8>, value: &str) {
     payload.extend_from_slice(&(value.len() as u64).to_be_bytes());
     payload.extend_from_slice(value.as_bytes());
@@ -1129,10 +1169,10 @@ fn configured_transport_catalog_sha256(
         .next()
         .map_or(0, |node| node.transport_trust_generation);
     let mut payload = if trust_generation == 0 {
-        b"AIagentOS OpenRaft transport catalog v1".to_vec()
+        FROZEN_TRANSPORT_CATALOG_DIGEST_DOMAIN_V1.to_vec()
     } else {
         let first = members.values().next().expect("non-empty trusted catalog");
-        let mut payload = b"AIagentOS OpenRaft transport trust epoch v2".to_vec();
+        let mut payload = FROZEN_TRANSPORT_TRUST_EPOCH_DIGEST_DOMAIN_V2.to_vec();
         payload.extend_from_slice(&trust_generation.to_be_bytes());
         payload.extend_from_slice(&(first.transport_peer_ca_sha256.len() as u64).to_be_bytes());
         for fingerprint in &first.transport_peer_ca_sha256 {
@@ -1260,7 +1300,7 @@ fn configured_voter_set_sha256(generation: u64, voters: &BTreeSet<ClusterRaftNod
     if generation == 0 {
         return String::new();
     }
-    let mut payload = b"AIagentOS OpenRaft voter set v1".to_vec();
+    let mut payload = FROZEN_VOTER_SET_DIGEST_DOMAIN_V1.to_vec();
     payload.extend_from_slice(&generation.to_be_bytes());
     payload.extend_from_slice(&(voters.len() as u64).to_be_bytes());
     for voter_id in voters {
@@ -3546,6 +3586,75 @@ mod tests {
         };
         verify_authority_delegation(&command, &proof, 1, &source_node, &view, now)
             .expect("valid delegated authority proof");
+
+        // New proofs use the Starlings domain and version.
+        assert_eq!(proof.version, AUTHORITY_DELEGATION_VERSION);
+        let identity =
+            ring::signature::Ed25519KeyPair::from_pkcs8(&peer.application_identity_pkcs8)
+                .expect("parse test application identity");
+        let sign_exact_payload = |domain: &[u8], version: u16| {
+            let mut payload = domain.to_vec();
+            payload.extend_from_slice(&version.to_be_bytes());
+            for field in [
+                proof.issuer_node_id.clone(),
+                proof.operation_id.clone(),
+                proof.command_sha256.clone(),
+                proof.issued_at.to_rfc3339(),
+                proof.expires_at.to_rfc3339(),
+            ] {
+                payload.extend_from_slice(&(field.len() as u32).to_be_bytes());
+                payload.extend_from_slice(field.as_bytes());
+            }
+            crate::cluster_control::hex_encode(identity.sign(&payload).as_ref())
+        };
+        assert_eq!(
+            proof.signature_hex,
+            sign_exact_payload(b"Starlings delegated authority command v2", 2),
+            "new proofs sign the Starlings domain"
+        );
+
+        // A proof built exactly the way a pre-rename build signed it (legacy
+        // domain, version 1) is still accepted from a not-yet-upgraded peer.
+        let mut legacy = proof.clone();
+        legacy.version = 1;
+        legacy.signature_hex = sign_exact_payload(b"AIagentOS delegated authority command v1", 1);
+        verify_authority_delegation(&command, &legacy, 1, &source_node, &view, now)
+            .expect("pre-rename delegated authority proof still verifies");
+
+        // Re-labelling in either direction fails: the version is signed and
+        // alone selects the domain.
+        let mut legacy_relabelled_current = legacy.clone();
+        legacy_relabelled_current.version = AUTHORITY_DELEGATION_VERSION;
+        let mut current_relabelled_legacy = proof.clone();
+        current_relabelled_legacy.version = LEGACY_AUTHORITY_DELEGATION_VERSION;
+        // A signature over one version's domain with the other version's
+        // number is not a valid proof of either format.
+        let mut legacy_domain_current_version = proof.clone();
+        legacy_domain_current_version.signature_hex = sign_exact_payload(
+            LEGACY_AUTHORITY_DELEGATION_DOMAIN,
+            AUTHORITY_DELEGATION_VERSION,
+        );
+        let mut current_domain_legacy_version = legacy.clone();
+        current_domain_legacy_version.signature_hex = sign_exact_payload(
+            AUTHORITY_DELEGATION_DOMAIN,
+            LEGACY_AUTHORITY_DELEGATION_VERSION,
+        );
+        let mut unknown_version = proof.clone();
+        unknown_version.version = 3;
+        for rejected in [
+            &legacy_relabelled_current,
+            &current_relabelled_legacy,
+            &legacy_domain_current_version,
+            &current_domain_legacy_version,
+            &unknown_version,
+        ] {
+            assert_eq!(
+                verify_authority_delegation(&command, rejected, 1, &source_node, &view, now)
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::PermissionDenied
+            );
+        }
 
         let mut normalized_retry = command.clone();
         normalize_forwarded_authority_command(&mut normalized_retry)

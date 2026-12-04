@@ -829,7 +829,7 @@ async fn operator_snapshot_and_tunable_control_via_sdk() {
 async fn system_operator_can_create_and_verify_online_backup_via_sdk() {
     let root = std::env::temp_dir().join(format!("starlings-sdk-backup-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&root).expect("create test root");
-    let database = root.join("agent_os.db");
+    let database = root.join("starlings.db");
     let backup_root = root.join("backups");
     let private_key = root.join("backup-signing.pk8");
     let public_trust = root.join("backup-trust.json");

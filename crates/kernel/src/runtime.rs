@@ -520,7 +520,7 @@ mod tests {
             std::env::temp_dir().join(format!("starlings-runtime-backup-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         let kernel =
-            Arc::new(crate::AgentKernelImpl::with_db_path(&root.join("agent_os.db")).unwrap());
+            Arc::new(crate::AgentKernelImpl::with_db_path(&root.join("starlings.db")).unwrap());
         kernel
             .backup_maintenance
             .configure(crate::config::BackupScheduleConfig {

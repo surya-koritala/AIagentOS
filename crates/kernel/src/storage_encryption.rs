@@ -1469,7 +1469,7 @@ mod tests {
     #[test]
     fn offline_plaintext_migration_and_rotation_preserve_identity_and_fail_closed() {
         let root = TestDirectory::new();
-        let database_path = root.0.join("agent_os.db");
+        let database_path = root.0.join("starlings.db");
         let secret = "migration-secret-that-must-survive-rotation";
         {
             let manager = crate::context::SqliteContextManager::new(&database_path).unwrap();
@@ -1588,7 +1588,7 @@ mod tests {
     #[test]
     fn interrupted_process_migration_is_recovered_without_data_loss_or_plaintext_residue() {
         let root = TestDirectory::new();
-        let database_path = root.0.join("agent_os.db");
+        let database_path = root.0.join("starlings.db");
         let secret = "crash-recovery-secret";
         {
             let manager = crate::context::SqliteContextManager::new(&database_path).unwrap();

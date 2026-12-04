@@ -4545,7 +4545,7 @@ async fn dispatch_scoped_inner_with_fence(
             };
             if let Some(authority) = authority {
                 let operation_id = authority_operation_id(operation_id);
-                let mut challenge_material = b"AIagentOS replicated join challenge v1".to_vec();
+                let mut challenge_material = b"Starlings replicated join challenge v1".to_vec();
                 challenge_material.extend_from_slice(operation_id.as_bytes());
                 let challenge_hex = crate::cluster_control::sha256_hex(&challenge_material);
                 match commit_delegated_authority(

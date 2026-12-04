@@ -21,6 +21,12 @@ name that changed and what an existing installation has to do.
 | desktop identifier `com.agentos.desktop` | `com.starlings.desktop` |
 | MCP method `agentos/authenticate` | `starlings/authenticate` |
 | repository `surya-koritala/AIagentOS` | `surya-koritala/starlings` |
+| database file `agent_os.db` (with its `-wal`/`-shm`, `.lock` and recovery companions) | `starlings.db` |
+| backup format 2: `agent_os.db` snapshot, `AIAGENTOS-BACKUP-MANIFEST-V1/V2` signing domains | backup format 3: `starlings.db` snapshot, `STARLINGS-BACKUP-MANIFEST-V3` signing domain |
+| backup-root lock `.agentos-backup.lock` | `.starlings-backup.lock` |
+| remote object metadata key `x-amz-meta-agentos-sha256` | `x-amz-meta-starlings-sha256` |
+| delegated-authority proof version 1, domain `AIagentOS delegated authority command v1` | version 2, domain `Starlings delegated authority command v2` |
+| join-challenge derivation prefix `AIagentOS replicated join challenge v1` | `Starlings replicated join challenge v1` |
 
 The old environment variables, metric names and binary names are not read or
 installed any more. Update service files, dashboards, alert rules and scripts
@@ -38,17 +44,76 @@ than the product keep their names.
 - **Managed sandbox workspaces** marked by an older build stay recognised.
 - **MCP clients** that still call `agentos/authenticate` are accepted.
 
+### Stored and signed formats: write new, read old
+
+Everything a current build writes uses the Starlings names. Data written by
+an older build keeps loading and verifying, and is never rewritten in place.
+
+- **Existing databases.** A data directory that contains `agent_os.db` and no
+  `starlings.db` keeps using `agent_os.db` where it is, together with its
+  `-wal`/`-shm` sidecars, its `agent_os.db.lock` lease and its corrupt-recovery
+  journal, staging and quarantine names. The file is not moved or copied:
+  renaming a live WAL database is not atomic across its sidecars. New data
+  directories get `starlings.db`. If both files exist, `starlings.db` is used
+  and `agent_os.db` is ignored. To adopt the new name on an existing
+  installation, stop the server, checkpoint, and rename the database (and any
+  remaining sidecars) yourself; this is optional. Commands that take a
+  database path (`storage-encrypt`, `storage-key-rotate`,
+  `storage-portable-export`, …) work on whichever file you name.
+- **Existing backups.** Backups of formats 1 and 2 (the `agent_os.db` snapshot
+  and the `AIAGENTOS-BACKUP-MANIFEST-V1`/`-V2` signing domains) still verify,
+  produce and match recovery anchors, restore, recover a corrupt database and
+  expire under retention or erasure. New backups are format 3. A backup's
+  format version is part of its signed manifest and alone decides both the
+  snapshot filename and the signing domain, so a manifest cannot be
+  re-labelled from one format to another without invalidating its signature,
+  and no signature is ever tried under a second domain. This build does not
+  write formats 1 or 2. **Builds older than this one cannot read format 3
+  backups**; keep that in mind before rolling back.
+- **Existing backup roots.** A root that still holds `.agentos-backup.lock`
+  is handled normally. The current build takes `.starlings-backup.lock` and,
+  when the old lock file is present, that one too, so an older binary pointed
+  at the same root is still excluded. The old lock file is never created and
+  may be deleted once no older binary uses the root.
+- **Existing remote recovery points.** Object-locked versions uploaded by an
+  older build keep their `agent_os.db` object key and carry only
+  `x-amz-meta-agentos-sha256`; they are still inspected and fetched, and their
+  publication receipts still load. Uploads send only
+  `x-amz-meta-starlings-sha256`. When an object carries both keys, both must
+  match the independently verified digest.
+- **Cluster delegation proofs.** These are short-lived (30 seconds) and never
+  persisted. An upgraded leader accepts version 1 proofs from followers that
+  have not been upgraded yet; the proof's signed version selects the domain.
+  An older leader rejects version 2 proofs, so during a rolling upgrade,
+  commands delegated by an already-upgraded follower fail until the leader is
+  upgraded. Upgrade the leader first, or expect those calls to be retried.
+
 ## What deliberately did not change
 
-These identifiers are part of on-disk or signed formats. They keep their
-bytes so existing databases, backups and cluster state remain valid:
+- **The SQLite `application_id` (`0x41494f53`).** It is a number stored in
+  every database header and checked on open. It has no separate version field
+  to dispatch on, so changing it would make every existing database
+  unreadable; it stays as it is.
+- **The Raft transport-catalog and voter-set digest prefixes**
+  (`AIagentOS OpenRaft transport catalog v1`,
+  `AIagentOS OpenRaft transport trust epoch v2`,
+  `AIagentOS OpenRaft voter set v1`). These digests are replicated inside
+  Raft membership and compared for equality with the digest each node derives
+  from its own configuration. A stored digest does not record which prefix
+  produced it, and nodes running different builds must agree on it during a
+  rolling upgrade, so a renamed prefix would make an upgraded node reject its
+  own existing cluster. Renaming them needs a versioned membership-metadata
+  migration and is tracked separately. They are the only place a current
+  build still writes the old name.
 
-- the database filename `agent_os.db` and the SQLite `application_id`;
-- backup manifest signing domains for backup formats 1 and 2, the backup lock
-  filename and the `x-amz-meta-agentos-sha256` object metadata key;
-- cluster signature domains.
+## Hard renames
 
-Renaming them needs new format versions and is tracked separately.
+- **The replicated join-challenge prefix** changed outright. It only feeds a
+  hash that derives a fresh challenge value from the operation id; nothing
+  recomputes or verifies it later, so there is no old data to read. The one
+  observable effect: a join-challenge request retried with the same operation
+  id across the upgrade derives a different challenge and is refused as a
+  conflicting replay. Issue a new challenge.
 
 ## Not carried over
 

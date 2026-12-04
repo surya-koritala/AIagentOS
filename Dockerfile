@@ -100,7 +100,7 @@ ENV HOME=/data \
     STARLINGS_MODEL=llama3.2 \
     OLLAMA_BASE_URL=http://localhost:11434
 
-# /data holds config.toml + encrypted agent_os.db. Backups and the operator-
+# /data holds config.toml + encrypted starlings.db. Backups and the operator-
 # custodied storage key use separate mount/lifecycle boundaries.
 VOLUME ["/data", "/backups", "/keys"]
 WORKDIR /data

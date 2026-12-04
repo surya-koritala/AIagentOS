@@ -278,7 +278,7 @@ is configured and encryption is not required.
 Encrypt a legacy plaintext database while every kernel is stopped:
 
 ```bash
-starlingsctl storage-encrypt /var/lib/starlings/agent_os.db \
+starlingsctl storage-encrypt /var/lib/starlings/starlings.db \
   /etc/starlings/storage-keys/storage-generation-1.json \
   --confirm-offline
 ```
@@ -293,7 +293,7 @@ filenames, public key identifier, and database identity. If the process exits
 at any point, keep the kernel stopped and reconcile the journal:
 
 ```bash
-starlingsctl storage-encrypt-recover /var/lib/starlings/agent_os.db \
+starlingsctl storage-encrypt-recover /var/lib/starlings/starlings.db \
   /etc/starlings/storage-keys/storage-generation-1.json \
   --confirm-offline
 ```
@@ -315,7 +315,7 @@ Rotate the live database key offline:
 ```bash
 starlingsctl storage-key-generate storage-generation-2 \
   /etc/starlings/storage-keys/storage-generation-2.json
-starlingsctl storage-key-rotate /var/lib/starlings/agent_os.db \
+starlingsctl storage-key-rotate /var/lib/starlings/starlings.db \
   /etc/starlings/storage-keys/storage-generation-1.json \
   /etc/starlings/storage-keys/storage-generation-2.json \
   --confirm-offline
@@ -352,13 +352,13 @@ in the source database is preserved.
 Stop every source and destination kernel before running the workflow:
 
 ```bash
-starlingsctl storage-portable-export /var/lib/starlings/agent_os.db \
+starlingsctl storage-portable-export /var/lib/starlings/starlings.db \
   /srv/transfer/starlings-portable \
   --storage-key /etc/starlings/storage-keys/storage-generation-1.json \
   --confirm-offline
 starlingsctl storage-portable-verify /srv/transfer/starlings-portable
 starlingsctl storage-portable-import /srv/transfer/starlings-portable \
-  /var/lib/starlings-new/agent_os.db \
+  /var/lib/starlings-new/starlings.db \
   --storage-key /etc/starlings/storage-keys/storage-generation-2.json \
   --confirm-offline
 ```
@@ -405,12 +405,21 @@ into place. Existing destinations are never overwritten.
 
 Each backup directory contains:
 
-- `agent_os.db`, a standalone SQLite snapshot without a required WAL sidecar,
+- `starlings.db`, a standalone SQLite snapshot without a required WAL sidecar,
   encrypted under the source storage key when source encryption is enabled;
 - `manifest.json`, containing the format version, application ID, schema
   version, installation ID, timestamp, byte count, SHA-256 digest, optional
   SQLCipher algorithm/key ID, and—when configured—an Ed25519 key identifier,
   public-key fingerprint, and signature.
+
+New backups use backup format 3. Backups written before the Starlings rename
+(formats 1 and 2) name their snapshot `agent_os.db` and are signed under the
+older `AIAGENTOS-BACKUP-MANIFEST-V1`/`-V2` domains; they remain fully
+supported for verification, recovery anchors, restore, corrupt-storage
+recovery, retention and erasure, but are no longer written. The manifest's
+format version alone decides the snapshot filename and the signing domain, so
+a manifest cannot be moved between formats. See
+[RENAME_MIGRATION.md](RENAME_MIGRATION.md).
 
 `storage::verify_backup` rejects unknown manifest fields, unsupported backup or
 schema versions, symlinked inputs, size or hash changes, corrupt SQLite pages,
@@ -485,7 +494,7 @@ starlingsctl backup-verify /var/lib/starlings-backups/nightly_2026_07_25 \
   --require-signature /srv/recovery/starlings-trust/release-2026.1.json \
   --require-anchor /srv/recovery/starlings-anchors/nightly_2026_07_25.json
 starlingsctl backup-restore /var/lib/starlings-backups/nightly_2026_07_25 \
-  /var/lib/starlings/agent_os.db \
+  /var/lib/starlings/starlings.db \
   --storage-key /etc/starlings/storage-keys/storage-generation-1.json \
   --require-signature /srv/recovery/starlings-trust/release-2026.1.json \
   --require-anchor /srv/recovery/starlings-anchors/nightly_2026_07_25.json \
@@ -599,7 +608,9 @@ recovery.
 
 `storage::restore_backup` is intentionally offline. Every file-backed kernel
 (and every standalone file-backed context manager) holds an exclusive lock on
-`agent_os.db.lock` for its lifetime, and restore must acquire the same lock. A
+`starlings.db.lock` for its lifetime, and restore must acquire the same lock
+(a pre-rename data directory keeps its `agent_os.db` and `agent_os.db.lock`;
+the kernel and the recovery commands resolve the same file). A
 running kernel therefore causes restore to fail before the destination is
 changed.
 
@@ -631,7 +642,7 @@ starlingsctl backup-disaster-recover \
 ```
 
 The recovery command requires an existing configuration with an absolute
-`data_dir`, derives `agent_os.db` and its independently retained storage key
+`data_dir`, derives `starlings.db` and its independently retained storage key
 from that configuration, and always requires the external public trust file
 and exact recovery anchor.
 After authenticated restore, it boots the complete configured kernel, including
@@ -694,7 +705,7 @@ still owned by a running kernel.
 Preflight checks inspect an isolated copy because SQLite may update `-shm` even
 when a connection is read-only. Once the signed backup, key, UUID, paths, and
 lease pass, recovery writes an owner-only, secret-free journal beside
-`agent_os.db`, then moves the original database and its exact WAL/SHM files
+`starlings.db`, then moves the original database and its exact WAL/SHM files
 into a unique owner-only quarantine. It copies and re-verifies the backup,
 publishes it atomically, boots the complete configured kernel, and verifies
 that every persisted agent returns to the live enforcement registry.

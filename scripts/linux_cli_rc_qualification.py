@@ -517,7 +517,7 @@ def _assert_encrypted_database(path: Path) -> None:
 
 def _tamper_copy(source: Path, destination: Path) -> None:
     shutil.copytree(source, destination)
-    database = destination / "agent_os.db"
+    database = destination / "starlings.db"
     with database.open("r+b") as handle:
         size = database.stat().st_size
         if size < 128:
@@ -822,7 +822,7 @@ def qualify(
         ):
             directory.mkdir(mode=0o700)
 
-        database = data_dir / "agent_os.db"
+        database = data_dir / "starlings.db"
         connection = sqlite3.connect(database)
         try:
             connection.executescript(fixture.read_text(encoding="utf-8"))
@@ -1033,7 +1033,7 @@ def qualify(
             ],
             expect_failure=True,
         )
-        if (fresh_data_dir / "agent_os.db").exists():
+        if (fresh_data_dir / "starlings.db").exists():
             raise QualificationError("failed missing-key recovery mutated the fresh destination")
 
         fresh_config = root / "fresh-config.toml"
@@ -1061,7 +1061,7 @@ def qualify(
         persisted_agent_count = recovery.get("persisted_agent_count")
         if not isinstance(persisted_agent_count, int) or persisted_agent_count < 2:
             raise QualificationError("fresh-host recovery lost persisted agents")
-        fresh_database = fresh_data_dir / "agent_os.db"
+        fresh_database = fresh_data_dir / "starlings.db"
         _assert_encrypted_database(fresh_database)
 
         fresh_server_environment = {

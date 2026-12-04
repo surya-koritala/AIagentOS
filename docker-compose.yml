@@ -92,7 +92,7 @@ services:
       STARLINGS_STORAGE_KEY_ID: "container-storage-1"
       STARLINGS_STORAGE_KEY_AUTO_GENERATE: "true"
     volumes:
-      # Persists agent_os.db + the rendered config.toml across restarts.
+      # Persists starlings.db + the rendered config.toml across restarts.
       - starlings-data:/data
       # Separate lifecycle and mount boundary for verified local backups.
       - starlings-backups:/backups
@@ -154,7 +154,7 @@ services:
       STARLINGS_LLM_PROVIDER: "local"
       STARLINGS_MODEL: "llama3.2"
       OLLAMA_BASE_URL: "http://ollama:11434"
-      # XDG paths land config.toml + agent_os.db under the /data volume.
+      # XDG paths land config.toml + starlings.db under the /data volume.
       HOME: "/data"
       XDG_CONFIG_HOME: "/data/config"
       XDG_DATA_HOME: "/data/share"
@@ -163,7 +163,7 @@ services:
       STARLINGS_STORAGE_KEY_ID: "container-storage-1"
       STARLINGS_STORAGE_KEY_AUTO_GENERATE: "true"
     volumes:
-      # Persists agent_os.db and the rendered config.toml across runs.
+      # Persists starlings.db and the rendered config.toml across runs.
       - starlings-data:/data
       - starlings-keys:/keys
     # Keep STDIN open + allocate a TTY so the interactive `starlings` REPL works

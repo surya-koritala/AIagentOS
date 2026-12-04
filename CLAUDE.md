@@ -61,7 +61,7 @@ examples/      # CLI usage examples
 
 - `AgentKernelImpl::new()` — in-memory SQLite, used by tests
 - `AgentKernelImpl::with_db_path(path)` — persistent SQLite at a chosen path
-- `AgentKernelImpl::from_config(&config)` — reads `config.data_dir` and persists to `agent_os.db`
+- `AgentKernelImpl::from_config(&config)` — reads `config.data_dir` and persists to `starlings.db` (a pre-rename data directory that only has `agent_os.db` keeps using it in place; always derive the path with `storage::resolve_database_path`, never by joining the filename yourself)
 
 The documented top-level entry points are the free functions `kernel::boot(&config)` and `kernel::boot_in_memory()` (lib.rs): they build the kernel **and** call `AgentKernelImpl::start_runtime()`, which spawns the scheduler observer that publishes the CFS pick into procfs as `current_agent`. Token-rate windows use durable fixed epochs and therefore do not need an in-process reset timer. `from_config`/`new` do *not* start the runtime themselves. The CLI, Tauri app, and `starlings-server` intentionally construct from config and then call `start_runtime`; new entry points must use `boot()` or perform that same explicit startup.
 
@@ -109,7 +109,7 @@ The mapping isn't cosmetic — module boundaries, naming, and even error semanti
 
 ### Persistence
 
-State persists through `SqliteContextManager` (`crates/kernel/src/context.rs`) using bundled `rusqlite`. Both the `agent_os.db` schema and conversation/message structures are owned there — don't open separate SQLite handles elsewhere in the kernel.
+State persists through `SqliteContextManager` (`crates/kernel/src/context.rs`) using bundled `rusqlite`. Both the `starlings.db` schema and conversation/message structures are owned there — don't open separate SQLite handles elsewhere in the kernel.
 
 ### LLM adapters
 

@@ -155,7 +155,7 @@ echo "summarize this" | docker compose run --rm -T starlings agent "be terse"
 **What it proves:** the full agent runtime — config load, provider
 registration, kernel orchestration, and the execution loop — works end to end
 against a real (local) model, with conversation state persisted to
-`agent_os.db` under the `/data` volume.
+`starlings.db` under the `/data` volume.
 
 ### Stop the stack
 
@@ -172,7 +172,7 @@ Inside the `starlings` container everything is under `/data` (a named volume
 `starlings-data`):
 
 - `/data/config/starlings/config.toml` — rendered by the entrypoint from env vars.
-- `/data/share/starlings/agent_os.db` — the SQLite kernel/conversation store.
+- `/data/share/starlings/starlings.db` — the SQLite kernel/conversation store.
 - `/backups` — verified automatic snapshots when scheduled backups are enabled.
 - `/keys/storage.json` — owner-only SQLCipher key in the separate
   `starlings-keys` volume.

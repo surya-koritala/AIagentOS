@@ -161,7 +161,7 @@ check proves the kernel is actually serving.
 ## Persistence
 
 The service mounts the named `starlings-data` volume at `/data`, where the
-rendered `config.toml` and the SQLite `agent_os.db` live. State survives:
+rendered `config.toml` and the SQLite `starlings.db` live. State survives:
 
 ```bash
 docker compose restart starlings-server   # comes back healthy on the same volume

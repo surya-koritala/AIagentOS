@@ -374,7 +374,7 @@ securely remove it after the destination is verified:
 
 ```bash
 cargo run -p starlings-cli --bin starlingsctl --locked -- \
-  storage-portable-export /var/lib/starlings/agent_os.db \
+  storage-portable-export /var/lib/starlings/starlings.db \
   /srv/transfer/starlings-portable \
   --storage-key /etc/starlings/storage-keys/storage-generation-1.json \
   --confirm-offline
@@ -382,7 +382,7 @@ cargo run -p starlings-cli --bin starlingsctl --locked -- \
   storage-portable-verify /srv/transfer/starlings-portable
 cargo run -p starlings-cli --bin starlingsctl --locked -- \
   storage-portable-import /srv/transfer/starlings-portable \
-  /var/lib/starlings-new/agent_os.db \
+  /var/lib/starlings-new/starlings.db \
   --storage-key /etc/starlings/storage-keys/storage-generation-2.json \
   --confirm-offline
 ```

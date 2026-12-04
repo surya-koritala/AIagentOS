@@ -1356,7 +1356,7 @@ impl AgentKernelImpl {
     /// config.budgets for cgroup/rate-limit quotas).
     pub fn from_config(config: &crate::config::Config) -> Result<Self, KernelError> {
         Self::validate_storage_boot_config(config)?;
-        let db_path = config.data_dir.join("agent_os.db");
+        let db_path = crate::storage::resolve_database_path(&config.data_dir);
         if let Some(parent) = db_path.parent() {
             std::fs::create_dir_all(parent).ok();
         }
@@ -1391,7 +1391,7 @@ impl AgentKernelImpl {
         storage_lease: crate::storage::StorageLease,
     ) -> Result<Self, KernelError> {
         set_max_browse_chars(config.max_browse_chars);
-        let db_path = config.data_dir.join("agent_os.db");
+        let db_path = crate::storage::resolve_database_path(&config.data_dir);
         let embedding = config
             .embeddings
             .clone()
@@ -6091,7 +6091,7 @@ mod tests {
             },
             ..crate::config::Config::default()
         };
-        let database_path = config.data_dir.join("agent_os.db");
+        let database_path = config.data_dir.join(crate::storage::DATABASE_FILE);
         let secret = "sensitive-agent-context-must-not-appear-in-sqlite-pages";
 
         {
@@ -6186,7 +6186,7 @@ mod tests {
                 uuid::Uuid::new_v4()
             ));
             std::fs::create_dir_all(&root).unwrap();
-            let path = root.join("agent_os.db");
+            let path = root.join(crate::storage::DATABASE_FILE);
             Self { root, path }
         }
 

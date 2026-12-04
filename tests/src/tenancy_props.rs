@@ -278,7 +278,7 @@ async fn tenancy_survives_restart() {
     use kernel::IpcError;
 
     let dir = std::env::temp_dir().join(format!("tenancy-restart-{}", uuid::Uuid::new_v4()));
-    let db = dir.join("agent_os.db");
+    let db = dir.join("starlings.db");
 
     let (t_a, t_b, a1_id, b1_id) = {
         let kernel = AgentKernelImpl::with_db_path(&db).expect("kernel boot");
@@ -331,7 +331,7 @@ async fn tenancy_survives_restart() {
 #[tokio::test]
 async fn credential_revocation_survives_restart() {
     let dir = std::env::temp_dir().join(format!("auth-restart-{}", uuid::Uuid::new_v4()));
-    let db = dir.join("agent_os.db");
+    let db = dir.join("starlings.db");
     let (session, key) = {
         let kernel = AgentKernelImpl::with_db_path(&db).expect("kernel boot");
         let tenant = kernel.create_tenant("acme").await.unwrap();
@@ -356,7 +356,7 @@ async fn credential_revocation_survives_restart() {
 #[tokio::test]
 async fn identity_revocation_cascades_and_survives_restart() {
     let dir = std::env::temp_dir().join(format!("identity-restart-{}", uuid::Uuid::new_v4()));
-    let db = dir.join("agent_os.db");
+    let db = dir.join("starlings.db");
     let (user_session, user_key, tenant_session, tenant_key) = {
         let kernel = AgentKernelImpl::with_db_path(&db).expect("kernel boot");
         let user_tenant = kernel.create_tenant("user-revoke").await.unwrap();
@@ -396,7 +396,7 @@ async fn identity_revocation_cascades_and_survives_restart() {
 #[tokio::test]
 async fn rehydrated_credentials_preserve_authority_and_unknown_roles_fail_closed() {
     let dir = std::env::temp_dir().join(format!("role-restart-{}", uuid::Uuid::new_v4()));
-    let db = dir.join("agent_os.db");
+    let db = dir.join("starlings.db");
     let (tenant, user, key, session) = {
         let kernel = AgentKernelImpl::with_db_path(&db).expect("kernel boot");
         let tenant = kernel.create_tenant("role-test").await.unwrap();

@@ -84,7 +84,7 @@ Three documented entry points (in `crates/kernel/src/lib.rs`):
 
 | Function | DB | Starts background runtime? | Use |
 |---|---|---|---|
-| `kernel::boot(&config)` | persistent (`config.data_dir/agent_os.db`) | **yes** | preferred for real binaries |
+| `kernel::boot(&config)` | persistent (`config.data_dir/starlings.db`) | **yes** | preferred for real binaries |
 | `kernel::boot_in_memory()` | in-memory SQLite | **yes** | tests, demos |
 | `AgentKernelImpl::new()` / `with_db_path()` / `from_config()` | varies | **no** | low-level construction |
 

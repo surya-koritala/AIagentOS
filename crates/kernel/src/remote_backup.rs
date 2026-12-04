@@ -22,8 +22,8 @@ use tokio_util::io::ReaderStream;
 use zeroize::Zeroizing;
 
 use crate::storage::{
-    verify_backup_with_recovery_anchor, BackupManifest, BackupRecoveryAnchor, BackupTrustRoot,
-    BACKUP_DATABASE_FILE, BACKUP_MANIFEST_FILE,
+    backup_database_file_name, verify_backup_with_recovery_anchor, BackupManifest,
+    BackupRecoveryAnchor, BackupTrustRoot, BACKUP_MANIFEST_FILE,
 };
 use crate::storage_encryption::StorageEncryptionKey;
 use crate::ContextError;
@@ -33,6 +33,12 @@ const SERVICE: &str = "s3";
 const SIGNING_ALGORITHM: &str = "AWS4-HMAC-SHA256";
 const EMPTY_SHA256: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 const LOCK_MODE: &str = "COMPLIANCE";
+/// Object metadata key carrying the hex SHA-256 of an uploaded object.
+const SHA256_METADATA_HEADER: &str = "x-amz-meta-starlings-sha256";
+/// Metadata key written by pre-rename builds. Read compatibility only:
+/// object-locked versions are immutable, so their metadata cannot be
+/// rewritten and must stay readable. Never sent on upload.
+const LEGACY_SHA256_METADATA_HEADER: &str = "x-amz-meta-agentos-sha256";
 const MIN_RETENTION: Duration = Duration::from_secs(24 * 60 * 60);
 const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 const MAX_PUBLICATION_REPORT_BYTES: u64 = 128 * 1024;
@@ -372,7 +378,13 @@ fn validate_publication_report_shape(
             "remote backup publication report must contain exactly two objects",
         ));
     }
-    let expected_database_key = format!("{}/{}", report.prefix, BACKUP_DATABASE_FILE);
+    // The receipt's manifest fixes the database object name: backups of the
+    // pre-rename formats keep their original object key.
+    let expected_database_key = format!(
+        "{}/{}",
+        report.prefix,
+        backup_database_file_name(report.manifest.format_version)?
+    );
     let expected_manifest_key = format!("{}/{}", report.prefix, BACKUP_MANIFEST_FILE);
     let mut keys = report
         .objects
@@ -434,7 +446,12 @@ fn publication_objects_for_anchor<'a>(
             "remote backup database exceeds the supported 5 GiB single-object limit",
         ));
     }
-    let database_key = config.object_key(BACKUP_DATABASE_FILE);
+    if report.manifest.format_version != anchor.backup_format_version {
+        return Err(remote_error(
+            "publication report manifest does not match the independent recovery anchor",
+        ));
+    }
+    let database_key = config.object_key(backup_database_file_name(anchor.backup_format_version)?);
     let manifest_key = config.object_key(BACKUP_MANIFEST_FILE);
     let database = report
         .objects
@@ -536,7 +553,7 @@ impl<'a> S3Client<'a> {
             ("if-none-match".into(), "*".into()),
             ("x-amz-checksum-sha256".into(), checksum),
             ("x-amz-sdk-checksum-algorithm".into(), "SHA256".into()),
-            ("x-amz-meta-agentos-sha256".into(), sha256.to_string()),
+            (SHA256_METADATA_HEADER.into(), sha256.to_string()),
             ("x-amz-object-lock-mode".into(), LOCK_MODE.into()),
             (
                 "x-amz-object-lock-retain-until-date".into(),
@@ -597,8 +614,20 @@ impl<'a> S3Client<'a> {
                 "remote object {key:?} has {observed_bytes} bytes; expected {byte_count}"
             )));
         }
-        let observed_sha = required_header(headers, "x-amz-meta-agentos-sha256")?;
-        if observed_sha != sha256 {
+        // Objects uploaded by a pre-rename build carry only the legacy
+        // metadata key. Whichever keys are present must all agree with the
+        // independently verified digest, and at least one must be present.
+        let observed_sha = [SHA256_METADATA_HEADER, LEGACY_SHA256_METADATA_HEADER]
+            .into_iter()
+            .filter(|name| headers.contains_key(*name))
+            .map(|name| required_header(headers, name))
+            .collect::<Result<Vec<_>, _>>()?;
+        if observed_sha.is_empty() {
+            return Err(remote_error(format!(
+                "object-store response omitted {SHA256_METADATA_HEADER}"
+            )));
+        }
+        if observed_sha.iter().any(|observed| observed != sha256) {
             return Err(remote_error(format!(
                 "remote object {key:?} does not match the independently verified SHA-256"
             )));
@@ -782,12 +811,15 @@ pub async fn publish_remote_backup(
     }
 
     let client = S3Client::new(config, credentials)?;
-    let database_key = config.object_key(BACKUP_DATABASE_FILE);
+    // A backup keeps the database name of its own format, locally and
+    // remotely: publishing a pre-rename backup does not rename its object.
+    let database_file = backup_database_file_name(manifest.format_version)?;
+    let database_key = config.object_key(database_file);
     let manifest_key = config.object_key(BACKUP_MANIFEST_FILE);
     let database = client
         .put_path(
             &database_key,
-            &backup_dir.join(BACKUP_DATABASE_FILE),
+            &backup_dir.join(database_file),
             manifest.byte_count,
             &manifest.sha256,
             retain_until,
@@ -825,7 +857,7 @@ pub async fn qualification_create_delete_markers(
 ) -> Result<Vec<String>, ContextError> {
     let client = S3Client::new(config, credentials)?;
     let mut delete_marker_versions = Vec::with_capacity(2);
-    for file_name in [BACKUP_DATABASE_FILE, BACKUP_MANIFEST_FILE] {
+    for file_name in [crate::storage::BACKUP_DATABASE_FILE, BACKUP_MANIFEST_FILE] {
         let key = config.object_key(file_name);
         let response = client
             .request_without_body(Method::DELETE, &key, None)
@@ -885,8 +917,9 @@ pub async fn fetch_remote_backup(
 
     let minimum_retain_until = Utc::now();
     let client = S3Client::new(config, credentials)?;
+    let database_file = backup_database_file_name(anchor.backup_format_version)?;
     let manifest_key = config.object_key(BACKUP_MANIFEST_FILE);
-    let database_key = config.object_key(BACKUP_DATABASE_FILE);
+    let database_key = config.object_key(database_file);
     let manifest_object = client
         .download_to(
             &manifest_key,
@@ -909,7 +942,10 @@ pub async fn fetch_remote_backup(
     )?;
     let manifest: BackupManifest = serde_json::from_slice(&manifest_bytes)
         .map_err(|error| remote_error(format!("downloaded backup manifest is invalid: {error}")))?;
-    if manifest.byte_count != anchor.byte_count || manifest.sha256 != anchor.database_sha256 {
+    if manifest.format_version != anchor.backup_format_version
+        || manifest.byte_count != anchor.byte_count
+        || manifest.sha256 != anchor.database_sha256
+    {
         return Err(remote_error(
             "downloaded backup manifest does not match the independent recovery anchor",
         ));
@@ -917,7 +953,7 @@ pub async fn fetch_remote_backup(
     let database = client
         .download_to(
             &database_key,
-            &staging.join(BACKUP_DATABASE_FILE),
+            &staging.join(database_file),
             anchor.byte_count,
             &anchor.database_sha256,
             minimum_retain_until,
@@ -1361,10 +1397,13 @@ impl Drop for StagingDirectory {
 mod tests {
     use super::*;
     use crate::context::SqliteContextManager;
+    use crate::storage::pre_rename_fixtures::rewrite_as_pre_rename_backup;
     use crate::storage::{
         generate_backup_recovery_anchor, restore_backup_with_recovery_anchor, BackupSigningKey,
+        BACKUP_DATABASE_FILE,
     };
     use crate::AgentId;
+    use wiremock::matchers::header;
     use wiremock::matchers::{header_exists, method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -1394,9 +1433,12 @@ mod tests {
         sha256: &str,
         retain_until: &str,
         head_count: u64,
+        stored_metadata_header: &str,
     ) {
+        // Every upload by this build carries the Starlings metadata key.
         Mock::given(method("PUT"))
             .and(path(object_path))
+            .and(header("x-amz-meta-starlings-sha256", sha256))
             .and(header_exists("authorization"))
             .and(header_exists("x-amz-checksum-sha256"))
             .and(header_exists("x-amz-object-lock-mode"))
@@ -1408,7 +1450,7 @@ mod tests {
             .await;
         let head = ResponseTemplate::new(200)
             .insert_header("content-length", bytes.len().to_string())
-            .insert_header("x-amz-meta-agentos-sha256", sha256)
+            .insert_header(stored_metadata_header, sha256)
             .insert_header("x-amz-object-lock-mode", LOCK_MODE)
             .insert_header("x-amz-object-lock-retain-until-date", retain_until)
             .insert_header("x-amz-version-id", "immutable-version-1");
@@ -1557,11 +1599,12 @@ mod tests {
         let retain_until_text = retain_until.to_rfc3339_opts(SecondsFormat::Secs, true);
         mount_object(
             &server,
-            "/qualified-backups/install-1/backup-1/agent_os.db",
+            "/qualified-backups/install-1/backup-1/starlings.db",
             &database_bytes,
             &manifest.sha256,
             &retain_until_text,
             2,
+            "x-amz-meta-starlings-sha256",
         )
         .await;
         mount_object(
@@ -1571,6 +1614,7 @@ mod tests {
             &anchor.manifest_sha256,
             &retain_until_text,
             2,
+            "x-amz-meta-starlings-sha256",
         )
         .await;
 
@@ -1600,6 +1644,27 @@ mod tests {
             .iter()
             .all(|object| object.retention_mode == LOCK_MODE));
         assert!(!publication.production_claim_allowed);
+        let mut published_keys = publication
+            .objects
+            .iter()
+            .map(|object| object.key.as_str())
+            .collect::<Vec<_>>();
+        published_keys.sort_unstable();
+        assert_eq!(
+            published_keys,
+            [
+                "install-1/backup-1/manifest.json",
+                "install-1/backup-1/starlings.db"
+            ]
+        );
+        // Nothing this build sends names the pre-rename product.
+        for request in server.received_requests().await.unwrap() {
+            assert!(!request.url.path().contains("agent_os"));
+            assert!(request
+                .headers
+                .keys()
+                .all(|name| !name.as_str().contains("agentos")));
+        }
 
         let mut substituted_publication = publication.clone();
         substituted_publication
@@ -1679,7 +1744,7 @@ mod tests {
             .respond_with(
                 ResponseTemplate::new(200)
                     .insert_header("content-length", anchor.byte_count.to_string())
-                    .insert_header("x-amz-meta-agentos-sha256", &anchor.database_sha256)
+                    .insert_header("x-amz-meta-starlings-sha256", &anchor.database_sha256)
                     .insert_header("x-amz-version-id", "version-without-lock"),
             )
             .mount(&server)
@@ -1705,5 +1770,228 @@ mod tests {
         .await
         .unwrap_err();
         assert!(error.to_string().contains("omitted x-amz-object-lock-mode"));
+    }
+    /// A recovery point published by a pre-rename build: backup format 2, the
+    /// `agent_os.db` object key, and only the old metadata key on both
+    /// immutable object versions.
+    #[tokio::test]
+    async fn pre_rename_remote_backups_are_still_fetched_and_cannot_be_relabelled() {
+        let root = TempDirectory::new();
+        let manager = SqliteContextManager::new(&root.0.join("source.sqlite3")).unwrap();
+        let agent_id = AgentId::new_v4();
+        manager
+            .kv_put(agent_id, "remote-proof", "survived")
+            .unwrap();
+        let (signer, _) = BackupSigningKey::generate("remote-legacy").unwrap();
+        let trust = signer.trust_root();
+        let backup_root = root.0.join("backups");
+        manager
+            .create_signed_backup(&backup_root, "qualified", &signer)
+            .unwrap();
+        let backup_dir = backup_root.join("qualified");
+        let manifest = rewrite_as_pre_rename_backup(&backup_dir, 2, Some(&signer));
+        let anchor =
+            generate_backup_recovery_anchor(&backup_dir, None, &trust, &root.0.join("anchor.json"))
+                .unwrap();
+        let manifest_bytes = fs::read(backup_dir.join(BACKUP_MANIFEST_FILE)).unwrap();
+        let database_bytes = fs::read(backup_dir.join("agent_os.db")).unwrap();
+
+        let server = MockServer::start().await;
+        let retain_until = Utc::now() + chrono::Duration::days(2);
+        let retain_until_text = retain_until.to_rfc3339_opts(SecondsFormat::Secs, true);
+        // Re-publishing is idempotent over the objects the old build stored;
+        // the store keeps answering with the metadata it was given then.
+        mount_object(
+            &server,
+            "/qualified-backups/install-1/backup-1/agent_os.db",
+            &database_bytes,
+            &manifest.sha256,
+            &retain_until_text,
+            2,
+            "x-amz-meta-agentos-sha256",
+        )
+        .await;
+        mount_object(
+            &server,
+            "/qualified-backups/install-1/backup-1/manifest.json",
+            &manifest_bytes,
+            &anchor.manifest_sha256,
+            &retain_until_text,
+            2,
+            "x-amz-meta-agentos-sha256",
+        )
+        .await;
+        let config = RemoteBackupConfig::new(
+            &server.uri(),
+            "qualified-backups",
+            "install-1/backup-1",
+            "us-east-1",
+            true,
+        )
+        .unwrap();
+        let credentials = S3Credentials::new("test-access", "test-secret", None).unwrap();
+        let publication = publish_remote_backup(
+            &backup_dir,
+            None,
+            &trust,
+            &anchor,
+            &config,
+            &credentials,
+            retain_until,
+        )
+        .await
+        .unwrap();
+        assert!(publication
+            .objects
+            .iter()
+            .any(|object| object.key == "install-1/backup-1/agent_os.db"));
+        // The receipt an old build wrote has exactly this shape.
+        validate_publication_report_shape(&publication).unwrap();
+
+        // Presenting the old recovery point as a current-format one fails
+        // before any object is requested (the mocks' exact request counts
+        // would otherwise be exceeded).
+        let mut relabelled_keys = publication.clone();
+        relabelled_keys
+            .objects
+            .iter_mut()
+            .find(|object| object.key.ends_with("agent_os.db"))
+            .unwrap()
+            .key = "install-1/backup-1/starlings.db".into();
+        let mut relabelled_manifest = publication.clone();
+        relabelled_manifest.manifest.format_version = 3;
+        let mut relabelled_both = relabelled_keys.clone();
+        relabelled_both.manifest.format_version = 3;
+        relabelled_both.manifest.database_file = BACKUP_DATABASE_FILE.into();
+        let mut relabelled_anchor = anchor.clone();
+        relabelled_anchor.backup_format_version = 3;
+        for (report, anchor) in [
+            (&relabelled_keys, &anchor),
+            (&relabelled_manifest, &anchor),
+            (&relabelled_both, &anchor),
+            (&publication, &relabelled_anchor),
+        ] {
+            let destination = root.0.join("relabelled");
+            assert!(fetch_remote_backup(
+                &destination,
+                None,
+                &trust,
+                anchor,
+                report,
+                &config,
+                &credentials,
+            )
+            .await
+            .is_err());
+            assert!(!destination.exists());
+        }
+
+        let fetched = root.0.join("fetched-backup");
+        let recovery = fetch_remote_backup(
+            &fetched,
+            None,
+            &trust,
+            &anchor,
+            &publication,
+            &config,
+            &credentials,
+        )
+        .await
+        .unwrap();
+        assert_eq!(recovery.manifest, manifest);
+        assert!(fetched.join("agent_os.db").exists());
+        assert!(!fetched.join("starlings.db").exists());
+
+        drop(manager);
+        let restored_database = root.0.join("restored/starlings.db");
+        create_private_directory(restored_database.parent().unwrap()).unwrap();
+        restore_backup_with_recovery_anchor(&fetched, &restored_database, None, &trust, &anchor)
+            .unwrap();
+        let restored = SqliteContextManager::new(&restored_database).unwrap();
+        assert_eq!(
+            restored.kv_get(agent_id, "remote-proof").unwrap(),
+            Some("survived".into())
+        );
+    }
+
+    #[tokio::test]
+    async fn object_digest_metadata_must_be_present_and_every_copy_must_match() {
+        let root = TempDirectory::new();
+        let manager = SqliteContextManager::new(&root.0.join("source.sqlite3")).unwrap();
+        let (signer, _) = BackupSigningKey::generate("remote-metadata").unwrap();
+        let trust = signer.trust_root();
+        let backup_root = root.0.join("backups");
+        manager
+            .create_signed_backup(&backup_root, "qualified", &signer)
+            .unwrap();
+        let backup_dir = backup_root.join("qualified");
+        let anchor =
+            generate_backup_recovery_anchor(&backup_dir, None, &trust, &root.0.join("anchor.json"))
+                .unwrap();
+        let retain_until = Utc::now() + chrono::Duration::days(2);
+        let credentials = S3Credentials::new("test-access", "test-secret", None).unwrap();
+        let wrong = "00".repeat(32);
+
+        for (current, legacy, expected) in [
+            (None, None, "omitted x-amz-meta-starlings-sha256"),
+            (Some(wrong.as_str()), None, "independently verified SHA-256"),
+            (None, Some(wrong.as_str()), "independently verified SHA-256"),
+            (
+                Some(anchor.database_sha256.as_str()),
+                Some(wrong.as_str()),
+                "independently verified SHA-256",
+            ),
+            (
+                Some(wrong.as_str()),
+                Some(anchor.database_sha256.as_str()),
+                "independently verified SHA-256",
+            ),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("PUT"))
+                .respond_with(
+                    ResponseTemplate::new(200).insert_header("x-amz-version-id", "version-1"),
+                )
+                .mount(&server)
+                .await;
+            let mut head = ResponseTemplate::new(200)
+                .insert_header("content-length", anchor.byte_count.to_string())
+                .insert_header("x-amz-object-lock-mode", LOCK_MODE)
+                .insert_header(
+                    "x-amz-object-lock-retain-until-date",
+                    retain_until.to_rfc3339_opts(SecondsFormat::Secs, true),
+                )
+                .insert_header("x-amz-version-id", "version-1");
+            if let Some(value) = current {
+                head = head.insert_header("x-amz-meta-starlings-sha256", value);
+            }
+            if let Some(value) = legacy {
+                head = head.insert_header("x-amz-meta-agentos-sha256", value);
+            }
+            Mock::given(method("HEAD"))
+                .respond_with(head)
+                .mount(&server)
+                .await;
+            let config = RemoteBackupConfig::new(
+                &server.uri(),
+                "qualified-backups",
+                "install-1/backup-1",
+                "us-east-1",
+                true,
+            )
+            .unwrap();
+            let error = publish_remote_backup(
+                &backup_dir,
+                None,
+                &trust,
+                &anchor,
+                &config,
+                &credentials,
+                retain_until,
+            )
+            .await
+            .unwrap_err();
+            assert!(error.to_string().contains(expected), "{error}");
+        }
     }
 }

@@ -217,7 +217,7 @@ fn accounting_agent_cfg(name: &str, provider: &str) -> AgentConfig {
 fn temp_db_path(tag: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("persist_{tag}_{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
-    dir.join("agent_os.db")
+    dir.join("starlings.db")
 }
 
 fn durable_cgroup_tokens(db_path: &std::path::Path, epoch: u64, scope_id: &str) -> u64 {

@@ -172,7 +172,7 @@
 
   <section>
     <h3>Data</h3>
-    <p class="hint">Database: {config.data_dir || '~/.local/share/starlings'}/agent_os.db</p>
+    <p class="hint">Database: {config.data_dir || '~/.local/share/starlings'}/starlings.db</p>
     <p class="hint">Config: ~/.config/starlings/config.toml</p>
   </section>
 

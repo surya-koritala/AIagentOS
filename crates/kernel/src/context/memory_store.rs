@@ -1657,6 +1657,7 @@ impl SqliteContextManager {
         let _ = archived;
         let previous_generation = fact_index::generation(&transaction, entry.owner)?;
         let columns = provenance_columns(entry.owner, &next)?;
+        let mut replaced_row_bytes = 0_i64;
         if let Some(embedding_blob) = &embedding {
             let replaced_bytes: i64 = transaction
                 .query_row(
@@ -1668,6 +1669,7 @@ impl SqliteContextManager {
                     |row| row.get(0),
                 )
                 .map_err(failed)?;
+            replaced_row_bytes = replaced_bytes;
             self.enforce_context_storage_locked(
                 &transaction,
                 entry.owner,
@@ -1715,6 +1717,13 @@ impl SqliteContextManager {
             )
             .map_err(failed)?;
         if embedding.is_some() {
+            self.fact_bytes.carry_row(
+                &transaction,
+                entry.owner,
+                previous_generation,
+                id,
+                replaced_row_bytes,
+            )?;
             self.sync_cached_fact(&transaction, entry.owner, previous_generation, id)?;
         }
         transaction.commit().map_err(failed)?;

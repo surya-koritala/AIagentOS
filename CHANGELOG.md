@@ -40,7 +40,21 @@ moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
     advisories were removed.
   - `deny.toml` now states `unmaintained = "all"`, and `scripts/ci-local.sh`
     runs the gate with `--all-features`, so a local run matches CI.
-
+- Fixed: a memory write no longer rescans the agent's whole memory store to
+  check its storage quota. The check summed every `facts` row while holding
+  the shared connection, so with 100,000 entries each write held it for about
+  0.2 s (debug build) and stalled every concurrent read behind it; this is
+  what made the "Synthetic 100k context-path fixture" job fail intermittently
+  on its sustained-read latency and read-count floors. Per-agent totals are
+  now remembered per stored index generation, carried across the kernel's own
+  writes, discarded by the connection's rollback hook, and recounted whenever
+  the generation moved some other way. On the fixture (debug build, 4 CPUs,
+  one local run each): sustained reads 177 → 584 in 60 s and their p95
+  975 ms → 219 ms. Limits and thresholds are unchanged.
+- CI portability: rustdoc links that fail with warnings denied are fixed, and
+  the harness command-check tests ask for the Linux process sandbox only on Linux
+  and assert elsewhere that the checks come back `not_verified` with nothing
+  executed.
 - Conversation protocol on the server, an ACP agent, and one runtime for every
   surface (#488, #487). Verified with a scripted in-process model only: **no
   live model has been run, the ACP agent has not been validated against a real

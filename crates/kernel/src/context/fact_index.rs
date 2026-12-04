@@ -256,6 +256,7 @@ impl SqliteContextManager {
                 None => cache.agents.get_mut(&agent).expect("published cache entry"),
             };
             entry.used = serial;
+            let before_use = entry.generation;
             let hits = entry
                 .index
                 .search_with_tiebreak(query_vector, limit, &|a, b| {
@@ -283,8 +284,10 @@ impl SqliteContextManager {
                 result.push((hit, score));
             }
             // Our own access updates are already reflected in this entry;
-            // carry their revision forward without another warm pass.
+            // carry their revision forward without another warm pass. They
+            // change no stored bytes, so the quota total carries over too.
             entry.generation = generation(&transaction, agent)?;
+            self.fact_bytes.carry(&transaction, agent, before_use, 0)?;
             transaction.commit().map_err(failed)?;
             Ok(result)
         })();

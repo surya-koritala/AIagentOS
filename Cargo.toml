@@ -31,7 +31,7 @@ toml = "1.1"
 regex = "1"
 thiserror = "2"
 anyhow = "1"
-rusqlite = { version = "0.43", features = ["backup", "bundled-sqlcipher-vendored-openssl", "fallible_uint", "functions"] }
+rusqlite = { version = "0.43", features = ["backup", "bundled-sqlcipher-vendored-openssl", "fallible_uint", "functions", "hooks"] }
 reqwest = { version = "0.12", features = ["json", "stream", "multipart", "blocking"] }
 wasmtime = "49.0.7"
 dashmap = "6"

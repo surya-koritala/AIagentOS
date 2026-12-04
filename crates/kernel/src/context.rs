@@ -22,6 +22,8 @@ mod branching;
 mod clone_store;
 #[path = "context/consolidation.rs"]
 pub mod consolidation;
+#[path = "context/fact_bytes.rs"]
+mod fact_bytes;
 #[path = "context/fact_index.rs"]
 pub(crate) mod fact_index;
 #[path = "context/memory_store.rs"]
@@ -1107,6 +1109,9 @@ pub struct SqliteContextManager {
     /// without touching persistence.
     embedder: Arc<dyn Embedder>,
     fact_cache: Mutex<fact_index::FactCache>,
+    /// Per-agent memory byte totals for quota checks, so a memory write does
+    /// not rescan the whole store while holding the connection.
+    fact_bytes: fact_bytes::FactBytesMemo,
     /// How memory reaches the prompt and whether responses are stored.
     memory_config: RwLock<MemoryConfig>,
     /// Skill settings (`[skills]`); see [`crate::skills`].
@@ -1277,7 +1282,7 @@ impl SqliteContextManager {
         } else {
             None
         };
-        let conn =
+        let mut conn =
             Connection::open(db_path).map_err(|e| ContextError::StorageError(e.to_string()))?;
         if let Some(key) = encryption_key.as_ref() {
             key.apply(&conn)?;
@@ -1350,6 +1355,7 @@ impl SqliteContextManager {
             )));
         }
         let mgr = Self {
+            fact_bytes: fact_bytes::FactBytesMemo::install(&mut conn)?,
             conn: Mutex::new(conn),
             _storage_lease: storage_lease,
             encryption_key,
@@ -1388,10 +1394,11 @@ impl SqliteContextManager {
 
     /// Create an in-memory context manager (for testing).
     pub fn in_memory() -> Result<Self, ContextError> {
-        let conn =
+        let mut conn =
             Connection::open_in_memory().map_err(|e| ContextError::StorageError(e.to_string()))?;
         let schema_version = crate::schema::preflight(&conn)?;
         let mgr = Self {
+            fact_bytes: fact_bytes::FactBytesMemo::install(&mut conn)?,
             conn: Mutex::new(conn),
             _storage_lease: None,
             encryption_key: None,
@@ -4483,6 +4490,13 @@ impl SqliteContextManager {
                 ],
             )
             .map_err(|e| ContextError::StorageError(e.to_string()))?;
+        self.fact_bytes.carry_row(
+            &transaction,
+            agent_id,
+            previous_generation,
+            fact.id,
+            i64::try_from(replaced_bytes).unwrap_or(i64::MAX),
+        )?;
         self.sync_cached_fact(&transaction, agent_id, previous_generation, fact.id)?;
         transaction
             .commit()
@@ -4895,16 +4909,20 @@ impl SqliteContextManager {
     }
 
     fn context_storage_usage_locked(
+        &self,
         conn: &Connection,
         agent_id: AgentId,
         tenant_id: &str,
     ) -> Result<ContextStorageUsage, ContextError> {
+        // Long-term memory is counted from remembered per-agent totals; the
+        // statement below covers every other kind of stored context.
+        let facts = self
+            .fact_bytes
+            .usage(conn, &agent_id.to_string(), tenant_id)?;
         let (agent, tenant, global) = conn
             .query_row(
                 &format!("WITH shared_spill_bytes AS ({}), context_bytes(agent_id, byte_count) AS (
                     SELECT agent_id, LENGTH(CAST(context_json AS BLOB)) FROM contexts
-                    UNION ALL
-                    SELECT agent_id, SUM(LENGTH(CAST(content AS BLOB)) + COALESCE(LENGTH(CAST(embedding_json AS BLOB)), 0) + COALESCE(LENGTH(embedding_blob), 0)) FROM facts GROUP BY agent_id
                     UNION ALL
                     SELECT c.agent_id, LENGTH(CAST(c.messages_json AS BLOB)) + COALESCE(s.logical_bytes - 2, 0)
                         + CASE WHEN s.message_count > 0 AND json_array_length(c.messages_json) > 0 THEN 1 ELSE 0 END
@@ -4940,9 +4958,9 @@ impl SqliteContextManager {
             )
             .map_err(|error| ContextError::StorageError(error.to_string()))?;
         Ok(ContextStorageUsage {
-            agent_bytes: agent.max(0) as u64,
-            tenant_bytes: tenant.max(0) as u64,
-            global_bytes: global.max(0) as u64,
+            agent_bytes: agent.saturating_add(facts.agent).max(0) as u64,
+            tenant_bytes: tenant.saturating_add(facts.tenant).max(0) as u64,
+            global_bytes: global.saturating_add(facts.global).max(0) as u64,
         })
     }
 
@@ -4962,7 +4980,7 @@ impl SqliteContextManager {
         if limits.per_agent_bytes == 0 && limits.per_tenant_bytes == 0 && limits.global_bytes == 0 {
             return Ok(());
         }
-        let usage = Self::context_storage_usage_locked(conn, agent_id, tenant_id)?;
+        let usage = self.context_storage_usage_locked(conn, agent_id, tenant_id)?;
         for (scope, used, limit) in [
             ("agent", usage.agent_bytes, limits.per_agent_bytes),
             ("tenant", usage.tenant_bytes, limits.per_tenant_bytes),
@@ -5440,7 +5458,7 @@ impl SqliteContextManager {
         let updated_at = DateTime::parse_from_rfc3339(&updated_at)
             .map_err(|error| ContextError::StorageError(error.to_string()))?
             .with_timezone(&Utc);
-        let storage = Self::context_storage_usage_locked(&conn, agent_id, &tenant_id)?;
+        let storage = self.context_storage_usage_locked(&conn, agent_id, &tenant_id)?;
         let limits = self
             .storage_limits
             .read()
@@ -10060,7 +10078,7 @@ mod tests {
 
     #[test]
     fn legacy_usage_cost_is_backfilled_to_exact_micros() {
-        let conn = Connection::open_in_memory().unwrap();
+        let mut conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
             "CREATE TABLE usage_log (
                 id TEXT PRIMARY KEY,
@@ -10078,6 +10096,7 @@ mod tests {
         )
         .unwrap();
         let mgr = SqliteContextManager {
+            fact_bytes: fact_bytes::FactBytesMemo::install(&mut conn).unwrap(),
             conn: Mutex::new(conn),
             _storage_lease: None,
             encryption_key: None,

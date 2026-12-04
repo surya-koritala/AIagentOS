@@ -10,6 +10,34 @@ moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
 
+- Live-model acceptance pass (2026-12-04), recorded in
+  `docs/LIVE_ACCEPTANCE.md` with what failed and what was not run. Run
+  against `anthropic/claude-haiku-5.5` through OpenRouter, with a few flows
+  repeated on `qwen/qwen3.6-35b-a3b` and `qwen/qwen3.5-9b`. Faults found and
+  fixed, each with a scripted regression test:
+  - CLI: one-shot and pipe runs work in the start directory and keep logs
+    off standard output; spans are flushed before a one-shot run exits;
+    `/rewind` after `/undo` rewinds the whole turn; the desktop helper
+    launcher and grounding provider are installed again (the wiring had been
+    lost, so desktop control was unreachable from the CLI).
+  - Kernel: a direct turn waits out an exhausted token-quota window instead
+    of failing; an empty reply after tool results gets one reminder; an
+    approved secret entry (password field, raw desktop typing) is granted
+    for the real call instead of its masked form; a grounding reply that is
+    a bare candidate array is accepted.
+  - Adapters: loosely framed streamed tool calls are assembled, and a call
+    with no function name is a recoverable malformed call.
+  - Harness: request-changes revises the done-contract; every plan step is
+    offered the read-only tools.
+  - Added: `starlingsctl receipt verify` for verification records; the
+    element, class and rule in browser and desktop approval requests;
+    `harness-rig --browser-executable` with a local fixture site (cargo
+    feature `browser`); an SDK `thread_turn` example.
+  - Still open: sub-agent tool approvals do not reach the user in
+    orchestrated runs; the `json-schema` tool tier failed on every endpoint
+    tried; `ui_locate` returned no usable position with the two vision
+    models tried.
+
 - Conversation protocol on the server, an ACP agent, and one runtime for every
   surface (#488, #487). Verified with a scripted in-process model only: **no
   live model has been run, the ACP agent has not been validated against a real

@@ -267,6 +267,27 @@ impl MacEngine {
     pub fn get_label(&self, agent_id: AgentId) -> Option<&str> {
         self.labels.get(&agent_id).map(|s| s.as_str())
     }
+
+    /// Deterministic description of every MAC input that can change the
+    /// verdict for `agent_id`: mode, default decision, the ordered rule list,
+    /// resource labels (sorted) and the agent's own label. Audit receipts hash
+    /// this to name the policy a run was evaluated against.
+    pub fn policy_material(&self, agent_id: AgentId) -> serde_json::Value {
+        let mut resource_labels: Vec<(&String, &SecurityLabel)> =
+            self.resource_labels.iter().collect();
+        resource_labels.sort();
+        serde_json::json!({
+            "enforcing": self.enforcing,
+            "default": format!("{:?}", self.default),
+            "rules": self
+                .rules
+                .iter()
+                .map(|rule| [&rule.subject, &rule.action, &rule.object, &rule.decision])
+                .collect::<Vec<_>>(),
+            "resource_labels": resource_labels,
+            "subject_label": self.get_label(agent_id),
+        })
+    }
 }
 
 #[cfg(test)]

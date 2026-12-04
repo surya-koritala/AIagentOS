@@ -51,6 +51,7 @@ pub const WIRE_FEATURES: &[&str] = &[
     "namespace_mounts",
     "data_vfs",
     "durable_cloning",
+    "signed_run_receipts",
 ];
 
 /// A complete top-level protocol contract returned by `describe_protocol`.
@@ -890,6 +891,27 @@ const REQUEST_VARIANTS: &[Variant] = &[
         fields: &[],
     },
     Variant {
+        tag: "list_receipts",
+        fields: &[
+            Field::required("agent_id", S),
+            Field::optional("since", N),
+            Field::optional("until", N),
+            Field::optional("limit", I),
+        ],
+    },
+    Variant {
+        tag: "export_receipt",
+        fields: &[
+            Field::required("agent_id", S),
+            Field::optional("receipt_id", N),
+            Field::optional("request_id", N),
+        ],
+    },
+    Variant {
+        tag: "receipt_public_key",
+        fields: &[],
+    },
+    Variant {
         tag: "erase_data",
         fields: &[Field::required("target", O), Field::required("confirm", B)],
     },
@@ -1463,6 +1485,18 @@ const REPLY_VARIANTS: &[Variant] = &[
         fields: &[Field::required("inventory", O)],
     },
     Variant {
+        tag: "receipts",
+        fields: &[Field::required("receipts", A)],
+    },
+    Variant {
+        tag: "receipt",
+        fields: &[Field::required("envelope", S)],
+    },
+    Variant {
+        tag: "receipt_public_key",
+        fields: &[Field::required("public_key", S)],
+    },
+    Variant {
         tag: "data_erased",
         fields: &[Field::required("receipt", ON)],
     },
@@ -1816,8 +1850,8 @@ mod tests {
                     });
             }
         }
-        assert_eq!(conformance_request_fixtures(1).unwrap().len(), 97);
-        assert_eq!(conformance_request_fixtures(2).unwrap().len(), 128);
+        assert_eq!(conformance_request_fixtures(1).unwrap().len(), 100);
+        assert_eq!(conformance_request_fixtures(2).unwrap().len(), 131);
         assert!(conformance_request_fixtures(0).is_err());
         assert!(conformance_request_fixtures(PROTOCOL_VERSION + 1).is_err());
     }

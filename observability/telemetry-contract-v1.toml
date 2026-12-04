@@ -334,3 +334,9 @@ name = "starlings_background_task_panics_total"
 type = "counter"
 unit = "panics"
 labels = []
+
+[[metric]]
+name = "starlings_receipt_write_failures_total"
+type = "counter"
+unit = "receipts"
+labels = []

@@ -69,6 +69,14 @@ const USAGE: &str = "usage: starlingsctl [--addr HOST:PORT] [--token TOKEN] [--t
            starlingsctl [SERVER OPTIONS] cluster-membership-audit [LIMIT]\n\
            starlingsctl [SERVER OPTIONS] cluster-certificate-rollout-audit [LIMIT]\n\
          \n\
+         signed run receipt commands:\n\
+           starlingsctl [SERVER OPTIONS] receipt list AGENT_ID [--since RFC3339] [--until RFC3339] [--limit N]\n\
+           starlingsctl [SERVER OPTIONS] receipt show AGENT_ID RECEIPT_ID [--json]\n\
+           starlingsctl [SERVER OPTIONS] receipt export AGENT_ID <RECEIPT_ID|--request REQUEST_ID> OUTPUT_FILE\n\
+           starlingsctl [SERVER OPTIONS] receipt public-key [OUTPUT_FILE]\n\
+           starlingsctl receipt verify RECEIPT_FILE --public-key PUBLIC_KEY_FILE [--json]   (offline)\n\
+           starlingsctl [SERVER OPTIONS] receipt verify RECEIPT_FILE [--json]\n\
+         \n\
          signed package commands:\n\
            starlingsctl [SERVER OPTIONS] package-trust-key PUBLISHER KEY_ID PUBLIC_KEY_FILE VALID_FROM [--valid-until RFC3339] [--supersedes KEY_ID]\n\
            starlingsctl [SERVER OPTIONS] package-revoke-key KEY_ID --confirm KEY_ID\n\
@@ -430,8 +438,165 @@ async fn run() {
 
 type CommandArgs = std::iter::Peekable<std::iter::Skip<std::vec::IntoIter<String>>>;
 
+/// Print a verified receipt: the human summary, or the signed body as JSON.
+fn print_verified_receipt(verified: &starlings_sdk::VerifiedReceipt, json: bool) {
+    if json {
+        print_json(&verified.receipt, "run receipt");
+    } else {
+        print!("{}", starlings_sdk::summarize_receipt(&verified.receipt));
+        println!("signature OK (key {})", verified.key_id);
+        println!("hash      {}", verified.receipt_hash);
+    }
+}
+
+fn verify_receipt_or_exit(
+    bytes: &[u8],
+    key: starlings_sdk::TrustedReceiptKey,
+) -> starlings_sdk::VerifiedReceipt {
+    starlings_sdk::verify_receipt(bytes, &[key])
+        .unwrap_or_else(|error| fail_operator(format!("receipt verification FAILED: {error}")))
+}
+
+fn parse_receipt_key(bytes: &[u8]) -> starlings_sdk::TrustedReceiptKey {
+    starlings_sdk::TrustedReceiptKey::from_json(bytes)
+        .unwrap_or_else(|error| fail_operator(error.to_string()))
+}
+
+const MAX_RECEIPT_FILE_BYTES: usize = 4 * 1024 * 1024;
+
+/// `receipt verify FILE --public-key KEY [--json]`: needs no server.
+fn run_receipt_verify_offline(arguments: &[String]) -> bool {
+    if arguments.first().map(String::as_str) != Some("verify") {
+        return false;
+    }
+    let mut file = None;
+    let mut key_file = None;
+    let mut json = false;
+    let mut rest = arguments[1..].iter();
+    while let Some(argument) = rest.next() {
+        match argument.as_str() {
+            "--public-key" => key_file = Some(rest.next().unwrap_or_else(|| usage())),
+            "--json" => json = true,
+            value if file.is_none() && !value.starts_with('-') => file = Some(value),
+            _ => usage(),
+        }
+    }
+    let file = file.unwrap_or_else(|| usage());
+    let Some(key_file) = key_file else {
+        // No key given: the online path asks the server for its key.
+        return false;
+    };
+    let key = parse_receipt_key(&read_bounded_file(key_file, 4096, "receipt public key"));
+    let receipt = read_bounded_file(file, MAX_RECEIPT_FILE_BYTES, "receipt");
+    print_verified_receipt(&verify_receipt_or_exit(&receipt, key), json);
+    true
+}
+
+async fn run_receipt_online(mut args: CommandArgs, mut client: OperatorClient) {
+    let subcommand = args.next().unwrap_or_else(|| usage());
+    match subcommand.as_str() {
+        "list" => {
+            let agent_id = args.next().unwrap_or_else(|| usage());
+            let (mut since, mut until, mut limit) = (None, None, None);
+            while let Some(option) = args.next() {
+                let value = args.next().unwrap_or_else(|| usage());
+                match option.as_str() {
+                    "--since" => since = Some(value),
+                    "--until" => until = Some(value),
+                    "--limit" => limit = Some(value.parse::<u32>().unwrap_or_else(|_| usage())),
+                    _ => usage(),
+                }
+            }
+            let receipts = client
+                .list_receipts(agent_id, since, until, limit)
+                .await
+                .unwrap_or_else(|error| fail(error));
+            print_json(&receipts, "run receipts");
+        }
+        "show" => {
+            let agent_id = args.next().unwrap_or_else(|| usage());
+            let receipt_id = args.next().unwrap_or_else(|| usage());
+            let json = match args.next().as_deref() {
+                None => false,
+                Some("--json") => true,
+                Some(_) => usage(),
+            };
+            let key = parse_receipt_key(
+                &client
+                    .receipt_public_key()
+                    .await
+                    .unwrap_or_else(|error| fail(error)),
+            );
+            let receipt = client
+                .export_receipt(agent_id, receipt_id)
+                .await
+                .unwrap_or_else(|error| fail(error));
+            print_verified_receipt(&verify_receipt_or_exit(&receipt, key), json);
+        }
+        "export" => {
+            let agent_id = args.next().unwrap_or_else(|| usage());
+            let selector = args.next().unwrap_or_else(|| usage());
+            let mut receipt = if selector == "--request" {
+                let request_id = args.next().unwrap_or_else(|| usage());
+                client.receipt_for_request(agent_id, request_id).await
+            } else {
+                client.export_receipt(agent_id, selector).await
+            }
+            .unwrap_or_else(|error| fail(error));
+            let output = args.next().unwrap_or_else(|| usage());
+            if args.next().is_some() {
+                usage();
+            }
+            receipt.push(b'\n');
+            std::fs::write(&output, &receipt).unwrap_or_else(|error| {
+                fail_operator(format!("failed to write receipt {output}: {error}"))
+            });
+            println!("{output}");
+        }
+        "public-key" => {
+            let key = client
+                .receipt_public_key()
+                .await
+                .unwrap_or_else(|error| fail(error));
+            match args.next() {
+                Some(output) => {
+                    if args.next().is_some() {
+                        usage();
+                    }
+                    std::fs::write(&output, &key).unwrap_or_else(|error| {
+                        fail_operator(format!("failed to write public key {output}: {error}"))
+                    });
+                    println!("{output}");
+                }
+                None => print!("{}", String::from_utf8_lossy(&key)),
+            }
+        }
+        "verify" => {
+            let file = args.next().unwrap_or_else(|| usage());
+            let json = match args.next().as_deref() {
+                None => false,
+                Some("--json") => true,
+                Some(_) => usage(),
+            };
+            let key = parse_receipt_key(
+                &client
+                    .receipt_public_key()
+                    .await
+                    .unwrap_or_else(|error| fail(error)),
+            );
+            let receipt = read_bounded_file(&file, MAX_RECEIPT_FILE_BYTES, "receipt");
+            print_verified_receipt(&verify_receipt_or_exit(&receipt, key), json);
+        }
+        _ => usage(),
+    }
+}
+
 async fn run_offline(command: &str, args: &mut CommandArgs) -> bool {
     match command {
+        "receipt" => {
+            let arguments: Vec<String> = args.clone().collect();
+            run_receipt_verify_offline(&arguments)
+        }
         "policy-validate" => {
             let path = args.next().unwrap_or_else(|| usage());
             if args.next().is_some() {
@@ -923,6 +1088,9 @@ async fn run_online(
     mut client: OperatorClient,
     tenant_override: Option<String>,
 ) {
+    if command == "receipt" {
+        return run_receipt_online(args, client).await;
+    }
     let result = match command {
         "tenant-create" => {
             let name = args.next().unwrap_or_else(|| usage());

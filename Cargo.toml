@@ -57,6 +57,14 @@ cap-std = "4.0.2"
 cap-primitives = "4.0.2"
 semver = { version = "1", features = ["serde"] }
 openraft = { version = "=0.9.24", features = ["serde", "storage-v2"] }
+# OpenTelemetry span export (kernel `otel` feature). The API and SDK build the
+# span tree; `opentelemetry-proto` supplies prost-generated OTLP messages, so
+# no `protoc` is needed at build time. The OTLP/HTTP exporter itself lives in
+# the kernel and reuses the workspace `reqwest` client and its TLS stack.
+opentelemetry = { version = "0.33", default-features = false, features = ["trace"] }
+opentelemetry_sdk = { version = "0.33", default-features = false, features = ["trace"] }
+opentelemetry-proto = { version = "0.33", default-features = false, features = ["gen-tonic-messages", "trace"] }
+prost = { version = "0.14", default-features = false, features = ["std"] }
 
 # Build footprint. Cargo's default dev profile emits full DWARF for this crate
 # *and* every dependency, and `[profile.test]` inherits it. With ~200 crates

@@ -949,6 +949,28 @@ pub enum Syscall {
     /// Return the versioned, non-secret policy inventory for every supported
     /// SQLite, file, ephemeral, and external data boundary.
     StorageDataInventory,
+    /// List the signed run receipts of one agent, oldest first. `since` and
+    /// `until` are RFC 3339 bounds on the end of the run.
+    ListReceipts {
+        agent_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        since: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        until: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u32>,
+    },
+    /// Export one signed run receipt of an agent, selected by receipt id or by
+    /// the request id of the turn (exactly one of the two).
+    ExportReceipt {
+        agent_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        receipt_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<String>,
+    },
+    /// Return the installation's receipt-signing public key.
+    ReceiptPublicKey,
     /// Irreversibly erase one classified data boundary. This is system-only and
     /// requires an explicit confirmation bit on the wire so a generic client
     /// cannot turn an inspection command into deletion by argument drift.
@@ -1656,6 +1678,19 @@ pub enum SyscallReply {
     StorageDataInventory {
         inventory: crate::data_inventory::StorageDataInventory,
     },
+    /// Index rows of an agent's signed run receipts.
+    Receipts {
+        receipts: Vec<crate::receipt::ReceiptListEntry>,
+    },
+    /// One signed run receipt: the canonical JSON envelope, verifiable offline
+    /// with the installation's public key.
+    Receipt {
+        envelope: String,
+    },
+    /// The receipt-signing public key as its JSON key file.
+    ReceiptPublicKey {
+        public_key: String,
+    },
     /// Privacy-safe durable proof of a committed erasure. `None` means the
     /// requested subject already had no classified durable or live state.
     DataErased {
@@ -2025,6 +2060,13 @@ fn syscall_policy(call: &Syscall) -> (AccessLevel, &'static str, Option<&str>) {
         }
         Syscall::StorageBackupStatus => (AccessLevel::System, "storage.backup.status", None),
         Syscall::StorageDataInventory => (AccessLevel::System, "storage.data.inventory", None),
+        Syscall::ListReceipts { agent_id, .. } => {
+            (AccessLevel::ReadOnly, "receipt.list", Some(agent_id))
+        }
+        Syscall::ExportReceipt { agent_id, .. } => {
+            (AccessLevel::ReadOnly, "receipt.export", Some(agent_id))
+        }
+        Syscall::ReceiptPublicKey => (AccessLevel::ReadOnly, "receipt.public_key", None),
         Syscall::EraseData { .. } => (AccessLevel::System, "storage.data.erase", None),
         Syscall::ListServices => (AccessLevel::System, "service.list", None),
         Syscall::StartService { .. } => (AccessLevel::System, "service.start", None),
@@ -5743,6 +5785,87 @@ async fn dispatch_scoped_inner_with_fence(
         },
         Syscall::StorageDataInventory => SyscallReply::StorageDataInventory {
             inventory: crate::data_inventory::storage_data_inventory(),
+        },
+        Syscall::ListReceipts {
+            agent_id,
+            since,
+            until,
+            limit,
+        } => {
+            let Ok(id) = uuid::Uuid::parse_str(&agent_id) else {
+                return SyscallReply::Error {
+                    message: format!("invalid agent id: {agent_id}"),
+                };
+            };
+            let bound = |value: Option<String>| match value {
+                None => Ok(None),
+                Some(text) => chrono::DateTime::parse_from_rfc3339(&text)
+                    .map(|time| Some(time.with_timezone(&chrono::Utc)))
+                    .map_err(|_| format!("invalid RFC 3339 time: {text}")),
+            };
+            let range = crate::receipt::ReceiptRange {
+                since: match bound(since) {
+                    Ok(since) => since,
+                    Err(message) => return SyscallReply::Error { message },
+                },
+                until: match bound(until) {
+                    Ok(until) => until,
+                    Err(message) => return SyscallReply::Error { message },
+                },
+                limit,
+            };
+            match kernel.list_receipts(id, &range) {
+                Ok(receipts) => SyscallReply::Receipts { receipts },
+                Err(error) => SyscallReply::Error {
+                    message: error.to_string(),
+                },
+            }
+        }
+        Syscall::ExportReceipt {
+            agent_id,
+            receipt_id,
+            request_id,
+        } => {
+            let Ok(id) = uuid::Uuid::parse_str(&agent_id) else {
+                return SyscallReply::Error {
+                    message: format!("invalid agent id: {agent_id}"),
+                };
+            };
+            let exported = match (receipt_id, request_id) {
+                // The caller was authorized for `agent_id`; a receipt of any
+                // other agent is reported exactly like a missing one.
+                (Some(receipt_id), None) => match kernel.receipt_agent(&receipt_id) {
+                    Ok(Some(owner)) if owner == id => kernel.export_receipt(&receipt_id).map(Some),
+                    Ok(_) => Ok(None),
+                    Err(error) => Err(error),
+                },
+                (None, Some(request_id)) => kernel.receipt_for_request(id, &request_id),
+                _ => {
+                    return SyscallReply::Error {
+                        message: "give exactly one of receipt_id and request_id".into(),
+                    }
+                }
+            };
+            match exported.map(|bytes| bytes.map(String::from_utf8)) {
+                Ok(Some(Ok(envelope))) => SyscallReply::Receipt { envelope },
+                Ok(Some(Err(_))) => SyscallReply::Error {
+                    message: "stored receipt is not UTF-8".into(),
+                },
+                Ok(None) | Err(crate::receipt::ReceiptError::NotFound) => SyscallReply::Error {
+                    message: "receipt not found".into(),
+                },
+                Err(error) => SyscallReply::Error {
+                    message: error.to_string(),
+                },
+            }
+        }
+        Syscall::ReceiptPublicKey => match kernel.receipt_public_key() {
+            Ok(key) => SyscallReply::ReceiptPublicKey {
+                public_key: String::from_utf8_lossy(&key.to_json()).into_owned(),
+            },
+            Err(error) => SyscallReply::Error {
+                message: error.to_string(),
+            },
         },
         Syscall::EraseData { target, confirm } => {
             if !confirm {
@@ -10281,6 +10404,17 @@ memory = ["remember this"]
             Syscall::ListGenerationCheckpoints {
                 agent_id: id.clone(),
             },
+            Syscall::ListReceipts {
+                agent_id: id.clone(),
+                since: None,
+                until: None,
+                limit: Some(1),
+            },
+            Syscall::ExportReceipt {
+                agent_id: id.clone(),
+                receipt_id: Some(uuid::Uuid::new_v4().to_string()),
+                request_id: None,
+            },
             Syscall::ResumeGenerationCheckpoint {
                 agent_id: id.clone(),
                 checkpoint_id: checkpoint.clone(),
@@ -10961,6 +11095,7 @@ memory = ["remember this"]
             ),
             (Syscall::StorageBackupStatus, AccessLevel::System),
             (Syscall::StorageDataInventory, AccessLevel::System),
+            (Syscall::ReceiptPublicKey, AccessLevel::ReadOnly),
             (
                 Syscall::EraseData {
                     target: DataErasureTarget::Agent {
@@ -11042,7 +11177,7 @@ memory = ["remember this"]
                     .to_string()
             })
             .collect::<std::collections::HashSet<_>>();
-        assert_eq!(calls.len(), 128);
+        assert_eq!(calls.len(), 131);
         assert_eq!(fixture_tags, schema_tags);
     }
 

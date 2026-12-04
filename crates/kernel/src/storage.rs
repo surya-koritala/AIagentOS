@@ -868,7 +868,7 @@ fn sha256_bytes(bytes: &[u8]) -> String {
     hex_encode(digest::digest(&SHA256, bytes).as_ref())
 }
 
-fn hex_encode(bytes: &[u8]) -> String {
+pub(crate) fn hex_encode(bytes: &[u8]) -> String {
     let mut encoded = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
         use std::fmt::Write as _;
@@ -877,7 +877,7 @@ fn hex_encode(bytes: &[u8]) -> String {
     encoded
 }
 
-fn hex_decode(value: &str) -> Option<Vec<u8>> {
+pub(crate) fn hex_decode(value: &str) -> Option<Vec<u8>> {
     if !value.len().is_multiple_of(2) || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return None;
     }
@@ -987,7 +987,7 @@ fn backup_signing_message(
     Ok(message)
 }
 
-fn read_bounded_regular_file(
+pub(crate) fn read_bounded_regular_file(
     path: &Path,
     label: &str,
     max_bytes: u64,
@@ -1219,7 +1219,11 @@ pub fn load_independent_backup_recovery_anchor(
     load_backup_recovery_anchor(anchor_path)
 }
 
-fn write_new_owner_only_file(path: &Path, bytes: &[u8], label: &str) -> Result<(), ContextError> {
+pub(crate) fn write_new_owner_only_file(
+    path: &Path,
+    bytes: &[u8],
+    label: &str,
+) -> Result<(), ContextError> {
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())

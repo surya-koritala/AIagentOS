@@ -139,6 +139,7 @@ which CI verifies against every public kernel module.
 | `database` | Durable external data access helper | `durable-state` |
 | `github`, `vision`, `voice` | External and multimodal providers | `resource-providers` |
 | `production` | Runtime hardening primitives | `production-operations` |
+| `receipt`, `tracepoints` | Audit subsystem (signed per-turn run receipts) and tracepoints (OpenTelemetry GenAI spans) | `production-operations` |
 | `editing`, `function_calling`, `indexer`, `learning`, `linux_compat`, `modules`, `planning`, `shell` | Supporting utilities with an explicit per-module v1 disposition | `secondary-modules` ([inventory](SECONDARY_CAPABILITIES.md)) |
 | `config`, `prerequisites` | Configuration and host checks | `quality-gates` |
 

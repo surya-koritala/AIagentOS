@@ -15,6 +15,15 @@ fuzzing = []
 # See docs/SECONDARY_CAPABILITIES.md.
 wasm = ["dep:wasmtime"]
 qualification = []
+# OpenTelemetry GenAI span export (src/tracepoints.rs). Off by default for
+# library consumers; the CLI/server binaries enable it. Without the feature the
+# span layer compiles to a no-op and the configuration is accepted but inert.
+otel = [
+    "dep:opentelemetry",
+    "dep:opentelemetry_sdk",
+    "dep:opentelemetry-proto",
+    "dep:prost",
+]
 
 [dependencies]
 tokio = { workspace = true }
@@ -44,6 +53,10 @@ cap-std = { workspace = true }
 cap-primitives = { workspace = true }
 semver = { workspace = true }
 openraft = { workspace = true }
+opentelemetry = { workspace = true, optional = true }
+opentelemetry_sdk = { workspace = true, optional = true }
+opentelemetry-proto = { workspace = true, optional = true }
+prost = { workspace = true, optional = true }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
@@ -60,6 +73,7 @@ proptest = { workspace = true }
 rcgen = { workspace = true }
 wiremock = { workspace = true }
 tempfile = "3"
+opentelemetry_sdk = { workspace = true, features = ["testing"] }
 
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { version = "0.61", features = ["Win32_NetworkManagement_NetManagement"] }

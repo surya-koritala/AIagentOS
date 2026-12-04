@@ -1167,6 +1167,13 @@ pub struct Config {
     /// Disabled-by-default automatic local backup and retention policy.
     #[serde(default)]
     pub backup: BackupScheduleConfig,
+    /// Signed run receipts. See `docs/OBSERVABILITY.md`.
+    #[serde(default)]
+    pub receipts: ReceiptConfig,
+    /// OpenTelemetry GenAI span export. Off by default. See
+    /// `docs/OBSERVABILITY.md`.
+    #[serde(default)]
+    pub otel: OtelConfig,
     /// Optional whole-database SQLCipher encryption. Production profiles set
     /// `required = true` so missing key custody fails startup closed.
     #[serde(default)]
@@ -1431,8 +1438,61 @@ impl Default for Config {
             policy_file: None,
             service_dir: None,
             backup: BackupScheduleConfig::default(),
+            receipts: ReceiptConfig::default(),
+            otel: OtelConfig::default(),
             storage_encryption: StorageEncryptionConfig::default(),
             cluster_raft: ClusterRaftConfig::default(),
+        }
+    }
+}
+
+/// Signed run-receipt settings (`[receipts]`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ReceiptConfig {
+    /// Embed short redacted previews of the user message, tool arguments,
+    /// tool results and final output in each receipt. Off by default: a
+    /// receipt then carries digests only. Previews are sensitive.
+    pub include_content: bool,
+}
+
+/// OpenTelemetry span export settings (`[otel]`).
+///
+/// Export is off unless `enabled` is true. The standard environment variables
+/// override the file: `OTEL_EXPORTER_OTLP_ENDPOINT` (which also enables
+/// export when set), `OTEL_EXPORTER_OTLP_HEADERS` and `OTEL_SERVICE_NAME`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct OtelConfig {
+    /// Export spans.
+    pub enabled: bool,
+    /// OTLP/HTTP base endpoint, for example `http://localhost:4318`. Spans
+    /// are posted to `<endpoint>/v1/traces`.
+    pub endpoint: Option<String>,
+    /// Extra request headers (for example collector credentials). Prefer
+    /// `OTEL_EXPORTER_OTLP_HEADERS` so secrets stay out of the config file.
+    pub headers: std::collections::BTreeMap<String, String>,
+    /// `service.name` resource attribute. Defaults to `starlings`.
+    pub service_name: Option<String>,
+    /// Record prompts, completions, tool arguments and tool results on spans.
+    /// Off by default; this sends conversation content to the collector.
+    pub capture_content: bool,
+    /// Spans buffered for export; further spans are dropped while full.
+    pub max_queue_size: usize,
+    /// Per-export HTTP timeout.
+    pub export_timeout_seconds: u64,
+}
+
+impl Default for OtelConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            endpoint: None,
+            headers: std::collections::BTreeMap::new(),
+            service_name: None,
+            capture_content: false,
+            max_queue_size: 2048,
+            export_timeout_seconds: 10,
         }
     }
 }

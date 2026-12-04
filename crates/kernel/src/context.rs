@@ -22,6 +22,7 @@ mod branching;
 mod clone_store;
 #[path = "context/fact_index.rs"]
 pub(crate) mod fact_index;
+mod run_receipts;
 #[path = "context/shared_spills.rs"]
 mod shared_spills;
 pub use branching::{
@@ -453,6 +454,11 @@ pub const DURABLE_DATA_CATALOG: &[DurableDataClassification] = &[
         table: "schema_migrations",
         owner: "system",
         deletion: "retain",
+    },
+    DurableDataClassification {
+        table: "run_receipts",
+        owner: "agent+tenant",
+        deletion: "erase with agent or tenant",
     },
     DurableDataClassification {
         table: "deletion_receipts",
@@ -2417,6 +2423,7 @@ impl SqliteContextManager {
         }
         branching::init_schema(conn)?;
         fact_index::init_schema(conn)?;
+        run_receipts::init_schema(conn)?;
         crate::schema::complete_migration(conn, schema_version)?;
         transaction.commit().map_err(|error| {
             quota_error(format!(
@@ -6023,6 +6030,11 @@ impl SqliteContextManager {
             });
         }
 
+        let deleted = tx
+            .execute("DELETE FROM run_receipts WHERE agent_id = ?1", params![&id])
+            .map_err(|error| ContextError::PersistenceFailed(error.to_string()))?;
+        record_deleted_rows(&mut deleted_rows, "run_receipts", deleted);
+
         let (snapshots, search_rows) = branching::gc(&tx)?;
         record_deleted_rows(&mut deleted_rows, "execution_context_snapshots", snapshots);
         record_deleted_rows(&mut deleted_rows, "execution_snapshot_fts", search_rows);
@@ -7468,6 +7480,16 @@ impl SqliteContextManager {
                 shared_rows_before[index].saturating_sub(shared_rows_after[index]),
             );
         }
+        let deleted = transaction
+            .execute(
+                &format!(
+                    "DELETE FROM run_receipts
+                     WHERE tenant_id = ?1 OR agent_id IN ({agent_selector})"
+                ),
+                [tenant_id],
+            )
+            .map_err(|error| ContextError::StorageError(error.to_string()))?;
+        record_deleted_rows(&mut deleted_rows, "run_receipts", deleted);
         for table in ["context_spills", "generation_checkpoints"] {
             let deleted = transaction
                 .execute(

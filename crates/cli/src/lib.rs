@@ -10,6 +10,8 @@ use starlings_sdk::{ConnectionProfile, KernelClient, SdkError};
 
 /// Model and capability listing for the configured provider.
 pub mod models;
+/// Terminal front end for the orchestrator (`--orchestrate`).
+pub mod orchestrate;
 pub mod policy;
 /// Provider registration shared by every first-party host surface.
 ///

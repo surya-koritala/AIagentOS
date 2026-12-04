@@ -139,19 +139,13 @@ pub enum EscalationVerdict {
 pub fn escalation_parameter_schema() -> serde_json::Value {
     serde_json::json!({
         "type": "object",
-        "description": "Optional. Ask for permissions beyond the sandbox defaults for this one call (process isolation only). Granted by policy or by an explicit operator approval; otherwise the call is refused.",
+        "description": "Extra permission for this call; needs policy or approval",
         "properties": {
-            "justification": {"type": "string", "description": "Why the command needs this"},
+            "justification": {"type": "string"},
             "wants": {
                 "type": "array",
-                "description": "Each item is {\"writable_path\": \"/absolute/dir\"} or {\"network_host\": \"example.com\"}",
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "writable_path": {"type": "string"},
-                        "network_host": {"type": "string"}
-                    }
-                }
+                "description": "{\"writable_path\": dir} or {\"network_host\": host}",
+                "items": {"type": "object"}
             }
         },
         "required": ["justification", "wants"]

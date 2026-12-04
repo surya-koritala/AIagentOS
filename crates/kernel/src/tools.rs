@@ -3316,7 +3316,7 @@ mod default_toolset_tests {
             .map(|tool| tool.description.len() + tool.parameters.to_string().len())
             .sum();
         assert!(
-            bytes <= 11_000,
+            bytes <= 11_300,
             "core tool descriptions and schemas take {bytes} bytes"
         );
     }

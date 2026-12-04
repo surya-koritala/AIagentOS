@@ -529,13 +529,19 @@ fn process_result(data: serde_json::Value, elapsed: std::time::Duration) -> serd
     };
     let stdout = stream("stdout");
     let stderr = stream("stderr");
-    serde_json::json!({
+    let mut result = serde_json::json!({
         "exit_code": data.get("exit_code").cloned().unwrap_or(serde_json::Value::Null),
         "stdout": stdout,
         "stderr": stderr,
         "truncated": truncated,
         "duration_ms": u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
-    })
+    });
+    // The process backend reports which confinement ran the command; keep it
+    // so callers and receipts can see it.
+    if let Some(sandbox) = data.get("sandbox") {
+        result["sandbox"] = sandbox.clone();
+    }
+    result
 }
 
 const PROVIDER_EXECUTION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);

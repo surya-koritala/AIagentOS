@@ -86,6 +86,8 @@ pub struct RunOptions {
     pub timeout: Duration,
     /// Digest-pinned image for tasks that require a container.
     pub container_image: Option<String>,
+    /// Chromium or Chrome executable for tasks that require a browser.
+    pub browser_executable: Option<std::path::PathBuf>,
 }
 
 impl std::fmt::Debug for RunOptions {
@@ -99,6 +101,7 @@ impl std::fmt::Debug for RunOptions {
             .field("max_steps", &self.max_steps)
             .field("timeout", &self.timeout)
             .field("container_image", &self.container_image)
+            .field("browser_executable", &self.browser_executable)
             .finish()
     }
 }
@@ -154,6 +157,19 @@ pub fn container_runtime_available() -> bool {
         .is_ok_and(|status| status.success())
 }
 
+/// Whether this process runs as root (the owner of its own `/proc` entry).
+fn running_as_root() -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata("/proc/self").is_ok_and(|metadata| metadata.uid() == 0)
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}
+
 /// Why a task's requirements are not met, if they are not.
 pub fn unmet_requirement(task: &Task, options: &RunOptions) -> Option<String> {
     if task.requires.iter().any(|req| req == "container") {
@@ -171,13 +187,25 @@ pub fn unmet_requirement(task: &Task, options: &RunOptions) -> Option<String> {
         }
     }
     if task.requires.iter().any(|req| req == "browser") {
-        // The rig installs no browser driver and serves no fixture site, so
-        // browser tasks cannot run yet. They are kept as the task definitions
-        // a browser-enabled rig would use.
-        return Some(
-            "requires browser control: the rig has no browser driver or fixture site yet (see docs/COMPUTER_CONTROL.md)"
-                .to_string(),
-        );
+        if !cfg!(feature = "browser") {
+            return Some(
+                "requires browser control: this rig was built without the Chromium driver (build with `--features browser`, see docs/COMPUTER_CONTROL.md)"
+                    .to_string(),
+            );
+        }
+        match &options.browser_executable {
+            None => return Some(
+                "requires browser control: pass --browser-executable <path to Chromium or Chrome>"
+                    .to_string(),
+            ),
+            Some(executable) if !executable.is_file() => {
+                return Some(format!(
+                    "requires browser control: --browser-executable {} is not a file",
+                    executable.display()
+                ))
+            }
+            Some(_) => {}
+        }
     }
     None
 }
@@ -321,16 +349,45 @@ async fn drive(
     let max_steps = task
         .max_steps
         .map_or(options.max_steps, |own| own.min(options.max_steps));
+    let needs_browser = task.requires.iter().any(|req| req == "browser");
+    let mut mac_rules = defaults.mac_rules.clone();
+    if needs_browser {
+        // The default policy lets no profile use the browser; a browser task
+        // switches it on for the task's own profile only.
+        mac_rules.extend(kernel::browser::mac_allow_rules([task.profile.as_str()]));
+    }
     let kernel = Arc::new(rig_try!(
         AgentKernelImpl::with_context_manager(
             context,
             &rig_budgets(max_steps),
             defaults.mac_enforcing,
-            &defaults.mac_rules,
+            &mac_rules,
         ),
         "kernel boot"
     ));
     let runtime = kernel.start_runtime();
+    // The fixture site lives as long as the task; the browser may reach
+    // nothing else.
+    let _site = if needs_browser {
+        let site = rig_try!(
+            super::browser_site::FixtureSite::start(super::browser_site::FIXTURE_PORT).await,
+            "browser fixture site"
+        );
+        kernel.configure_browser(kernel::browser::BrowserSettings {
+            enabled: true,
+            executable: options.browser_executable.clone(),
+            allowed_hosts: vec!["127.0.0.1".into()],
+            allowed_ports: vec![super::browser_site::FIXTURE_PORT],
+            // Chromium cannot create its own sandbox as root.
+            no_sandbox: running_as_root(),
+            ..kernel::browser::BrowserSettings::default()
+        });
+        #[cfg(feature = "browser")]
+        kernel.install_browser_driver(Arc::new(resources::cdp::ChromiumDriver::new()));
+        Some(site)
+    } else {
+        None
+    };
 
     let adapter = match options.api_style {
         ApiStyle::OpenAiChat => VllmAdapter::new(options.api_key.clone())

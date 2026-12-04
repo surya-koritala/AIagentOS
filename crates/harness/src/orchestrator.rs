@@ -24,7 +24,8 @@ use tokio::sync::mpsc::UnboundedSender;
 use crate::config::{AutoApprove, HarnessConfig};
 use crate::docs::{
     Brief, Check, CheckKind, CheckStatus, DecisionKind, DoneContract, Finding, Findings,
-    OpenQuestion, Plan, PlanStep, QuestionStatus, SessionDoc, SessionFile, StepKind, StepStatus,
+    OpenQuestion, Plan, PlanStep, PlannedCall, QuestionStatus, SessionDoc, SessionFile, StepKind,
+    StepStatus,
 };
 use crate::port::{AgentId, KernelPort, PortError};
 use crate::prompts;
@@ -168,6 +169,11 @@ struct RawStep {
     depends_on: Vec<String>,
     #[serde(default)]
     changing: bool,
+    /// Exact calls needing approval that the step will make, listed for
+    /// approval with the plan. Read leniently: an entry that is not a
+    /// usable call is dropped, not an error.
+    #[serde(default, alias = "approved_calls")]
+    calls: Vec<serde_json::Value>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -457,6 +463,73 @@ impl PhaseReply for ReportReply {
     }
 }
 
+/// Most calls one step may list for approval with the plan.
+const MAX_PLANNED_CALLS: usize = 10;
+/// Most uses one listed call may carry.
+const MAX_PLANNED_USES: u32 = 10;
+
+/// The calls a step listed that a plan approval can answer: a known tool the
+/// step is offered whose declaration needs a user's approval, with a JSON
+/// object of arguments (given as an object or as JSON text). Anything else is
+/// dropped; the call would then be asked for as usual.
+fn planned_calls(
+    raw: Vec<serde_json::Value>,
+    tools: &[String],
+    policy: impl Fn(&str) -> Option<kernel::tools::ApprovalPolicy>,
+) -> Vec<PlannedCall> {
+    let mut calls: Vec<PlannedCall> = Vec::new();
+    for entry in raw {
+        let Some(tool) = entry
+            .get("tool")
+            .and_then(|tool| tool.as_str())
+            .map(str::trim)
+            .filter(|tool| !tool.is_empty())
+        else {
+            continue;
+        };
+        if !tools.iter().any(|offered| offered == tool)
+            || policy(tool) != Some(kernel::tools::ApprovalPolicy::User)
+        {
+            continue;
+        }
+        let arguments = match entry.get("arguments") {
+            Some(serde_json::Value::String(text)) => {
+                match serde_json::from_str::<serde_json::Value>(text) {
+                    Ok(value) => value,
+                    Err(_) => continue,
+                }
+            }
+            Some(value) => value.clone(),
+            None => continue,
+        };
+        if !arguments.is_object() {
+            continue;
+        }
+        let uses = entry
+            .get("uses")
+            .and_then(|uses| uses.as_u64())
+            .map(|uses| u32::try_from(uses).unwrap_or(MAX_PLANNED_USES))
+            .unwrap_or(1)
+            .clamp(1, MAX_PLANNED_USES);
+        let call = PlannedCall {
+            tool: tool.to_string(),
+            arguments: crate::docs::canonical_arguments(&arguments),
+            uses,
+        };
+        if let Some(existing) = calls
+            .iter_mut()
+            .find(|existing| existing.matches(&call.tool, &call.arguments))
+        {
+            existing.uses = existing.uses.saturating_add(uses).min(MAX_PLANNED_USES);
+            continue;
+        }
+        if calls.len() < MAX_PLANNED_CALLS {
+            calls.push(call);
+        }
+    }
+    calls
+}
+
 fn clean(items: Vec<String>) -> Vec<String> {
     items
         .into_iter()
@@ -654,6 +727,7 @@ impl Orchestrator {
                     plan_version,
                     ..OrchestratorState::default()
                 };
+                self.shared.set_plan_calls(None);
                 self.shared.port.revoke_approval(self.shared.agent);
                 self.go(Phase::Triage).await?;
             }
@@ -690,6 +764,7 @@ impl Orchestrator {
                 self.state.feedback = Some(feedback);
                 self.state.approval_request = None;
                 self.state.approved = None;
+                self.shared.set_plan_calls(None);
                 self.shared.port.revoke_approval(self.shared.agent);
                 // What the user asked for may change what "done" means (a
                 // different name, a file left alone), so the contract is
@@ -709,6 +784,7 @@ impl Orchestrator {
                         "rejected; nothing was changed",
                     )
                     .await?;
+                self.shared.set_plan_calls(None);
                 self.shared.port.revoke_approval(self.shared.agent);
                 if let Some(mut plan) = self.shared.workspace.read::<Plan>()? {
                     for step in &mut plan.steps {
@@ -1232,6 +1308,10 @@ impl Orchestrator {
             .map(|name| {
                 if self.shared.port.tool_is_read_only(name) == Some(true) {
                     format!("- {name} (read-only)\n")
+                } else if self.shared.port.tool_approval_policy(name)
+                    == Some(kernel::tools::ApprovalPolicy::User)
+                {
+                    format!("- {name} (each call needs approval)\n")
                 } else {
                     format!("- {name}\n")
                 }
@@ -1279,6 +1359,15 @@ impl Orchestrator {
                 .into_iter()
                 .filter(|tool| plannable.contains(tool))
                 .collect();
+            // Calls listed for approval with the plan: only a changing step
+            // waits for that approval, so only a changing step lists any.
+            let approved_calls = if changing {
+                planned_calls(raw.calls, &tools, |tool| {
+                    self.shared.port.tool_approval_policy(tool)
+                })
+            } else {
+                Vec::new()
+            };
             // Only earlier steps can be depended on, which rules out cycles.
             let depends_on = clean(raw.depends_on)
                 .into_iter()
@@ -1297,6 +1386,7 @@ impl Orchestrator {
                 tools,
                 depends_on,
                 status: StepStatus::Pending,
+                approved_calls,
             });
         }
         if steps.is_empty() {
@@ -1324,6 +1414,7 @@ impl Orchestrator {
         self.state.feedback = None;
         self.state.approved = None;
         self.state.approval_request = None;
+        self.shared.set_plan_calls(None);
         self.write(&plan).await?;
         // A new plan version: the kernel drops any approval of the old one.
         self.shared.port.record_plan(
@@ -1412,6 +1503,7 @@ impl Orchestrator {
                     self.write(&plan).await?;
                 }
                 self.state.approved = None;
+                self.shared.set_plan_calls(None);
                 self.shared.port.revoke_approval(self.shared.agent);
                 self.request_approval(&plan).await?;
                 return self.go(Phase::AwaitApproval).await;
@@ -1747,6 +1839,13 @@ impl Orchestrator {
             request.plan_version,
             &request.digest,
         )?;
+        // Calls the plan lists are answered from this approval only when a
+        // person gave it: configuration never approves plan text.
+        self.shared.set_plan_calls(if automatic {
+            None
+        } else {
+            Some(crate::subagent::PlanCalls::new(&plan, &request.digest))
+        });
         self.state.approved = Some((request.plan_version, request.digest.clone()));
         self.state.ever_approved = true;
         self.state.approval_request = None;
@@ -1872,6 +1971,7 @@ impl Orchestrator {
             "An independent verification found that the work does not meet the done-contract. {why}\nFailing checks:\n{}",
             Self::failing_text(&failing)
         ));
+        self.shared.set_plan_calls(None);
         self.shared.port.revoke_approval(self.shared.agent);
         self.state.approved = None;
         self.state.approval_request = None;
@@ -1897,6 +1997,7 @@ impl Orchestrator {
             // The approval lapsed (a restart or a revocation). Repair changes
             // state, so it re-enters the approval rules.
             self.state.approved = None;
+            self.shared.set_plan_calls(None);
             self.shared.port.revoke_approval(self.shared.agent);
             self.request_approval(&plan).await?;
             self.go(Phase::AwaitApproval).await?;
@@ -1939,6 +2040,7 @@ impl Orchestrator {
             // open a conversation with the user.
             may_escalate: false,
             tools: None,
+            plan_step: false,
         };
         let result = if inline {
             match self.shared.main_turn(&task.prompt, &step_id).await {
@@ -2349,6 +2451,7 @@ impl Orchestrator {
         checks: Vec<CheckResult>,
     ) -> Result<(), OrchestratorError> {
         // The approval ends with the run.
+        self.shared.set_plan_calls(None);
         self.shared.port.revoke_approval(self.shared.agent);
         self.state.approved = None;
         self.state.approval_request = None;

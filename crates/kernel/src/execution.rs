@@ -206,6 +206,10 @@ pub struct ToolCallReceipt {
     /// resource policy behind it, reported a failure: the error it gave.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<String>,
+    /// Where the approval this call consumed came from, when it was not
+    /// asked of a person for this call (an approved plan that listed it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_source: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -720,6 +724,9 @@ pub struct AgentExecutor {
     /// Decisions supplied for tool calls that paused for approval, keyed by
     /// tool call id. A call listed here is never asked about again.
     approval_decisions: std::collections::HashMap<String, ToolApprovalDecision>,
+    /// Where the approval of a paused call came from, by call id, when it
+    /// was not asked of a person (see `ToolCallReceipt::approval_source`).
+    approval_sources: std::collections::HashMap<String, String>,
     /// Answers supplied for paused `ask_user` calls, keyed by tool call id.
     user_answers: std::collections::HashMap<String, String>,
     /// The question the current pause is waiting on, until the kernel takes it.
@@ -836,6 +843,7 @@ impl AgentExecutor {
             user_answers: std::collections::HashMap::new(),
             approval_interactive: false,
             approval_decisions: std::collections::HashMap::new(),
+            approval_sources: std::collections::HashMap::new(),
             pending_user_question: None,
             messages: vec![StandardMessage::system(&system_prompt)],
             cancel_token: CancellationToken::new(),
@@ -1441,6 +1449,13 @@ impl AgentExecutor {
     /// model as denied.
     pub fn set_approval_interactive(&mut self, interactive: bool) {
         self.approval_interactive = interactive;
+    }
+
+    /// Record where the approval of a paused call came from, for the
+    /// receipt of the call when it runs.
+    pub fn supply_approval_source(&mut self, call_id: &str, source: &str) {
+        self.approval_sources
+            .insert(call_id.to_string(), source.to_string());
     }
 
     /// Record the decision on a tool call that paused for approval. The call
@@ -2182,6 +2197,7 @@ impl AgentExecutor {
                         executed: false,
                         files_changed: Vec::new(),
                         failure: None,
+                        approval_source: None,
                     },
                 })
                 .await;
@@ -2278,6 +2294,11 @@ impl AgentExecutor {
                     executed,
                     files_changed,
                     failure,
+                    approval_source: if executed {
+                        self.approval_sources.get(&tool_call.id).cloned()
+                    } else {
+                        None
+                    },
                 },
             })
             .await;

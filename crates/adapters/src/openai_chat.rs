@@ -64,8 +64,22 @@ pub(crate) fn request(
         output.push(value);
     }
     flush(&mut deferred, &mut output);
+    if options.prompt_cache {
+        mark_cache_breakpoints(&mut output);
+    }
     let messages = output;
     let mut body = json!({"messages":messages});
+    if let Some(effort) = options.reasoning_effort {
+        match options.reasoning_parameter {
+            ReasoningEffortParameter::None => {}
+            ReasoningEffortParameter::Reasoning => {
+                body["reasoning"] = json!({"effort": effort.as_str()});
+            }
+            ReasoningEffortParameter::ReasoningEffort | ReasoningEffortParameter::Native => {
+                body["reasoning_effort"] = json!(effort.as_str());
+            }
+        }
+    }
     if let Some(model) = model {
         body["model"] = json!(model);
     }
@@ -81,6 +95,43 @@ pub(crate) fn request(
             .collect::<Vec<_>>());
     }
     body
+}
+
+/// Mark prompt-cache breakpoints for a provider that honours explicit
+/// `cache_control` parts: the end of the leading system message (the stable
+/// prefix: system prompt, project instructions and, behind it, the tool
+/// declarations) and the end of the latest user message (the conversation
+/// so far). A text content becomes a single text part to carry the marker.
+fn mark_cache_breakpoints(messages: &mut [Value]) {
+    fn mark(message: &mut Value) {
+        let content = &mut message["content"];
+        if let Some(text) = content.as_str() {
+            if text.is_empty() {
+                return;
+            }
+            *content = json!([{"type": "text", "text": text}]);
+        }
+        if let Some(last) = content
+            .as_array_mut()
+            .and_then(|parts| parts.iter_mut().rev().find(|part| part["type"] == "text"))
+        {
+            last["cache_control"] = json!({"type": "ephemeral"});
+        }
+    }
+    if let Some(first) = messages
+        .first_mut()
+        .filter(|first| first["role"] == "system")
+    {
+        mark(first);
+    }
+    if let Some(last_user) = messages
+        .iter_mut()
+        .skip(1)
+        .rev()
+        .find(|message| message["role"] == "user")
+    {
+        mark(last_user);
+    }
 }
 
 /// A tool-free request whose reply is held to a JSON schema.
@@ -188,6 +239,17 @@ fn invalid(detail: &str) -> ConnectorError {
     ConnectorError::ProtocolError(format!("chat completion {detail}"))
 }
 
+/// Prompt tokens written to the provider's cache, from either of the fields
+/// gateways use for it.
+pub(crate) fn cache_write_tokens(usage: &Value) -> u32 {
+    crate::json_usage_u32(
+        usage["prompt_tokens_details"]
+            .get("cache_write_tokens")
+            .or_else(|| usage.get("cache_creation_input_tokens"))
+            .unwrap_or(&Value::Null),
+    )
+}
+
 pub(crate) fn parse(value: &Value, provider: &str) -> Result<LlmResponse, ConnectorError> {
     let choice = &value["choices"][0];
     if let Some(error) = crate::content_filter_error(provider, choice["finish_reason"].as_str()) {
@@ -262,7 +324,9 @@ pub(crate) fn parse(value: &Value, provider: &str) -> Result<LlmResponse, Connec
                 .unwrap_or(&Value::Null),
         ),
         provider_reported: reported,
-    };
+        cache_write_tokens: 0,
+    }
+    .with_cache_write(cache_write_tokens(usage_value));
     Ok(LlmResponse {
         tokens_used: if reported {
             crate::json_usage_u32(&usage_value["total_tokens"]).max(usage.total())

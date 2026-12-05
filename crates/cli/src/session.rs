@@ -45,7 +45,7 @@ pub fn headless_prompt(args: &[String], piped: Option<&str>) -> Option<String> {
                 command = args.get(index + 1).cloned();
                 index += 1;
             }
-            "--conversation" | "--output" => index += 1,
+            "--conversation" | "--output" | "--reasoning-effort" => index += 1,
             "--" => {
                 if positional.is_none() {
                     positional = args.get(index + 1).cloned();
@@ -80,6 +80,36 @@ pub fn workspace_sandbox(
         defaults.workspace_dir = directory;
     }
     defaults
+}
+
+/// Load the project instruction files for an agent working in
+/// `working_dir` into every agent's system prompt, and say which were used:
+/// one line for the terminal per file, or one line saying none were (or that
+/// loading is off). The lines never contain file text.
+pub async fn load_project_instructions(
+    kernel: &kernel::AgentKernelImpl,
+    enabled: bool,
+    working_dir: Option<&std::path::Path>,
+    max_bytes: usize,
+) -> Vec<String> {
+    if !enabled {
+        kernel.set_project_instructions(None).await;
+        return vec!["Project instructions: off".into()];
+    }
+    let Some(working_dir) = working_dir else {
+        return vec!["Project instructions: none (no working directory)".into()];
+    };
+    match harness::instructions::load(working_dir, max_bytes) {
+        Some(instructions) => {
+            let lines = harness::instructions::describe(&instructions)
+                .into_iter()
+                .map(|file| format!("Project instructions: {file}"))
+                .collect();
+            kernel.set_project_instructions(Some(instructions)).await;
+            lines
+        }
+        None => vec!["Project instructions: none found".into()],
+    }
 }
 
 /// Reads one line for a prompt; `None` at end of input.

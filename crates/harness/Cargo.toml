@@ -22,6 +22,7 @@ chrono = { workspace = true }
 ring = { workspace = true }
 regex = { workspace = true }
 futures = "0.3"
+tracing = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }

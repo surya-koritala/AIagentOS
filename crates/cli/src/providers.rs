@@ -39,6 +39,99 @@ pub fn register_providers(kernel: &AgentKernelImpl, config: &Config) {
     }
 }
 
+/// Register the smaller model named by `[models] auxiliary` as provider
+/// [`AUXILIARY_PROVIDER_ID`](kernel::config::AUXILIARY_PROVIDER_ID): the
+/// configured provider, its endpoint and key, serving that model. The
+/// kernel then serves budget-stop summaries from it, and the orchestrator
+/// its triage. A no-op without an auxiliary model or when the provider
+/// cannot be built; the main model then serves everything.
+pub fn register_auxiliary_model(kernel: &AgentKernelImpl, config: &Config) {
+    let Some(model) = config.models.auxiliary() else {
+        return;
+    };
+    let mut auxiliary = config.clone();
+    auxiliary.default_model = model.to_string();
+    // The main model's capability overrides describe the main model.
+    auxiliary.provider.capabilities = kernel::connector::CapabilityOverrides::default();
+    let Some(adapter) = provider_from_config(&auxiliary) else {
+        tracing::warn!(
+            provider = %config.llm_provider,
+            "the auxiliary model could not be set up; the main model serves everything"
+        );
+        return;
+    };
+    let id: kernel::ProviderId = kernel::config::AUXILIARY_PROVIDER_ID.to_string();
+    kernel
+        .connector
+        .set_tool_settings(&id, config.provider.tool_settings());
+    if kernel
+        .register_provider(Arc::new(AuxiliaryAdapter {
+            id: id.clone(),
+            inner: adapter,
+        }))
+        .is_ok()
+    {
+        kernel.set_auxiliary_provider(Some(id));
+    }
+}
+
+/// The configured provider registered under another id, so a second model
+/// of it can be selected by provider id.
+struct AuxiliaryAdapter {
+    id: kernel::ProviderId,
+    inner: Arc<dyn LlmProviderAdapter>,
+}
+
+#[async_trait::async_trait]
+impl LlmProviderAdapter for AuxiliaryAdapter {
+    fn id(&self) -> &kernel::ProviderId {
+        &self.id
+    }
+    fn name(&self) -> &str {
+        self.inner.name()
+    }
+    fn provider_type(&self) -> kernel::connector::ProviderType {
+        self.inner.provider_type()
+    }
+    async fn is_available(&self) -> bool {
+        self.inner.is_available().await
+    }
+    async fn create_session(
+        &self,
+    ) -> Result<Box<dyn kernel::connector::LlmSession>, kernel::ConnectorError> {
+        self.inner.create_session().await
+    }
+    fn max_provider_attempts(&self) -> u32 {
+        self.inner.max_provider_attempts()
+    }
+    fn capabilities(&self) -> kernel::connector::ProviderCapabilities {
+        self.inner.capabilities()
+    }
+    async fn list_models(
+        &self,
+    ) -> Result<Vec<kernel::connector::ModelInfo>, kernel::ConnectorError> {
+        self.inner.list_models().await
+    }
+    async fn unavailability_hint(&self) -> Option<String> {
+        self.inner.unavailability_hint().await
+    }
+    fn sends_image_attachments(&self) -> bool {
+        self.inner.sends_image_attachments()
+    }
+    async fn model_info(&self, model_id: &str) -> kernel::connector::ModelInfo {
+        self.inner.model_info(model_id).await
+    }
+    fn translate_to_provider(&self, msg: &kernel::connector::StandardMessage) -> serde_json::Value {
+        self.inner.translate_to_provider(msg)
+    }
+    fn translate_from_provider(
+        &self,
+        value: &serde_json::Value,
+    ) -> Option<kernel::connector::StandardMessage> {
+        self.inner.translate_from_provider(value)
+    }
+}
+
 /// Wire desktop control into a kernel built from `config`: the launcher of
 /// the separate helper process (the only driver the kernel talks to, and
 /// what the kill switch kills) and the vision model behind `ui_locate`.

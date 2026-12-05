@@ -11,6 +11,17 @@ permissions:
   contents: read
   checks: write
 
+# Most Linux jobs and the macOS jobs run on Namespace runners (namespace.so).
+# The Linux Rust test and coverage jobs and all Windows jobs stay on GitHub's
+# hosted runners (see the comments on those jobs).
+#
+# A new push to a pull request cancels that pull request's older CI run, so
+# stale runs do not hold runners. Pushes to main and workflow_call runs get a
+# unique group and are never cancelled.
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
@@ -19,9 +30,26 @@ env:
   CARGO_INCREMENTAL: 0
 
 jobs:
+  changes:
+    name: Classify changed files
+    runs-on: nscloud-ubuntu-24.04-amd64-4x16
+    outputs:
+      docs_only: ${{ steps.classify.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Is this pull request documentation only?
+        id: classify
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: bash scripts/ci_docs_only.sh
+
   quality:
     name: Blocking Rust quality and contract checks
-    runs-on: ubuntu-latest
+    runs-on: nscloud-ubuntu-24.04-amd64-4x16
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772
@@ -69,7 +97,7 @@ jobs:
 
   capability-governance:
     name: Capability qualification ownership
-    runs-on: ubuntu-latest
+    runs-on: nscloud-ubuntu-24.04-amd64-4x16
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Below-production retained capabilities have open qualification work
@@ -126,30 +154,60 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+    # The matrix keeps GitHub's runner names as its labels. macOS runs on a
+    # Namespace machine. Linux stays on GitHub's runner: Namespace's Linux VMs
+    # refuse pivot_root, so bubblewrap cannot start there and the process
+    # sandbox tests would lose their real evidence. Windows stays on GitHub.
+    runs-on: ${{ matrix.os == 'macos-latest' && 'nscloud-macos-sequoia-arm64-6x14' || matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      # A documentation-only pull request runs the suite on Linux only: the
+      # doc contracts it checks do not depend on the platform. The check is
+      # a step of this job, not a separate job, so nothing upstream can skip
+      # the platform matrix.
+      - name: Is this pull request documentation only?
+        id: classify
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: bash scripts/ci_docs_only.sh
       - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772
+        if: steps.classify.outputs.docs_only != 'true' || matrix.os == 'ubuntu-latest'
         with:
           toolchain: 1.97.1
       - uses: Swatinem/rust-cache@f0d9c3887740aee45f6153b24b3a6b815192ec16 # v2
+        if: steps.classify.outputs.docs_only != 'true' || matrix.os == 'ubuntu-latest'
         with:
           # Restore always; only main writes. Otherwise every PR job mints a
           # new ~1 GB key and evicts main's warm cache from the 10 GiB budget.
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # The process sandbox tests need bubblewrap; install it explicitly rather
+      # than rely on the runner image.
+      - name: Install Linux sandbox prerequisites
+        if: matrix.os == 'ubuntu-latest'
+        run: sudo apt-get update && sudo apt-get install -y bubblewrap
       - name: Gemini governed history and restart fixtures
+        if: steps.classify.outputs.docs_only != 'true' || matrix.os == 'ubuntu-latest'
         run: cargo test -p integration-tests gemini_history --locked -- --nocapture
       - name: Deterministic unit and integration tests
+        if: steps.classify.outputs.docs_only != 'true' || matrix.os == 'ubuntu-latest'
         run: cargo test --workspace --exclude tauri-app --locked
 
   desktop-platforms:
     name: Desktop Rust warnings (${{ matrix.os }})
-    needs: frontend
+    needs: [changes, frontend]
+    if: needs.changes.outputs.docs_only != 'true'
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+    # The matrix keeps GitHub's runner names as its labels; Linux and macOS
+    # jobs run on Namespace machines, Windows on GitHub's hosted runner.
+    runs-on: ${{ matrix.os == 'ubuntu-latest' && 'nscloud-ubuntu-24.04-amd64-4x16' || matrix.os == 'macos-latest' && 'nscloud-macos-sequoia-arm64-6x14' || matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772
@@ -161,13 +219,32 @@ jobs:
         run: >-
           sudo apt-get update && sudo apt-get install -y
           libgtk-3-dev libwebkit2gtk-4.1-dev
-          libayatana-appindicator3-dev librsvg2-dev gnome-keyring
+          libayatana-appindicator3-dev librsvg2-dev gnome-keyring dbus-x11
       - name: Start disposable Linux Secret Service
         if: runner.os == 'Linux'
         shell: bash
-        run: >-
-          gnome-keyring-daemon --components=secrets --daemonize --unlock
-          <<< 'starlings-ci-disposable-keyring'
+        run: |
+          # The Secret Service needs a D-Bus session bus. Start one when the
+          # runner has none (Namespace images do not) and keep it for later steps.
+          if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
+            eval "$(dbus-launch --sh-syntax)"
+            echo "DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS" >> "$GITHUB_ENV"
+          fi
+          gnome-keyring-daemon --components=secrets --daemonize --unlock \
+            <<< 'starlings-ci-disposable-keyring'
+      - name: Create a disposable unlocked macOS keychain
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          # Headless runners (Namespace's macOS VMs) have no unlocked login
+          # keychain, so the native credential-store test gets Unavailable.
+          # Make a throwaway keychain the default for this job only.
+          keychain="$RUNNER_TEMP/starlings-ci.keychain-db"
+          security create-keychain -p starlings-ci "$keychain"
+          security set-keychain-settings "$keychain"
+          security unlock-keychain -p starlings-ci "$keychain"
+          security list-keychains -d user -s "$keychain"
+          security default-keychain -d user -s "$keychain"
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: tauri-ui-dist
@@ -189,7 +266,9 @@ jobs:
 
   frontend:
     name: Frontend build and vulnerability gate
-    runs-on: ubuntu-latest
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
+    runs-on: nscloud-ubuntu-24.04-amd64-4x16
     defaults:
       run:
         working-directory: crates/tauri-app/ui
@@ -220,7 +299,7 @@ jobs:
 
   rust-supply-chain:
     name: Rust advisory, license, and source policy
-    runs-on: ubuntu-latest
+    runs-on: nscloud-ubuntu-24.04-amd64-4x16
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2
@@ -230,6 +309,10 @@ jobs:
 
   coverage:
     name: Coverage floor
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
+    # GitHub's runner: coverage includes the bubblewrap sandbox tests, which
+    # cannot run on Namespace's Linux VMs (pivot_root is refused).
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -245,6 +328,8 @@ jobs:
           # Restore always; only main writes. Otherwise every PR job mints a
           # new ~1 GB key and evicts main's warm cache from the 10 GiB budget.
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Install Linux sandbox prerequisites
+        run: sudo apt-get update && sudo apt-get install -y bubblewrap
       - name: Enforce workspace line coverage floor
         run: >-
           cargo llvm-cov --workspace --exclude tauri-app --all-targets --locked
@@ -258,7 +343,9 @@ jobs:
 
   memory-qualification:
     name: Memory recall and scale qualification
-    runs-on: ubuntu-latest
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
+    runs-on: nscloud-ubuntu-24.04-amd64-4x16
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772
@@ -281,7 +368,9 @@ jobs:
 
   container-smoke:
     name: Container startup, health, persistence, backups, and non-root
-    runs-on: ubuntu-latest
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
+    runs-on: nscloud-ubuntu-24.04-amd64-4x16
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Build image
@@ -376,6 +465,7 @@ jobs:
     name: Required release gates
     if: always()
     needs:
+      - changes
       - quality
       - capability-governance
       - rust-platforms
@@ -385,10 +475,20 @@ jobs:
       - coverage
       - memory-qualification
       - container-smoke
-    runs-on: ubuntu-latest
+    runs-on: nscloud-ubuntu-24.04-amd64-4x16
     steps:
       - name: Reject any failed or skipped gate
         env:
           NEEDS_JSON: ${{ toJson(needs) }}
+          DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
         run: |
-          test "$(jq -r '[.[] | .result == "success"] | all' <<< "$NEEDS_JSON")" = "true"
+          # A documentation-only pull request may skip the desktop, frontend,
+          # coverage, memory and container gates, and nothing else.
+          if [ "$DOCS_ONLY" = true ]; then
+            skippable='["desktop-platforms","frontend","coverage","memory-qualification","container-smoke"]'
+          else
+            skippable='[]'
+          fi
+          test "$(jq -r --argjson skippable "$skippable" \
+            'to_entries | map(.value.result == "success" or (.value.result == "skipped" and (.key as $k | $skippable | index($k)))) | all' \
+            <<< "$NEEDS_JSON")" = "true"

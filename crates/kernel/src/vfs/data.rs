@@ -193,6 +193,60 @@ pub(crate) fn validated_key(key: &str) -> Result<(), ResourceError> {
     }
     Ok(())
 }
+/// Bytes of a context spill returned by one `kv_get` page.
+pub const CONTEXT_SPILL_PAGE_BYTES: usize = 4096;
+
+impl MemoryResourceProvider {
+    /// One page of the agent's own context spill (or summary audit record),
+    /// digest-verified by the store. A spill that holds tool output or any
+    /// untrusted marker is labelled
+    /// [`UNTRUSTED_CONTEXT_CONTENT`](crate::execution::UNTRUSTED_CONTEXT_CONTENT),
+    /// so paging it back in taints the turn like the original content did.
+    fn read_context_spill(
+        &self,
+        agent: uuid::Uuid,
+        key: &str,
+        parameters: &Value,
+    ) -> Result<Value, ResourceError> {
+        let offset = match parameters.get("offset") {
+            None | Some(Value::Null) => 0usize,
+            Some(value) => value
+                .as_u64()
+                .and_then(|offset| usize::try_from(offset).ok())
+                .ok_or_else(|| failed("parameter `offset` must be a non-negative integer"))?,
+        };
+        let value = self
+            .context
+            .kv_get(agent, key)
+            .map_err(|error| failed(&error.to_string()))?
+            .ok_or_else(|| failed("no such context spill"))?;
+        if offset > value.len() {
+            return Err(failed("parameter `offset` is past the end of the spill"));
+        }
+        let mut start = offset;
+        while start > 0 && !value.is_char_boundary(start) {
+            start -= 1;
+        }
+        let mut end = (start + CONTEXT_SPILL_PAGE_BYTES).min(value.len());
+        while end < value.len() && !value.is_char_boundary(end) {
+            end -= 1;
+        }
+        let untrusted = value.contains("\"role\":\"tool\"")
+            || crate::execution::text_carries_untrusted_marker(&value);
+        let mut page = json!({
+            "key": key,
+            "offset": start,
+            "total_bytes": value.len(),
+            "text": &value[start..end],
+            "next_offset": (end < value.len()).then_some(end),
+        });
+        if untrusted {
+            page["trust"] = Value::String(crate::execution::UNTRUSTED_CONTEXT_CONTENT.into());
+        }
+        Ok(page)
+    }
+}
+
 #[async_trait::async_trait]
 impl ResourceProvider for MemoryResourceProvider {
     fn resource_type(&self) -> ResourceType {
@@ -256,7 +310,8 @@ impl ResourceProvider for MemoryResourceProvider {
             "retract" => &["agent", "id", "reason"],
             "list" => &["agent", "kind", "scope"],
             "confirm" => &["agent", "id"],
-            "kv_get" | "kv_stat" => &["agent", "key"],
+            "kv_get" => &["agent", "key", "offset"],
+            "kv_stat" => &["agent", "key"],
             "kv_put" => &["agent", "key", "value"],
             "stat" | "kv_list" | "kv_dir_stat" | "todo_read" => &["agent"],
             "todo_write" => &["agent", "items"],
@@ -270,6 +325,17 @@ impl ResourceProvider for MemoryResourceProvider {
             .is_none_or(|object| object.keys().any(|key| !allowed.contains(&key.as_str())))
         {
             return Err(failed("unexpected memory parameter"));
+        }
+        // The agent's own context spills are readable, never writable: this is
+        // how it pages back the exact text a spill reference or a summary names.
+        if operation == "kv_get" {
+            let key = text(parameters, "key", MAX_KV_KEY_BYTES)?;
+            if key.starts_with("context_spill:") {
+                return self.read_context_spill(agent, key, parameters);
+            }
+            if parameters.get("offset").is_some() {
+                return Err(failed("`offset` applies only to context_spill: keys"));
+            }
         }
         let key = if operation.starts_with("kv_") && !matches!(operation, "kv_list" | "kv_dir_stat")
         {

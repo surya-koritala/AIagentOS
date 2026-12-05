@@ -63,7 +63,7 @@ UPDATE_TOOL_DOCS=1 cargo test -p starlings-kernel --lib tool_reference_doc
 | `http_get` | Make an HTTP GET request to a URL | net | CAP_NET_ACCESS | none | yes | no |
 | `ipc_stat` | Inspect your local mailbox depth and capacity | ipc | none | none | yes | no |
 | `kv_directory_stat` | Access your agent-owned persistent data using kv_dir_stat | read | none | none | yes | no |
-| `kv_get` | Access your agent-owned persistent data using kv_get | read | none | none | yes | no |
+| `kv_get` | Read a value from your key-value store | read | none | none | yes | no |
 | `kv_list` | Access your agent-owned persistent data using kv_list | read | none | none | yes | no |
 | `kv_put` | Access your agent-owned persistent data using kv_put | write | CAP_FILE_WRITE | none | no | no |
 | `kv_stat` | Access your agent-owned persistent data using kv_stat | read | none | none | yes | no |

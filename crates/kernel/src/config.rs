@@ -1136,13 +1136,19 @@ pub struct Config {
     /// Max characters to return from browse_url (default 16000).
     #[serde(default = "default_max_browse_chars")]
     pub max_browse_chars: usize,
-    /// Search endpoint for the `web_search` tool: any SearXNG-compatible JSON
-    /// API (`GET <url>?q=<query>&format=json`), or a URL template containing
-    /// `{query}`. Unset (the default) leaves `web_search` unconfigured; no
-    /// search vendor is built in. The endpoint's host must also be in the
-    /// agent's sandbox network allowlist.
+    /// Older shorthand for `[web_search] provider = "searxng"`: any
+    /// SearXNG-compatible JSON API (`GET <url>?q=<query>&format=json`), or a
+    /// URL template containing `{query}`. Still honoured; setting it together
+    /// with `[web_search]` is a boot error. The endpoint's host must also be
+    /// in the agent's sandbox network allowlist.
     #[serde(default)]
     pub web_search_url: Option<String>,
+    /// Search provider for the `web_search` tool (`[web_search]` table:
+    /// `provider`, `endpoint`, `api_key_env`, `max_results`, `timeout_secs`).
+    /// Unset (the default) leaves `web_search` unconfigured; no provider is
+    /// the default. See `docs/TOOLS.md`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_search: Option<crate::web::WebSearchSettings>,
     /// Browser use (`browser_*` tools): off unless enabled here, with the
     /// executable path and the domain policy. See `docs/COMPUTER_CONTROL.md`.
     #[serde(default)]
@@ -1585,6 +1591,7 @@ impl Default for Config {
             azure_api_version: None,
             max_browse_chars: default_max_browse_chars(),
             web_search_url: None,
+            web_search: None,
             browser: crate::browser::BrowserSettings::default(),
             desktop: crate::desktop::DesktopSettings::default(),
             permission_profile: default_permission_profile(),

@@ -498,3 +498,36 @@ async fn a_change_made_through_the_hub_is_checkpointed_and_undone() {
         .unwrap();
     assert!(!session.workspace.join("draft.txt").exists());
 }
+
+#[test]
+fn compact_command_parses_an_optional_focus() {
+    use starlings_cli::session::parse_compact;
+    assert_eq!(parse_compact("/compact"), Some(None));
+    assert_eq!(
+        parse_compact("/compact  the schema "),
+        Some(Some("the schema".into()))
+    );
+    assert_eq!(parse_compact("/compaction"), None);
+    assert_eq!(parse_compact("compact"), None);
+}
+
+#[tokio::test]
+async fn compact_command_summarises_older_turns_through_the_hub() {
+    use starlings_cli::session::run_compact;
+    let session = session(HarnessConfig::default()).await;
+    assert!(
+        run_compact(&session.hub, session.thread, None)
+            .await
+            .contains("nothing to compact"),
+        "a new thread has nothing to compact"
+    );
+    for turn in 0..3 {
+        headless(&session, &format!("question {turn}"), TurnMode::Direct).await;
+    }
+    let shown = run_compact(&session.hub, session.thread, Some("the note".into())).await;
+    assert!(shown.contains("summarised"), "{shown}");
+    assert!(shown.contains("exact text: context_spill:"), "{shown}");
+    // The next turn runs on the compacted conversation.
+    let (report, _) = headless(&session, "question 3", TurnMode::Direct).await;
+    assert_eq!(report.outcome.stop_reason, StopReason::Completed);
+}

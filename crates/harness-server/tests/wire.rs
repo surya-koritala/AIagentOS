@@ -1496,3 +1496,41 @@ async fn a_headless_orchestrated_turn_refuses_a_sub_agents_call_without_asking()
         "{items:#?}"
     );
 }
+
+// ─── Manual compaction ──────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn only_a_writer_in_the_tenant_may_compact_a_thread() {
+    let world = tenancy(deleting_script).await;
+    let thread = world.owner_thread().await;
+    let thread_id = thread.thread_id().to_string();
+
+    // A read-only credential may look at the thread but not rewrite its
+    // context.
+    let mut reader = world.server.connect_as(&world.reader, "reader").await;
+    let error = reader.thread_compact(&thread_id, None).await.unwrap_err();
+    assert_eq!(
+        wire_code(&error),
+        Some(WireErrorCode::AuthorizationDenied),
+        "{error}"
+    );
+
+    // Another tenant cannot reach it at all.
+    let mut outsider = world.server.connect_as(&world.outsider, "outsider").await;
+    let error = outsider
+        .thread_compact(&thread_id, Some("anything".into()))
+        .await
+        .unwrap_err();
+    assert!(wire_code(&error).is_some(), "{error}");
+
+    // The owner may; a new thread has nothing older than its newest
+    // exchange, so nothing is paged out.
+    let mut owner = world.server.connect_as(&world.owner, "owner").await;
+    let report = owner.thread_compact(&thread_id, None).await.unwrap();
+    assert_eq!(
+        report.outcome,
+        kernel::execution::CompactionOutcome::Nothing
+    );
+    assert!(report.manual);
+    assert!(report.spill_key.is_none());
+}

@@ -1061,6 +1061,14 @@ pub enum Syscall {
         #[serde(default)]
         title: Option<String>,
     },
+    /// Compact a thread's conversation now, between turns: older messages
+    /// are spilled losslessly and summarised by the agent's model, optionally
+    /// with a focus. Refused while a turn is running.
+    ThreadCompact {
+        thread_id: String,
+        #[serde(default)]
+        focus: Option<String>,
+    },
     /// List the threads visible to the caller.
     ThreadList,
     /// Start a turn and stream its items on this connection until
@@ -1940,6 +1948,10 @@ pub enum SyscallReply {
     Threads {
         threads: Vec<crate::conversation::ThreadInfo>,
     },
+    /// What a `thread_compact` did.
+    ThreadCompacted {
+        report: crate::execution::CompactionReport,
+    },
     /// One sequenced item of a turn stream.
     TurnItem {
         thread_id: String,
@@ -2361,6 +2373,9 @@ fn syscall_policy(call: &Syscall) -> (AccessLevel, &'static str, Option<&str>) {
         Syscall::ThreadFork { thread_id, .. } => {
             (AccessLevel::User, "thread.fork", Some(thread_id))
         }
+        Syscall::ThreadCompact { thread_id, .. } => {
+            (AccessLevel::User, "thread.compact", Some(thread_id))
+        }
         Syscall::ThreadList => (AccessLevel::ReadOnly, "thread.list", None),
         Syscall::TurnStart { thread_id, .. } => (AccessLevel::User, "turn.start", Some(thread_id)),
         Syscall::TurnAttach { thread_id, .. } => {
@@ -2713,6 +2728,7 @@ fn starts_new_work(call: &Syscall) -> bool {
             | Syscall::SendMessageStream { .. }
             | Syscall::ThreadStart { .. }
             | Syscall::ThreadFork { .. }
+            | Syscall::ThreadCompact { .. }
             | Syscall::TurnStart { .. }
             | Syscall::CallTool { .. }
             | Syscall::VfsOpen { .. }
@@ -2781,6 +2797,7 @@ fn mutable_agent_target(call: &Syscall) -> Option<&str> {
             ..
         } => Some(agent_id),
         Syscall::ThreadFork { thread_id, .. }
+        | Syscall::ThreadCompact { thread_id, .. }
         | Syscall::TurnStart { thread_id, .. }
         | Syscall::TurnSteer { thread_id, .. }
         | Syscall::TurnInterrupt { thread_id, .. }
@@ -2798,6 +2815,7 @@ fn is_conversation_call(call: &Syscall) -> bool {
         Syscall::ThreadStart { .. }
             | Syscall::ThreadResume { .. }
             | Syscall::ThreadFork { .. }
+            | Syscall::ThreadCompact { .. }
             | Syscall::ThreadList
             | Syscall::TurnStart { .. }
             | Syscall::TurnAttach { .. }
@@ -6263,6 +6281,7 @@ async fn dispatch_scoped_inner_with_fence(
         call @ (Syscall::ThreadStart { .. }
         | Syscall::ThreadResume { .. }
         | Syscall::ThreadFork { .. }
+        | Syscall::ThreadCompact { .. }
         | Syscall::ThreadList
         | Syscall::TurnSteer { .. }
         | Syscall::TurnInterrupt { .. }
@@ -6371,6 +6390,14 @@ fn conversation_request(
             unfenced(&thread.to_string())?;
             ConversationRequest::ThreadFork { thread, title }
         }
+        Syscall::ThreadCompact { thread_id, focus } => {
+            if let Some(focus) = focus.as_deref() {
+                conversation_text("focus", focus, MAX_THREAD_TITLE_BYTES)?;
+            }
+            let thread = conversation_thread(&thread_id)?;
+            unfenced(&thread.to_string())?;
+            ConversationRequest::ThreadCompact { thread, focus }
+        }
         Syscall::ThreadList => ConversationRequest::ThreadList,
         Syscall::TurnSteer {
             thread_id,
@@ -6451,6 +6478,7 @@ async fn dispatch_conversation(
     match host.request(&conversation_caller(principal), request).await {
         Ok(ConversationResponse::Thread(thread)) => SyscallReply::Thread { thread },
         Ok(ConversationResponse::Threads(threads)) => SyscallReply::Threads { threads },
+        Ok(ConversationResponse::Compacted(report)) => SyscallReply::ThreadCompacted { report },
         Ok(ConversationResponse::Accepted { accepted }) => SyscallReply::TurnControl { accepted },
         Ok(ConversationResponse::Turn(turn)) => SyscallReply::TurnStatus { turn },
         Ok(ConversationResponse::Answered {
@@ -8241,6 +8269,7 @@ impl SyscallServer {
                                 | Syscall::ThreadStart { .. }
                                 | Syscall::ThreadResume { .. }
                                 | Syscall::ThreadFork { .. }
+                                | Syscall::ThreadCompact { .. }
                                 | Syscall::ThreadList
                                 | Syscall::TurnSteer { .. }
                                 | Syscall::TurnInterrupt { .. }
@@ -11450,6 +11479,10 @@ memory = ["remember this"]
             Syscall::ThreadFork {
                 thread_id: id.clone(),
                 title: None,
+            },
+            Syscall::ThreadCompact {
+                thread_id: id.clone(),
+                focus: None,
             },
             Syscall::TurnStart {
                 thread_id: id.clone(),

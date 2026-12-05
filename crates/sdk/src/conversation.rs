@@ -354,6 +354,26 @@ impl KernelClient {
         .await
     }
 
+    /// Compact a thread's conversation now, between turns: older messages
+    /// are spilled losslessly and summarised by the agent's model, with an
+    /// optional focus. Refused while a turn is running.
+    pub async fn thread_compact(
+        &mut self,
+        thread_id: impl Into<String>,
+        focus: Option<String>,
+    ) -> Result<kernel::execution::CompactionReport, SdkError> {
+        match self
+            .call(Syscall::ThreadCompact {
+                thread_id: thread_id.into(),
+                focus,
+            })
+            .await?
+        {
+            SyscallReply::ThreadCompacted { report } => Ok(report),
+            other => Err(unexpected("ThreadCompacted", &other)),
+        }
+    }
+
     /// List the threads visible to this connection.
     pub async fn thread_list(&mut self) -> Result<Vec<ThreadInfo>, SdkError> {
         match self.call(Syscall::ThreadList).await? {
@@ -710,6 +730,17 @@ impl ThreadClient {
             .thread_fork(self.info.thread_id.clone(), title)
             .await?;
         Ok(Self::new(info, control, stream))
+    }
+
+    /// Compact this thread's conversation now (see
+    /// [`KernelClient::thread_compact`]).
+    pub async fn compact(
+        &mut self,
+        focus: Option<String>,
+    ) -> Result<kernel::execution::CompactionReport, SdkError> {
+        self.control
+            .thread_compact(self.info.thread_id.clone(), focus)
+            .await
     }
 
     /// The thread as last described by the server.

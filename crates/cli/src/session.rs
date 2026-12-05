@@ -221,6 +221,66 @@ pub fn parse_tool_approval(line: &str) -> Option<bool> {
     }
 }
 
+fn compaction_line(
+    outcome: &str,
+    messages: usize,
+    untrusted: bool,
+    fallback_reason: Option<&str>,
+) -> String {
+    match outcome {
+        "summarized" => format!(
+            "  · context compacted: {messages} older message(s) summarised{}",
+            if untrusted { " (marked untrusted)" } else { "" }
+        ),
+        "nothing" => "  · nothing to compact".to_string(),
+        _ => format!(
+            "  · context compacted without a summary ({}); {messages} message(s) kept in the spill",
+            fallback_reason.unwrap_or("no reason given")
+        ),
+    }
+}
+
+/// Parse the REPL's `/compact [focus]`: `None` when `line` is not that
+/// command, otherwise the optional focus text.
+pub fn parse_compact(line: &str) -> Option<Option<String>> {
+    let rest = line.trim().strip_prefix("/compact")?;
+    if !(rest.is_empty() || rest.starts_with(char::is_whitespace)) {
+        return None;
+    }
+    let focus = rest.trim();
+    Some((!focus.is_empty()).then(|| focus.to_string()))
+}
+
+/// Run `/compact [focus]` on `thread` through the hub (`thread_compact`) and
+/// return the lines to show.
+pub async fn run_compact(hub: &ConversationHub, thread: AgentId, focus: Option<String>) -> String {
+    match hub.compact_thread(thread, focus).await {
+        Ok(report) => {
+            let outcome = match report.outcome {
+                kernel::execution::CompactionOutcome::Summarized => "summarized",
+                kernel::execution::CompactionOutcome::Fallback => "fallback",
+                kernel::execution::CompactionOutcome::Nothing => "nothing",
+            };
+            let mut text = compaction_line(
+                outcome,
+                report.messages,
+                report.untrusted,
+                report.fallback_reason.as_deref(),
+            )
+            .trim_start()
+            .to_string();
+            if let Some(key) = &report.spill_key {
+                text.push_str(&format!(
+                    "
+  exact text: {key}"
+                ));
+            }
+            text
+        }
+        Err(error) => format!("Compaction failed: {}", error.message),
+    }
+}
+
 /// One line of progress for an item, or `None` for items shown elsewhere
 /// (message text, reports, requests) or not at all.
 pub fn render_item(item: &TurnItem) -> Option<String> {
@@ -247,6 +307,13 @@ pub fn render_item(item: &TurnItem) -> Option<String> {
         TurnItem::ContextPressure {
             evicted_messages, ..
         } => format!("  · context pressure: {evicted_messages} older message(s) paged out"),
+        TurnItem::ContextCompacted {
+            outcome,
+            messages,
+            untrusted,
+            fallback_reason,
+            ..
+        } => compaction_line(outcome, *messages, *untrusted, fallback_reason.as_deref()),
         TurnItem::SteeringApplied { message } => format!("  · steering applied: {message}"),
         TurnItem::ModeChosen { mode, reason } => format!("Mode: {mode} — {reason}"),
         TurnItem::PhaseChanged { to, .. } => format!("· {to}"),

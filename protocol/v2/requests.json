@@ -762,6 +762,11 @@
     "title": null
   },
   {
+    "focus": null,
+    "op": "thread_compact",
+    "thread_id": "00000000-0000-0000-0000-000000000001"
+  },
+  {
     "op": "thread_list"
   },
   {

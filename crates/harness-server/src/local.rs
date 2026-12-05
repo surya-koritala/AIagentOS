@@ -150,6 +150,22 @@ impl ConversationHub {
         }
     }
 
+    /// Compact a thread's conversation now, optionally focusing the summary
+    /// (`thread_compact`; the CLI's `/compact`).
+    pub async fn compact_thread(
+        &self,
+        thread: AgentId,
+        focus: Option<String>,
+    ) -> Result<kernel::execution::CompactionReport, ConversationError> {
+        match self
+            .local(ConversationRequest::ThreadCompact { thread, focus })
+            .await?
+        {
+            ConversationResponse::Compacted(report) => Ok(report),
+            other => Err(unexpected(other)),
+        }
+    }
+
     /// Every thread.
     pub async fn threads(&self) -> Result<Vec<ThreadInfo>, ConversationError> {
         match self.local(ConversationRequest::ThreadList).await? {

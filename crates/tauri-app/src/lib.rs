@@ -1077,6 +1077,10 @@ pub fn surface_capabilities() -> starlings_sdk::parity::SurfaceCapabilities {
         Support::Partial("a turn's receipt id is returned to the UI; there is no list or verify view"),
     )
     .with_unbuilt(UnbuiltReasons::WAITING_ON_PROTOCOL)
+    .with(
+        Feature::Compaction,
+        Support::Pending("automatic compaction applies to its turns, but no desktop command calls `thread_compact` and no view shows compaction items"),
+    )
 }
 
 #[cfg(test)]

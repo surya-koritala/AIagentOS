@@ -374,6 +374,7 @@ A thread is a conversation with one agent, and `thread_id` is the agent's id.
 | `thread_start {agent_id?, title?, provider?, profile?}` | `thread` | Without `agent_id` a new agent is created in the caller's tenant. |
 | `thread_resume {thread_id}` | `thread` | The thread, its current turn and its pending server requests. |
 | `thread_fork {thread_id, title?}` | `thread` | A new agent that starts with a copy of the conversation. |
+| `thread_compact {thread_id, focus?}` | `thread_compacted {report}` | Compacts the conversation between turns: messages before the newest exchange are spilled losslessly and summarised by the agent's model (`focus` steers the summary, at most 256 bytes). Authorized like `thread_fork` (role `user`, same tenant); refused with `conflict` while a turn is in progress. The summary call is charged to the agent. See [CONTEXT_PRESSURE.md](CONTEXT_PRESSURE.md). |
 | `thread_list` | `threads` | Threads visible to the caller. |
 | `thread_files_list {thread_id}` / `thread_files_read {thread_id, name}` | `thread_files` / `thread_file` | The orchestrator's session documents (`brief.md`, `plan.md`, ...). |
 
@@ -413,7 +414,9 @@ and one item, tagged by `type`:
   `tool_call_started`, `tool_call_completed` (with argument and result
   digests, the gate decision and, when the gate allowed the call but the
   tool, sandbox or resource policy refused or failed it, an `error`),
-  `context_pressure`, `steering_applied`, `server_request`, `server_request_resolved`, `error`, `turn_completed`
+  `context_pressure`, `context_compacted` (outcome `summarized` or
+  `fallback`, spill key, message count, `untrusted`, fallback reason),
+  `steering_applied`, `server_request`, `server_request_resolved`, `error`, `turn_completed`
   (always last: stop reason, content, usage, receipt id);
 - orchestrated turns also: `mode_chosen`, `phase_changed`, `brief_updated`,
   `plan_updated`, `file_updated`, `subagent_started`, `subagent_finished`,
@@ -902,7 +905,7 @@ Versioned fixtures:
 - `protocol/v2/hello.json`
 - `protocol/v2/typed-error.json`
 - `protocol/v2/describe-protocol-request.json`
-- `protocol/v2/requests.json` (all 144 v2 operations)
+- `protocol/v2/requests.json` (all 145 v2 operations)
 - `protocol/v2/send-message-stream.json`
 - `protocol/v2/stream-event.json`
 - `protocol/v2/stream-completed.json`

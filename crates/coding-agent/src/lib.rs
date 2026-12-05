@@ -107,4 +107,8 @@ pub fn surface_capabilities() -> starlings_sdk::parity::SurfaceCapabilities {
         Support::Unsupported("receipts are listed and verified with `starlingsctl receipts`"),
     )
     .with_unbuilt(UnbuiltReasons::WAITING_ON_PROTOCOL)
+    .with(
+        Feature::Compaction,
+        Support::Partial("automatic compaction applies to its kernel turns; a batch job has no command to compact by hand"),
+    )
 }

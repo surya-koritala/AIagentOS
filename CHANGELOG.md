@@ -10,6 +10,31 @@ moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
 
+- A sub-agent's private workspace is created in its own kernel's workspace
+  root, so start-up reconciliation of that store owns and removes it.
+- Private sub-agent workspaces (`crates/kernel/src/overlay.rs`): a
+  write-capable sub-agent spawned with `SubagentSpec::private_workspace` works
+  in its own managed copy of the parent's workspace, so parallel writers do
+  not collide. `AgentKernelImpl::subagent_workspace_changes` returns the
+  changed files, conflicts with the parent and an `apply_patch` envelope; the
+  kernel never applies it. Copies over the disk budget are refused; copies
+  are removed with the child, at shutdown and (orphans) at start-up.
+  Read-only sub-agents still share the parent's workspace. The orchestrator
+  does not use it yet, and no `git worktree` is created.
+- Hooks (`crates/kernel/src/hooks.rs`, `docs/HOOKS.md`): operator `[[hooks]]`
+  for `pre_tool_use`, `post_tool_use`, `turn_end` and `session_start`, with an
+  exact or `*`-glob tool-name matcher. They run in the Linux process sandbox
+  (workspace read-only, no network), get one JSON event on stdin and reply
+  with JSON. A `pre_tool_use` hook runs after the gate's namespace, run-mode,
+  skill, capability and MAC stages admit the call and before approval is
+  asked for; it can only deny (`GateDenial::HookDenied`), and the full gate,
+  approval included, still runs after "allow". Timeouts, failures and
+  malformed replies deny the call; other events record and ignore them.
+  `post_tool_use` notes are bounded and marked as hook output. Workspace
+  hooks (`.starlings/hooks.toml`) are read only with
+  `allow_workspace_hooks = true`. Every run is in the activity log
+  (`hook_run`/`hook_deny`) and the run receipt (`hooks` on the call or the
+  receipt).
 - Fixed: a second runtime could delete another runtime's live managed
   workspaces (#429). Kernels without a configured workspace root (in-memory
   kernels, and test processes sharing `TMPDIR`) shared

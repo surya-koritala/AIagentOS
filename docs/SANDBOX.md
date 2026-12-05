@@ -29,7 +29,10 @@ with a private state directory at `/workspace` and network only through its
 own egress allow-list. Where the sandbox is unavailable it is not started;
 there is no unconfined fallback. See [MCP.md](MCP.md).
 
-**Not covered.** The kernel has no hook mechanism. Browser automation is not confined by this
+**Hooks.** Operator hooks ([HOOKS.md](HOOKS.md)) run in the Linux process
+sandbox, with the workspace read-only and no network.
+
+**Not covered.** Browser automation is not confined by this
 sandbox either.
 
 ## Selecting process isolation

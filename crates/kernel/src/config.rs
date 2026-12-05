@@ -1238,6 +1238,16 @@ pub struct Config {
     /// See `docs/SANDBOX.md`.
     #[serde(default)]
     pub sandbox: crate::process_sandbox::ProcessSandboxSettings,
+    /// Operator hooks (`[[hooks]]`): programs run in the process sandbox
+    /// before and after tool calls, at turn end and at session start. See
+    /// `docs/HOOKS.md`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hooks: Vec<crate::hooks::HookSpec>,
+    /// Also run hooks declared by the agent's workspace in
+    /// `.starlings/hooks.toml`. Off by default: a repository is untrusted
+    /// content.
+    #[serde(default)]
+    pub allow_workspace_hooks: bool,
     /// Settings for the user-space orchestrator (the `harness` crate). The
     /// kernel only carries them; it enforces the approval boundary whatever
     /// they say. See `docs/HARNESS.md`.
@@ -1616,6 +1626,8 @@ impl Default for Config {
             storage_encryption: StorageEncryptionConfig::default(),
             cluster_raft: ClusterRaftConfig::default(),
             sandbox: crate::process_sandbox::ProcessSandboxSettings::default(),
+            hooks: Vec::new(),
+            allow_workspace_hooks: false,
             orchestrator: OrchestratorSettings::default(),
             models: ModelsSettings::default(),
             project_instructions: ProjectInstructionSettings::default(),

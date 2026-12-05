@@ -8,7 +8,6 @@ use coding_agent::{
     hash, run_job, Error, Journal, ProcessRunner, Proposal, TestRunner, JOURNAL_VERSION,
 };
 use kernel::connector::{LlmProviderAdapter, LlmRequestOptions, StandardMessage};
-use kernel::sandbox::SandboxManagerImpl;
 use kernel::{AgentConfig, AgentKernelImpl, IsolationLevel, Priority};
 use serde_json::{json, Value};
 use starlings_sdk::KernelClient;
@@ -184,7 +183,7 @@ async fn governed(strategy: &str, campaign: &Campaign) -> Result<Value, Error> {
         campaign.provider(kernel.budget_enforcer.clone(), audit.clone())?,
     ))?;
     register_test_tool(&kernel, "utf8_budget")?;
-    let mut sandbox = SandboxManagerImpl::default_config();
+    let mut sandbox = kernel.sandbox_manager.default_config();
     sandbox.isolation_level = IsolationLevel::Container;
     sandbox.container_image = Some(campaign.image.clone());
     sandbox.max_memory_bytes = Some(1024 * 1024 * 1024);

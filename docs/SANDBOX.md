@@ -64,20 +64,51 @@ requires its own exact, single-use approval at the syscall gate.
 ## Where workspaces live
 
 An agent created without an explicit `workspace_dir` gets a managed
-workspace: a private (`0700`) directory named after a UUID under
-`workspace_root`. A kernel started from a configuration file puts that root at
-`<data_dir>/workspaces` unless `[sandbox] workspace_root` names another
-directory, so workspaces sit on the same durable volume as the database. After
-a restart each agent is re-attached to the workspace recorded for it; files
-written before the restart are still there. A workspace whose agent no longer
-exists is removed when the kernel boots, and stopping an agent removes its
-workspace.
+workspace: a private (`0700`) directory named after a UUID in its kernel's
+own root, which is a directory of the workspace base named after the store:
 
-Workspaces created by earlier builds under
-`<system temporary directory>/starlings-workspaces` keep being used where they
-are; only new agents get the new root. That legacy directory is not swept on
-boot once another root is configured, because other processes may share it.
-An in-memory kernel (`AgentKernelImpl::new`) still uses the legacy directory.
+| Kernel | Managed workspace |
+|---|---|
+| Persistent store (`from_config`, `with_db_path`) | `<base>/<installation_id>-<digest>/<uuid>` |
+| In-memory (`AgentKernelImpl::new`) | `<temp>/starlings-workspaces/instance-<uuid>/<uuid>`; the `instance-` directory is removed when the kernel is dropped |
+
+The base is `workspace_root`: a kernel started from a configuration file puts
+it at `<data_dir>/workspaces` unless `[sandbox] workspace_root` names another
+directory, so workspaces sit on the same durable volume as the database;
+`with_db_path` uses `workspaces` beside the database file; a kernel with no
+configured base uses `<system temporary directory>/starlings-workspaces`.
+`installation_id` is the store's immutable id (`storage_meta`) and `<digest>`
+is 16 hex characters of the SHA-256 of the canonical database path, so a copy
+of a database opened at another path gets its own directory. The same store at
+the same path always gets the same directory; the exclusive database lease
+means one running kernel owns it at a time (an empty one is removed when the
+kernel stops and recreated on demand).
+
+After a restart each agent is re-attached to the workspace recorded for it;
+files written before the restart are still there. Stopping an agent removes
+its workspace. At boot a kernel removes UUID-named workspaces **in its own
+directory only** whose agent is not running or paused (crash leftovers).
+Several stores may share a base (two databases in one directory, one
+`workspace_root` configured for several data directories, every in-memory
+kernel and test process sharing `TMPDIR`), so a kernel never sweeps the base,
+another store's directory or another kernel's `instance-` directory (#429).
+Ownership comes from that directory and the store's agent rows; the
+`.starlings-managed` file inside a workspace is informational only.
+
+**Workspaces from earlier builds.** Earlier builds put workspaces directly in
+the base as `<base>/<uuid>`, or in
+`<system temporary directory>/starlings-workspaces/<uuid>`. A kernel keeps
+using such a workspace while its store lists the agent as running or paused,
+and removes it at boot or on stop once the agent has stopped or failed.
+Anything else there is left in place, because it may belong to another store.
+To reclaim that space, stop every Starlings runtime that uses the base, then
+delete the UUID-named directories directly in it; leave the
+`<installation_id>-<digest>` directories alone. An `instance-<uuid>` directory
+left by a killed process, and the directory of a store whose database was
+deleted, can be deleted once no runtime uses them. Do not run an older build
+on the same base as a newer one: older builds still sweep UUID-named
+directories in the base (never the per-store directories, whose names are not
+UUIDs).
 
 Workspace files are plain files: they are not covered by SQLCipher storage
 encryption. Put `workspace_root` on an encrypted volume if that matters.

@@ -10,6 +10,10 @@ moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
 
+- Recorded in `docs/LIVE_ACCEPTANCE.md` that a CPU llama.cpp run of the
+  `llamacpp` preset was attempted and blocked: the network proxy refused
+  `huggingface.co`, so no model could be downloaded. Decision: the preset
+  stays marked "Not run"; vLLM needs a GPU and was not attempted.
 - Applied the still-useful Dependabot bumps that touch neither workflows nor
   the Dockerfile: `futures` 0.3.34, `serde` 1.0.229, `async-trait` 0.1.92,
   and in the desktop UI `svelte` 5.60.2, `@playwright/test` 1.65.2 and

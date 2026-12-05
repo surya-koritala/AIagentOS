@@ -35,6 +35,8 @@ pub(super) const DEFAULT_MANUAL_SUMMARY_TOKENS: u32 = 2_048;
 /// Room the summary header (keys, digests, trust notice) needs on top of the
 /// summary text.
 const SUMMARY_HEADER_TOKENS: u32 = 1_200;
+/// The smallest output ceiling a summary call is given.
+const MIN_SUMMARY_OUTPUT_TOKENS: u32 = 1_024;
 /// Text that marks a message as carrying untrusted content.
 const UNTRUSTED_MARKERS: [&str; 6] = [
     crate::web::UNTRUSTED_WEB_CONTENT,
@@ -362,6 +364,13 @@ fn transcript(evicted: &[StandardMessage], max_bytes: usize) -> String {
     text
 }
 
+/// Output ceiling for a summary call: twice the summary allowance, so a
+/// model that reasons before answering has room, and never less than
+/// [`MIN_SUMMARY_OUTPUT_TOKENS`].
+fn summary_output_cap(max_tokens: u32) -> u32 {
+    max_tokens.saturating_mul(2).max(MIN_SUMMARY_OUTPUT_TOKENS)
+}
+
 fn instruction(max_tokens: u32, focus: Option<&str>) -> String {
     // The kernel counts about one token per byte; ask for words that fit.
     let words = (max_tokens / 7).max(40);
@@ -572,9 +581,21 @@ impl AgentExecutor {
             ],
         );
         let saved_shape = self.turn_shape.take();
+        // A summary is short: bound the call's output (reasoning included)
+        // so a model that keeps thinking costs at most twice the summary
+        // allowance instead of the agent's full per-request ceiling. A
+        // session that cannot enforce a ceiling keeps the agent's setting.
+        let saved_output_cap = self.max_output_tokens_per_request;
+        let summary_output_cap = summary_output_cap(max_tokens);
+        if saved_output_cap > 0 {
+            self.max_output_tokens_per_request = saved_output_cap.min(summary_output_cap);
+        } else if self.session.enforces_max_output_tokens() {
+            self.max_output_tokens_per_request = summary_output_cap;
+        }
         self.suppress_token_events = true;
         let call = self.observed_send(&[]).await;
         self.suppress_token_events = false;
+        self.max_output_tokens_per_request = saved_output_cap;
         self.turn_shape = saved_shape;
         self.messages = saved_messages;
         let call = call.map_err(|error| format!("summary call failed: {error}"))?;

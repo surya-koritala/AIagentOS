@@ -94,8 +94,13 @@ agent's provider is used.) The summary replaces the spill reference and:
   kernel's fence closes the block, and a later summary of it stays untrusted.
 
 The summary call is admitted and charged like any model call of the turn
-(USD budget, rate limits, cgroup quota; its tokens count in the turn's usage),
-its text is not streamed to the caller as answer tokens, and it emits
+(USD budget, rate limits, cgroup quota; its tokens count in the turn's usage).
+Where the provider session enforces an output ceiling, the call's ceiling is
+twice `compaction_summary_max_tokens` (at least 1024 tokens, never above
+`max_output_tokens_per_request`), so a reasoning model that keeps thinking
+costs a bounded amount; reasoning text is never used as the summary, and an
+empty answer falls back. The answer is not streamed to the caller as answer
+tokens, and the call emits
 `StreamEvent::ContextCompacted` (wire item `context_compacted`). Before the
 summary enters the prompt its audit record (instruction, transcript sent,
 model output, digests, model, tokens) is stored as the verified spill

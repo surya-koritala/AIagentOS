@@ -18,8 +18,8 @@ moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
   only). The summary names the spill keys, keeps untrusted spans fenced and
   labelled `untrusted_context_content`, is charged to the agent, and its
   prompt and output are kept in an audit record and listed under
-  `compactions` in the run receipt; a failed or oversized summary keeps the
-  reference. Manual compaction: wire operation `thread_compact {thread_id,
+  `compactions` in the run receipt; its output ceiling is twice the summary
+  size; a failed, empty or oversized summary keeps the reference. Manual compaction: wire operation `thread_compact {thread_id,
   focus?}` (SDK `ThreadClient::compact`) and `/compact [focus]` in the CLI
   REPL; turn item `context_compacted`. The `kv_get` tool reads the agent's
   own spills page by page, so it can recall exact text. Fixes long sessions

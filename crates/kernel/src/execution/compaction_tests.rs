@@ -516,3 +516,11 @@ async fn manual_compaction_is_refused_while_a_turn_holds_the_executor() {
     let error = kernel.compact_conversation(agent, None).await.unwrap_err();
     assert!(error.to_string().contains("a turn is running"), "{error}");
 }
+
+#[test]
+fn a_summary_call_gets_a_bounded_output_ceiling() {
+    assert_eq!(summary_output_cap(0), MIN_SUMMARY_OUTPUT_TOKENS);
+    assert_eq!(summary_output_cap(256), MIN_SUMMARY_OUTPUT_TOKENS);
+    assert_eq!(summary_output_cap(1_024), 2_048);
+    assert_eq!(summary_output_cap(u32::MAX), u32::MAX);
+}

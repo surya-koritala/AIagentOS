@@ -471,8 +471,42 @@ refuses those calls and the run's report lists them. Approving the plan
 grants no tool approvals.
 
 A pending request survives a lost connection: `thread_resume` lists it, and
-`turn_attach` delivers the `server_request` item again. It does not survive a
-server restart, since turns live in the hosting process.
+`turn_attach` delivers the `server_request` item again.
+
+### After a server restart
+
+A turn's id, mode, owner, declared client capabilities and the request it
+waits on are kept in the thread agent's data (`session:conversation-turn`,
+which agent tools cannot write), and a paused agent's question or approval is
+kept by the kernel beside its durable checkpoint. `starlings-server` calls
+`ConversationHub::recover` at start-up, before it accepts clients, so a client
+that reconnects with `thread_resume` and `turn_attach` finds the turn:
+
+- A direct turn that waited for a `user_question` or `tool_approval` raises
+  the same request again, under the same `request_id`, and continues when it
+  is answered. Only the wait survives: a tool approval is granted when the
+  answer arrives, so one given before the restart that had not yet taken
+  effect must be given again. Who may answer is unchanged, because the owner
+  is kept with the turn.
+- An orchestrated turn resumes its saved run (as `turn_start` with empty input
+  does). A plan that waited for approval is asked for again; it keeps its
+  `request_id` when the plan version and digest are unchanged. A run that was
+  already executing asks for plan approval again under a new request id,
+  because a plan approval never survives a restart
+  ([HARNESS.md](HARNESS.md)); a sub-agent's tool approval that was pending is
+  replaced by that plan approval.
+- A direct turn that was running with nothing to wait on cannot be continued.
+  It ends with `turn_completed {stop_reason: interrupted}` after an `error`
+  item with code `unavailable` and `retryable: true`; what it did before the
+  restart is in the conversation.
+
+The timeout of a request raised again starts afresh, and its `created_at` is
+the time it was raised again. Items produced before the restart are not
+replayed; sequence numbers continue from the recorded position. A side effect
+that completed just before a crash may run again when its call is re-made
+(at-least-once, see [CHECKPOINTS.md](CHECKPOINTS.md)). Turns hosted in
+process by the `starlings` CLI are not recovered; their paused agent keeps its
+checkpoint for 24 hours.
 
 ### Who may answer
 

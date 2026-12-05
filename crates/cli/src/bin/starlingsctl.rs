@@ -107,6 +107,7 @@ const USAGE: &str = "usage: starlingsctl [--addr HOST:PORT] [--token TOKEN] [--t
            starlingsctl receipt verify RECEIPT_FILE --public-key PUBLIC_KEY_FILE [--json]   (offline)\n\
              (RECEIPT_FILE may also be an orchestrator verification-record.json)\n\
            starlingsctl [SERVER OPTIONS] receipt verify RECEIPT_FILE [--json]\n\
+           starlingsctl receipt keygen KEY_FILE [PUBLIC_KEY_FILE]   (offline; for [receipts] signing_key_path)\n\
          \n\
          signed package commands:\n\
            starlingsctl [SERVER OPTIONS] package-trust-key PUBLISHER KEY_ID PUBLIC_KEY_FILE VALID_FROM [--valid-until RFC3339] [--supersedes KEY_ID]\n\
@@ -529,6 +530,40 @@ fn run_receipt_verify_offline(arguments: &[String]) -> bool {
     true
 }
 
+/// `receipt keygen KEY_FILE [PUBLIC_KEY_FILE]`: write a new Ed25519 PKCS#8
+/// receipt signing key, owner-only, for `[receipts] signing_key_path`, and
+/// print (or write) its public key. Never overwrites a file.
+fn run_receipt_keygen_offline(arguments: &[String]) -> bool {
+    if arguments.first().map(String::as_str) != Some("keygen") {
+        return false;
+    }
+    let (key_file, public_file) = match &arguments[1..] {
+        [key] => (key, None),
+        [key, public] => (key, Some(public)),
+        _ => usage(),
+    };
+    let pkcs8 = kernel::receipt::ReceiptSigner::generate_pkcs8()
+        .unwrap_or_else(|error| fail_operator(error.to_string()));
+    let signer = kernel::receipt::ReceiptSigner::from_pkcs8(&pkcs8)
+        .unwrap_or_else(|error| fail_operator(error.to_string()));
+    if let Err(error) =
+        kernel::receipt::ReceiptSigner::write_new_key_file(std::path::Path::new(key_file), &pkcs8)
+    {
+        fail_operator(error.to_string());
+    }
+    let public = signer.public_key().to_json();
+    match public_file {
+        Some(output) => {
+            std::fs::write(output, &public).unwrap_or_else(|error| {
+                fail_operator(format!("failed to write public key {output}: {error}"))
+            });
+            println!("{output}");
+        }
+        None => print!("{}", String::from_utf8_lossy(&public)),
+    }
+    true
+}
+
 /// Whether `bytes` is a signed verification record (the orchestrator's
 /// `.starlings/session/verification-record.json`) rather than a run receipt.
 /// The two are signed under different domains, so each needs its own check.
@@ -683,7 +718,7 @@ async fn run_offline(command: &str, args: &mut CommandArgs) -> bool {
     match command {
         "receipt" => {
             let arguments: Vec<String> = args.clone().collect();
-            run_receipt_verify_offline(&arguments)
+            run_receipt_keygen_offline(&arguments) || run_receipt_verify_offline(&arguments)
         }
         "skill" => {
             let arguments: Vec<String> = args.collect();

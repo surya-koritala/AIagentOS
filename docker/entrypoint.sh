@@ -12,6 +12,11 @@
 #   OLLAMA_BASE_URL       -> api_keys."local"      (the Ollama URL field)
 #   STARLINGS_BACKUP_*      -> config.backup          (disabled by default)
 #   STARLINGS_STORAGE_*     -> config.storage_encryption
+#   STARLINGS_RECEIPT_SIGNING_KEY_PATH -> receipts.signing_key_path (a mounted
+#                             secret outside the data volume; optional)
+#   STARLINGS_WORKSPACE_ROOT -> sandbox.workspace_root (default: under the
+#                             data directory)
+#   STARLINGS_SANDBOX_ISOLATION -> sandbox.isolation (filesystem | process)
 #
 # Cloud-provider keys (AZURE_OPENAI_API_KEY / OPENAI_API_KEY /
 # ANTHROPIC_API_KEY and friends) are read directly from the process
@@ -55,6 +60,9 @@ done
 : "${STARLINGS_STORAGE_KEY_ID:=container-storage-1}"
 : "${STARLINGS_STORAGE_KEY_AUTO_GENERATE:=false}"
 : "${STARLINGS_STORAGE_RETIRED_KEY_PATHS:=}"
+: "${STARLINGS_RECEIPT_SIGNING_KEY_PATH:=}"
+: "${STARLINGS_WORKSPACE_ROOT:=}"
+: "${STARLINGS_SANDBOX_ISOLATION:=filesystem}"
 
 case "$STARLINGS_BACKUP_ENABLED" in
     1|true|yes) BACKUP_ENABLED=true ;;
@@ -230,6 +238,39 @@ if [ -n "$STARLINGS_STORAGE_RETIRED_KEY_PATHS" ]; then
     done
     IFS=$OLD_IFS
 fi
+case "$STARLINGS_SANDBOX_ISOLATION" in
+    filesystem|process) ;;
+    *)
+        echo "error: STARLINGS_SANDBOX_ISOLATION must be filesystem or process" >&2
+        exit 1
+        ;;
+esac
+for PATH_SETTING in RECEIPT_SIGNING_KEY_PATH WORKSPACE_ROOT; do
+    eval "PATH_VALUE=\${STARLINGS_$PATH_SETTING}"
+    if [ -n "$PATH_VALUE" ]; then
+        case "$PATH_VALUE" in
+            /*) ;;
+            *)
+                echo "error: STARLINGS_$PATH_SETTING must be an absolute path" >&2
+                exit 1
+                ;;
+        esac
+        case "$PATH_VALUE" in
+            *[!A-Za-z0-9._/-]*)
+                echo "error: STARLINGS_$PATH_SETTING contains unsupported characters" >&2
+                exit 1
+                ;;
+        esac
+    fi
+done
+if [ -n "$STARLINGS_RECEIPT_SIGNING_KEY_PATH" ]; then
+    # The kernel also refuses a key other users can read; this check only
+    # makes a missing mount fail with a clear message.
+    if [ -L "$STARLINGS_RECEIPT_SIGNING_KEY_PATH" ] || [ ! -f "$STARLINGS_RECEIPT_SIGNING_KEY_PATH" ] || [ ! -r "$STARLINGS_RECEIPT_SIGNING_KEY_PATH" ]; then
+        echo "error: STARLINGS_RECEIPT_SIGNING_KEY_PATH must be a readable regular file, not a symlink" >&2
+        exit 1
+    fi
+fi
 
 CONFIG_DIR="$XDG_CONFIG_HOME/starlings"
 DATA_DIR="$XDG_DATA_HOME/starlings"
@@ -282,6 +323,14 @@ if [ -n "$STARLINGS_STORAGE_RETIRED_KEY_PATHS" ]; then
     done
     IFS=$OLD_IFS
     printf ']\n' >> "$CONFIG_FILE"
+fi
+if [ -n "$STARLINGS_RECEIPT_SIGNING_KEY_PATH" ]; then
+    printf '\n[receipts]\nsigning_key_path = "%s"\n' \
+        "$STARLINGS_RECEIPT_SIGNING_KEY_PATH" >> "$CONFIG_FILE"
+fi
+printf '\n[sandbox]\nisolation = "%s"\n' "$STARLINGS_SANDBOX_ISOLATION" >> "$CONFIG_FILE"
+if [ -n "$STARLINGS_WORKSPACE_ROOT" ]; then
+    printf 'workspace_root = "%s"\n' "$STARLINGS_WORKSPACE_ROOT" >> "$CONFIG_FILE"
 fi
 
 # Convenience: allow `docker run <image> starlings ...`, `os-demo`, etc. to be

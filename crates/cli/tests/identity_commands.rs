@@ -56,9 +56,16 @@ impl ServerProcess {
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
             let lines = process.logs();
-            if let Some(address) = lines
+            // Only read whole lines: the server may still be writing the
+            // ready line, and a partial address such as `127.` must not count.
+            let complete = match lines.rfind('\n') {
+                Some(end) => &lines[..end],
+                None => "",
+            };
+            if let Some(address) = complete
                 .lines()
                 .find_map(|line| line.strip_prefix("starlings-server listening on tcp:"))
+                .map(str::trim)
             {
                 process.address = address.to_string();
                 return process;

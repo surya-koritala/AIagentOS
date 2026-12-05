@@ -10,6 +10,22 @@ moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
 
+- Desktop updater: `tauri-plugin-updater` 2.10.1 → 2.14.1, with `tauri`
+  2.11.5 → 2.13.0 (which 2.13+ of the plugin requires) and `@tauri-apps/api`
+  2.11.1 → 2.13.0 to keep the front-end API on the same minor as the runtime.
+  Decision: no RustSec advisory covers 2.10.1, but the newer releases fix
+  update-installation faults that affect us: on Linux `check()` no longer
+  overrides `SSL_CERT_FILE`/`SSL_CERT_DIR` with Debian paths (which left the
+  app's TLS clients without roots on other distributions), a failed macOS
+  install no longer deletes the installed app, malformed AppImage payloads are
+  refused before they overwrite the app, and minisign signatures with a
+  non-canonical Ed25519 `S` are rejected. The Rust updater API we call is
+  unchanged; the minisign public key and the `latest.json` endpoint in
+  `tauri.conf.json` are kept as they were. The desktop crate cannot be built
+  in an environment without the WebKitGTK libraries; the Tauri Clippy matrix
+  builds it.
+  Follow-up: the release workflow still installs `tauri-cli` 2.11.4 for
+  bundling and should move to the 2.13 line with the runtime.
 - rustls crypto provider is chosen deliberately: `ring`. Decision: the lock
   file already contained only `ring` (no `aws-lc-rs`), every rustls user
   selects it, and it builds with just a C compiler on Linux, macOS, Windows

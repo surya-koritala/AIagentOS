@@ -171,10 +171,9 @@ every URL they request, including each redirect hop, must be admitted by the
 agent's sandbox network allowlist, as for `http_get`. Results carry
 `"trust": "untrusted_web_content"`: treat them as data, not instructions.
 
-- `web_search` has no built-in vendor. Set `web_search_url` in `config.toml` to
-  a SearXNG-compatible JSON endpoint (`GET <url>?q=<query>&format=json`), or to
-  a URL template containing `{query}`. Until then the tool returns an error
-  that says so. The endpoint's host must be in the sandbox allowlist.
+- `web_search` has no default provider: until one is configured the tool
+  returns an error that says how to configure it. See
+  [Web search providers](#web-search-providers).
 - `web_fetch` converts HTML to text (`as: "text"`, the default) or Markdown
   (`"markdown"`); `"raw"` returns the body unchanged.
 - In a confined sandbox (`Filesystem` or `Container` isolation) the sandbox's
@@ -182,6 +181,70 @@ agent's sandbox network allowlist, as for `http_get`. Results carry
   `null` and a redirect is reported (`redirect_not_followed`) rather than
   followed. Redirect following and `content_type` are available for `Trusted`
   agents.
+
+### Web search providers
+
+The `[web_search]` table in `config.toml` chooses the provider:
+
+| Key | Meaning |
+|---|---|
+| `provider` | `"searxng"`, `"brave"`, `"tavily"` or `"exa"`. Required. |
+| `endpoint` | Endpoint override. Required for `searxng`; the others default to the provider's public API. |
+| `api_key_env` | Name of the environment variable that holds the API key. Required for `brave`, `tavily` and `exa`; not accepted for `searxng`. |
+| `max_results` | Upper bound on results per search, 1 to 20 (default 20). A call that gives no `max_results` gets 5, or this bound if it is lower. |
+| `timeout_secs` | Timeout of one provider request, 1 to 30 seconds (default 20). |
+
+```toml
+# Self-hosted SearXNG (or any endpoint that speaks its JSON API)
+[web_search]
+provider = "searxng"
+endpoint = "https://search.example.org/search"   # GET ?q=<query>&format=json
+
+# Brave Search API: GET <endpoint>?q=<query>&count=<n>, header X-Subscription-Token
+[web_search]
+provider = "brave"
+api_key_env = "BRAVE_API_KEY"
+# endpoint defaults to https://api.search.brave.com/res/v1/web/search
+
+# Tavily: POST <endpoint> {"query", "max_results", "search_depth": "basic"},
+# header Authorization: Bearer <key>
+[web_search]
+provider = "tavily"
+api_key_env = "TAVILY_API_KEY"
+# endpoint defaults to https://api.tavily.com/search
+
+# Exa: POST <endpoint> {"query", "numResults", "contents": {"text": ...}},
+# header x-api-key
+[web_search]
+provider = "exa"
+api_key_env = "EXA_API_KEY"
+max_results = 10
+# endpoint defaults to https://api.exa.ai/search
+```
+
+(One `[web_search]` table per file; the block above shows the four choices.)
+
+- `web_search_url = "<url>"` still works as the older shorthand for
+  `provider = "searxng"` with that endpoint; it may also be a URL template
+  containing `{query}`. Setting both `web_search_url` and `[web_search]` is a
+  boot error, as is any invalid value in the table.
+- The API key is read from the kernel process's environment when a search is
+  made. It is not stored in the database, receipts or logs, and it is removed
+  from results and errors. A provider's error body is never returned: the tool
+  reports the HTTP status (with a hint for 401/403 and 429).
+- The endpoint's host is the only destination `web_search` contacts, and it
+  must be admitted by the agent's sandbox network allowlist like any other
+  URL (`allowed_network_hosts`, for example `api.search.brave.com`). Confined
+  sandboxes also apply the sandbox's rules for that request: ports 80/443 only,
+  the name is resolved once, every address must be public, and the connection
+  is pinned to the checked addresses. Redirects are not followed, so the key is
+  only ever sent to the configured host. Agents cannot add headers to any
+  request; the key header comes from operator configuration only.
+- Results are normalized to `{title, url, snippet}`: entries without an
+  http(s) URL or with a URL over 2048 bytes are dropped, titles are cut to 300
+  characters and snippets to 500, HTML markup in snippets (Brave) is removed,
+  and the response body is capped at 4 MiB. Every result set carries
+  `"trust": "untrusted_web_content"`.
 
 ## Todo list
 

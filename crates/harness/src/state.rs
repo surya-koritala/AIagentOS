@@ -528,6 +528,10 @@ pub enum OrchestratorEvent {
         tool: String,
         /// Whether the call was approved.
         approved: bool,
+        /// Set when the approval came from the approved plan, which listed
+        /// exactly this call: that plan's version. Nobody was asked.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        plan_version: Option<u64>,
     },
     /// A sub-agent finished.
     SubagentFinished {

@@ -51,7 +51,9 @@ pub use action::{
     app_policy, classify, ActionClass, AppDenial, Classification, DesktopActionContext,
     DesktopVerb, ValueKind,
 };
-pub use grounding::{Candidate, CoordinateFormat, Grounder, Screenshot, ScriptedGrounder};
+pub use grounding::{
+    Candidate, CoordinateFormat, CoordinateHint, Grounder, Screenshot, ScriptedGrounder,
+};
 
 use crate::browser::outline::bounded_label;
 use crate::connector::ImagePart;
@@ -196,8 +198,13 @@ pub struct GroundingSettings {
     /// Grounding calls allowed per minute, across all agents.
     pub max_calls_per_minute: u32,
     /// The coordinate convention the grounding model is asked for and
-    /// read in (`auto`, `normalized_1000`, `normalized_1`, `pixels`).
+    /// read in (`auto`, `normalized_1000`, `normalized_1`, `pixels`). With
+    /// `auto` the convention comes from `coordinate_hints`, then the shipped
+    /// hint table, then one calibration request per model.
     pub coordinate_format: grounding::CoordinateFormat,
+    /// Conventions by model id pattern, checked before the shipped table
+    /// (`[[desktop.grounding.coordinate_hints]]`).
+    pub coordinate_hints: Vec<grounding::CoordinateHint>,
 }
 
 impl Default for GroundingSettings {
@@ -208,6 +215,7 @@ impl Default for GroundingSettings {
             base_url: None,
             max_calls_per_minute: 10,
             coordinate_format: grounding::CoordinateFormat::Auto,
+            coordinate_hints: Vec::new(),
         }
     }
 }

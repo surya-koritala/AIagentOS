@@ -484,6 +484,74 @@ pub struct PlanStep {
     /// Current status.
     #[serde(default)]
     pub status: StepStatus,
+    /// Exact calls needing a per-tool approval that the step intends to
+    /// make. They are shown with the plan and covered by its approval
+    /// digest: a user's approval of the plan answers exactly these calls,
+    /// for the agent working this step, as many times as listed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub approved_calls: Vec<PlannedCall>,
+}
+
+/// One exact tool call a plan step lists for approval together with the
+/// plan.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlannedCall {
+    /// The tool, for example `run_command`.
+    pub tool: String,
+    /// The exact arguments, compared in canonical form (see
+    /// [`canonical_arguments`]).
+    pub arguments: serde_json::Value,
+    /// How many calls the plan approval answers (at least 1).
+    #[serde(default = "one_use")]
+    pub uses: u32,
+}
+
+fn one_use() -> u32 {
+    1
+}
+
+impl PlannedCall {
+    /// The call as one line: `tool {"arguments":...} (xN)`.
+    pub fn display(&self) -> String {
+        let arguments =
+            serde_json::to_string(&canonical_arguments(&self.arguments)).unwrap_or_default();
+        if self.uses > 1 {
+            format!("{} {arguments} (x{})", self.tool, self.uses)
+        } else {
+            format!("{} {arguments}", self.tool)
+        }
+    }
+
+    /// Whether `tool` called with `arguments` is exactly this call.
+    pub fn matches(&self, tool: &str, arguments: &serde_json::Value) -> bool {
+        self.tool == tool && canonical_arguments(&self.arguments) == canonical_arguments(arguments)
+    }
+}
+
+/// Tool arguments in the form plan-listed calls are compared in: object keys
+/// sorted, and fields that are `null` or an empty list dropped (they mean
+/// the same as an absent field). Every other value must be identical.
+pub fn canonical_arguments(value: &serde_json::Value) -> serde_json::Value {
+    use serde_json::Value;
+    match value {
+        Value::Object(map) => {
+            let mut entries: Vec<(&String, &Value)> = map
+                .iter()
+                .filter(|(_, value)| {
+                    !value.is_null() && !value.as_array().is_some_and(|items| items.is_empty())
+                })
+                .collect();
+            entries.sort_by(|left, right| left.0.cmp(right.0));
+            Value::Object(
+                entries
+                    .into_iter()
+                    .map(|(key, value)| (key.clone(), canonical_arguments(value)))
+                    .collect(),
+            )
+        }
+        Value::Array(items) => Value::Array(items.iter().map(canonical_arguments).collect()),
+        other => other.clone(),
+    }
 }
 
 /// `plan.md`: the ordered steps.
@@ -526,6 +594,10 @@ impl Plan {
             role: &'a str,
             tools: &'a [String],
             depends_on: &'a [String],
+            // Left out when empty, so plans without listed calls keep the
+            // digest they had before calls could be listed.
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            approved_calls: Vec<PlannedCall>,
         }
         #[derive(Serialize)]
         struct PlanIdentity<'a> {
@@ -550,6 +622,15 @@ impl Plan {
                     role: &step.role,
                     tools: &step.tools,
                     depends_on: &step.depends_on,
+                    approved_calls: step
+                        .approved_calls
+                        .iter()
+                        .map(|call| PlannedCall {
+                            tool: call.tool.clone(),
+                            arguments: canonical_arguments(&call.arguments),
+                            uses: call.uses,
+                        })
+                        .collect(),
                 })
                 .collect(),
             will_change: &self.will_change,
@@ -633,6 +714,12 @@ impl SessionDoc for Plan {
             }
             if !step.depends_on.is_empty() {
                 text.push_str(&format!("   - After: {}\n", step.depends_on.join(", ")));
+            }
+            for call in &step.approved_calls {
+                text.push_str(&format!(
+                    "   - Approved with the plan: `{}`\n",
+                    one_line(&call.display())
+                ));
             }
         }
         text.push_str("\n## What will change\n\n");

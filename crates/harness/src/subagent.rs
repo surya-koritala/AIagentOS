@@ -18,7 +18,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::approval::{ToolApprovalRequest, ToolApprover};
 use crate::config::HarnessConfig;
-use crate::docs::{DecisionKind, PlanStep, SessionDoc, StepKind};
+use crate::docs::{DecisionKind, Plan, PlanStep, PlannedCall, SessionDoc, StepKind};
 use crate::port::{
     AgentId, ApprovalCall, ApprovalDecision, ChildSpec, KernelPort, PendingRequest, PortError,
     ReplySchema, RequestKind, ToolEvent, TurnOutcome, TurnShape,
@@ -56,6 +56,49 @@ pub(crate) struct Shared {
     offered: std::sync::RwLock<Vec<String>>,
     /// Who decides tool calls that need approval; `None` leaves them refused.
     approver: std::sync::RwLock<Option<Arc<dyn ToolApprover>>>,
+    /// Calls the approved plan listed; `None` when there are none in force.
+    plan_calls: std::sync::Mutex<Option<PlanCalls>>,
+}
+
+/// The calls an approved plan listed, with the uses left, for the agents
+/// working its steps.
+///
+/// Built when a person approves a plan and dropped whenever that approval
+/// goes (a new plan version, a change request, a rejection, the end of the
+/// run). It is never saved, so a restart drops it too. Each use is checked
+/// against the kernel's plan approval before it is spent.
+pub(crate) struct PlanCalls {
+    plan_version: u64,
+    digest: String,
+    /// `(step id, call with the uses left)`.
+    remaining: Vec<(String, PlannedCall)>,
+    /// The agent currently working each step.
+    bound: std::collections::HashMap<String, AgentId>,
+}
+
+impl PlanCalls {
+    /// The listed calls of `plan`'s changing steps, approved as `digest`.
+    pub(crate) fn new(plan: &Plan, digest: &str) -> Self {
+        Self {
+            plan_version: plan.plan_version,
+            digest: digest.to_string(),
+            remaining: plan
+                .steps
+                .iter()
+                .filter(|step| step.kind == StepKind::Changing)
+                .flat_map(|step| {
+                    step.approved_calls
+                        .iter()
+                        .map(|call| (step.id.clone(), call.clone()))
+                })
+                .collect(),
+            bound: std::collections::HashMap::new(),
+        }
+    }
+
+    fn source(&self, step_id: &str) -> String {
+        format!("plan:v{}:{}:{step_id}", self.plan_version, self.digest)
+    }
 }
 
 /// Why a sub-agent turn did not complete.
@@ -121,6 +164,9 @@ pub(crate) struct ChildTask {
     pub(crate) may_escalate: bool,
     /// Tools offered to the child's model; `None` offers everything.
     pub(crate) tools: Option<Vec<String>>,
+    /// The task is a step of the plan: the calls the approved plan lists for
+    /// that step are answered for this child.
+    pub(crate) plan_step: bool,
 }
 
 /// The JSON a sub-agent (or the main agent, for an inline step) replies with.
@@ -190,7 +236,64 @@ impl Shared {
             main_paused: AtomicBool::new(false),
             offered: std::sync::RwLock::new(Vec::new()),
             approver: std::sync::RwLock::new(None),
+            plan_calls: std::sync::Mutex::new(None),
         }
+    }
+
+    /// Install (or drop) the calls a person approved with the plan.
+    pub(crate) fn set_plan_calls(&self, calls: Option<PlanCalls>) {
+        if let Ok(mut slot) = self.plan_calls.lock() {
+            *slot = calls;
+        }
+    }
+
+    /// Make `agent` the one agent working `step_id`, so the calls the plan
+    /// lists for that step are answered for it. Returns whether the step has
+    /// listed calls left.
+    pub(crate) fn bind_plan_step(&self, agent: AgentId, step_id: &str) -> bool {
+        let Ok(mut slot) = self.plan_calls.lock() else {
+            return false;
+        };
+        let Some(calls) = slot.as_mut() else {
+            return false;
+        };
+        if !calls.remaining.iter().any(|(step, _)| step == step_id) {
+            return false;
+        }
+        calls.bound.insert(step_id.to_string(), agent);
+        true
+    }
+
+    /// Spend one use of a call the approved plan lists for `step_id`, if
+    /// `agent` is the agent working that step, the plan approval is still in
+    /// force in the kernel, and `tool` with `arguments` is exactly a listed
+    /// call. Returns the approval's source for the receipt.
+    fn take_plan_call(
+        &self,
+        agent: AgentId,
+        step_id: &str,
+        tool: &str,
+        arguments: &serde_json::Value,
+    ) -> Option<String> {
+        let mut slot = self.plan_calls.lock().ok()?;
+        let calls = slot.as_mut()?;
+        if calls.bound.get(step_id) != Some(&agent) {
+            return None;
+        }
+        if !self
+            .port
+            .plan_approved(self.agent, calls.plan_version, &calls.digest)
+        {
+            // The approval went (revoked, or another plan was recorded):
+            // nothing it listed is approved any more.
+            *slot = None;
+            return None;
+        }
+        let entry = calls.remaining.iter_mut().find(|(step, call)| {
+            step == step_id && call.uses > 0 && call.matches(tool, arguments)
+        })?;
+        entry.1.uses -= 1;
+        Some(calls.source(step_id))
     }
 
     /// Attach or detach the approver of tool calls.
@@ -204,22 +307,36 @@ impl Shared {
         self.approver.read().ok().and_then(|slot| slot.clone())
     }
 
-    /// Put a paused tool call to the attached approver and record the
-    /// decision. The kernel grants nothing until the decision is handed
-    /// back through the port.
+    /// Decide a paused tool call: from the approved plan when it lists
+    /// exactly this call for this agent's step, otherwise by the attached
+    /// approver, and record the decision. The kernel grants nothing until
+    /// the decision is handed back through the port. Returns the decision
+    /// and, for a plan-derived approval, its source.
     async fn decide_approval(
         &self,
         agent: AgentId,
         context: &TurnContext,
         pending: &PendingRequest,
-    ) -> ApprovalDecision {
+    ) -> (ApprovalDecision, Option<String>) {
         let call = pending.approval.clone().unwrap_or(ApprovalCall {
             tool: String::new(),
             arguments: pending.arguments.to_string(),
             policy: kernel::tools::ApprovalPolicy::User,
         });
-        let decision = match self.approver() {
-            Some(approver) => {
+        let from_plan = if call.policy == kernel::tools::ApprovalPolicy::User {
+            serde_json::from_str::<serde_json::Value>(&call.arguments)
+                .ok()
+                .and_then(|arguments| {
+                    self.take_plan_call(agent, &context.step_id, &call.tool, &arguments)
+                })
+        } else {
+            None
+        };
+        let decision = match (&from_plan, self.approver()) {
+            (Some(_), _) => ApprovalDecision::Approved {
+                level: kernel::tools::ApprovalPolicy::User,
+            },
+            (None, Some(approver)) => {
                 approver
                     .decide(&ToolApprovalRequest {
                         agent,
@@ -232,35 +349,47 @@ impl Shared {
                     })
                     .await
             }
-            None => ApprovalDecision::Denied {
+            (None, None) => ApprovalDecision::Denied {
                 reason: crate::approval::NO_APPROVER.to_string(),
             },
         };
         let approved = matches!(decision, ApprovalDecision::Approved { .. });
+        let plan_version = from_plan.as_ref().and_then(|_| {
+            self.plan_calls
+                .lock()
+                .ok()
+                .and_then(|slot| slot.as_ref().map(|calls| calls.plan_version))
+        });
         self.emit(OrchestratorEvent::ToolApprovalDecided {
             agent,
             step_id: context.step_id.clone(),
             tool: call.tool.clone(),
             approved,
+            plan_version,
         });
+        let kind = match (&from_plan, approved) {
+            (Some(_), _) => "tool_approved_by_plan",
+            (None, true) => "tool_approved",
+            (None, false) => "tool_denied",
+        };
         let _ = self
             .workspace
             .log(
-                if approved {
-                    "tool_approved"
-                } else {
-                    "tool_denied"
-                },
+                kind,
                 &format!(
-                    "step {} ({}): {} {}",
+                    "step {} ({}): {} {}{}",
                     context.step_id,
                     context.role,
                     call.tool,
-                    truncate(&call.arguments, 512)
+                    truncate(&call.arguments, 512),
+                    from_plan
+                        .as_deref()
+                        .map(|source| format!(" ({source})"))
+                        .unwrap_or_default()
                 ),
             )
             .await;
-        decision
+        (decision, from_plan)
     }
 
     pub(crate) fn emit(&self, event: OrchestratorEvent) {
@@ -315,13 +444,28 @@ impl Shared {
                 if pending.kind == RequestKind::ToolApproval {
                     // The wait for the decision is the user's time, not the
                     // agent's: only the resumed segment is bounded.
-                    let decision = self.decide_approval(agent, context, &pending).await;
+                    let (decision, source) = self.decide_approval(agent, context, &pending).await;
                     outcome = self
                         .bounded(
                             context.wall_time,
-                            self.waiter.retry(|| {
-                                self.port
-                                    .answer_approval(agent, &pending.id, decision.clone())
+                            self.waiter.retry(|| async {
+                                match &source {
+                                    Some(source) => {
+                                        self.port
+                                            .answer_approval_from(
+                                                agent,
+                                                &pending.id,
+                                                decision.clone(),
+                                                source,
+                                            )
+                                            .await
+                                    }
+                                    None => {
+                                        self.port
+                                            .answer_approval(agent, &pending.id, decision.clone())
+                                            .await
+                                    }
+                                }
                             }),
                         )
                         .await?;
@@ -631,6 +775,7 @@ impl Shared {
             delegate: !read_only,
             may_escalate: false,
             tools: read_only.then(|| self.read_only_tools()),
+            plan_step: false,
         };
         if context.is_main {
             self.main_paused.store(true, Ordering::SeqCst);
@@ -790,9 +935,12 @@ impl Shared {
                 }
             };
             // A call that needs approval pauses the sub-agent only while
-            // somebody is attached who can decide it.
+            // somebody is attached who can decide it, or the approved plan
+            // lists calls for its step (anything else is then refused).
+            let listed =
+                task.delegate && task.plan_step && self.bind_plan_step(child, &task.step_id);
             self.port
-                .set_tool_approvals(child, self.approver().is_some());
+                .set_tool_approvals(child, self.approver().is_some() || listed);
             self.emit(OrchestratorEvent::SubagentStarted {
                 step_id: task.step_id.clone(),
                 role: task.role.clone(),
@@ -869,6 +1017,7 @@ impl Shared {
             delegate: false,
             may_escalate,
             tools: None,
+            plan_step: false,
         };
         let mut context = TurnContext {
             step_id: record.step_id.clone(),
@@ -1067,6 +1216,15 @@ impl Shared {
                 )
             })
             .unwrap_or_default();
+        let mut detail = step.detail.clone();
+        if !read_only && !step.approved_calls.is_empty() {
+            detail.push_str(
+                "\n\nThe user approved these exact calls together with the plan; made with exactly these arguments they run without a further approval (any other call still needs one):\n",
+            );
+            for call in &step.approved_calls {
+                detail.push_str(&format!("- {}\n", call.display()));
+            }
+        }
         prompts::fill(
             prompts::STEP,
             &[
@@ -1076,7 +1234,7 @@ impl Shared {
                 ("brief", &brief),
                 ("done", &done),
                 ("title", &step.title),
-                ("detail", &step.detail),
+                ("detail", &detail),
                 ("findings", &findings),
                 ("narrowing", &narrowing),
             ],
@@ -1104,6 +1262,7 @@ impl Shared {
             delegate: executing && !read_only,
             may_escalate: true,
             tools: self.step_tools(step),
+            plan_step: true,
         };
         let first_task = task(None);
         let run = self.run_child(self.agent, 1, &first_task, 1, None).await;
@@ -1135,6 +1294,7 @@ impl Shared {
             delegate: executing && !read_only,
             may_escalate: true,
             tools: self.step_tools(step),
+            plan_step: true,
         };
         self.run_child(self.agent, 1, &task, 2, Some(first)).await
     }
@@ -1150,8 +1310,20 @@ impl Shared {
             delegate: false,
             may_escalate: false,
             tools: None,
+            plan_step: true,
         };
-        match self.main_turn(&task.prompt, &step.id).await {
+        // The calls the approved plan lists for this step are answered for
+        // the main agent while it works the step, attached approver or not.
+        let listed = !read_only && self.bind_plan_step(self.agent, &step.id);
+        if listed {
+            self.port.set_tool_approvals(self.agent, true);
+        }
+        let turn = self.main_turn(&task.prompt, &step.id).await;
+        if listed {
+            self.port
+                .set_tool_approvals(self.agent, self.approver().is_some());
+        }
+        match turn {
             Ok((outcome, context)) => {
                 self.read_result(&task, None, &outcome, &context.tool_events)
                     .await

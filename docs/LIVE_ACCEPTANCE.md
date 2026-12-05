@@ -168,7 +168,7 @@ spend for the re-run: about US$0.11.
 8. **Low. "File unchanged" was scored failed.** Fixed: a `file_unchanged`
    done-check records the file's digest when the contract is written and
    the verifier compares against it.
-9. **Low, written up only. In `--dry-run` the model retries refused
+9. **Low (fixed later, see below). In `--dry-run` the model retries refused
    writes with other tools.** Evidence (row 8, `--dry-run -c`, three
    requested changes): the verdict table had six rows, `write_file` on
    `a.txt` twice, `write_file` on `d.txt` twice, `run_command rm` (would
@@ -182,10 +182,58 @@ spend for the re-run: about US$0.11.
    simulated, and end the turn after a bounded number of simulated changing
    calls.
 
-Still open: the plan-bound command list (letting plan approval grant the
-commands named in approved steps) is not built; each sub-agent command
-asks once. `ui_locate` still depends on the configured convention matching
-the model.
+Still open after this pass: the plan-bound command list and the
+`ui_locate` convention. Both, and fault 9, are addressed in the next
+section.
+
+## Known limits closed, and the re-run (2026-12-04)
+
+Branch `claude/harness-limits`, debug builds, OpenRouter. Transcripts are
+under `accept-results/limits/` in the test machine's home directory
+(`plan-cmds/NOTES.txt`, `locate/NOTES.txt`). Live spend for this section:
+about US$0.09.
+
+- **Plan-approved commands.** A changing step may now list the exact calls
+  needing a per-tool approval that it will make; approving the plan
+  approves exactly those calls for that step (see `docs/HARNESS.md`). Run
+  with haiku, `--orchestrate`, "add multiply ... then run exactly `python3
+  -m unittest -q`, finally print the Python version with a command the
+  tester picks":
+  - First two runs: the planner listed no calls. Cause: the plan reply
+    schema (used for constrained output) had no `calls` field and did not
+    allow extra fields. Fixed (schema and prompt); the two run_command
+    calls were each asked for, as before.
+  - Third run: the planner listed both commands; both ran without a
+    prompt, logged `tool_approved_by_plan`. The run ended "FAILED
+    verification" on a done-check unrelated to approvals.
+  - Fourth run: at the plan prompt the user asked for changes ("do not list
+    any version command"); plan version 2 listed only `python3 -m unittest
+    -q`, shown in the approval prompt as "approving the plan also approves:
+    run_command {...}". The tester's `python3 -m unittest -q` ran with no
+    prompt; its signed receipt has `approval_source =
+    "plan:v2:sha256:74217d…:s4"`. Its unlisted `python3 --version` asked
+    once (approved, no `approval_source`). Result: completed.
+- **Fault 9 (dry run).** Fixed as proposed: the result says the turn is a
+  rehearsal and the change counts as done, repeats are marked
+  `already_rehearsed` and counted on one table row, and the turn ends after
+  two repeats (see `docs/CHECKPOINTS.md`). Covered by tests; not re-run
+  live.
+- **`ui_locate` conventions.** With `coordinate_format` left at `auto`, the
+  grounder uses operator hints, then a hint table shipped as data, then one
+  calibration request per model, then the reply's values (see
+  `docs/COMPUTER_CONTROL.md`). Re-run of the 03-locate probe, agent haiku,
+  grounder `qwen/qwen3-vl-8b-instruct`, no grounding settings beyond
+  provider and model: the shipped hint chose `normalized_1000`; box 7,44
+  407x23, centre 210,55, resolved to the Apply button (`u2`). With the
+  shipped hint switched off for that model (an operator hint `auto`), the
+  calibration ran and was inconclusive: on the synthetic reference image
+  this model put the square's centre, not its corner, in `x`,`y` (213,107
+  80x80 for a square at 160,60 80x80), whether asked for pixels or the
+  0–1000 grid, so no single convention fitted. The reply was then read by
+  its values (assumed pixels), and the candidate (centre 210,150) stayed
+  unresolved. Calibration therefore works only for models that answer the
+  reference image consistently; it has been tested with mock replies only.
+  The hint table is what makes Qwen3-VL work without configuration.
 
 ## 2026-12-05: headless JSON event stream
 

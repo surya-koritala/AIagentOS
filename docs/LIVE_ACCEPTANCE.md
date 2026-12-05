@@ -207,8 +207,9 @@ Branch `claude/harness-surfaces`, debug `starlings` binary.
   wiremock tests in `crates/cli/tests/headless_json.rs` and
   `crates/cli/tests/orchestrate.rs`); the rewind, dry-run and skill wire
   operations.
-- Cost: under US$0.01 (the credits endpoint still showed the same total
-  right after the run).
+- Cost: at most US$0.02. The account total rose by US$0.0195 between the
+  check before the run and one taken later; the account is shared with other
+  runs, and right after the run the total had not yet moved.
 
 ## Not run
 

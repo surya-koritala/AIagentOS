@@ -65,6 +65,17 @@ moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
   qualification-only variables get no fallback, because only this
   repository's own tests and workflows set them. See
   `docs/RENAME_MIGRATION.md`.
+- `web_search` providers: a `[web_search]` config table chooses `searxng`,
+  `brave` (Brave Search API), `tavily` or `exa`, with an `endpoint` override,
+  `api_key_env` (the name of the environment variable holding the key, read at
+  call time and never stored, logged or returned), `max_results` and
+  `timeout_secs`. No provider is the default. `web_search_url` still works as
+  the shorthand for `searxng`; setting both, or an invalid table, fails at
+  boot. Requests with an operator key go only to the configured host, after the
+  agent's sandbox admits it, and in confined sandboxes with the sandbox's
+  public-address and pinned-DNS rules; redirects are not followed. Results keep
+  the `{title, url, snippet}` shape, are bounded and marked untrusted. See
+  `docs/TOOLS.md`.
 - Wire and MCP server frames are written in one write: a JSON frame and its
   newline used to go out as two writes, which on a socket could become two
   segments and stall request/reply round trips behind Nagle's algorithm and

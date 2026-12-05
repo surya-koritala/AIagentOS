@@ -2,6 +2,15 @@
 #
 # Starlings — minimal runtime image.
 #
+# Targets:
+#   * (default, last stage) the runtime image: no command sandbox backend, so
+#     agents get workspace file tools but `run_command` is refused.
+#   * runtime-sandbox: the same image plus bubblewrap, git and the egress
+#     forwarder, with process isolation on by default. Needs container
+#     security options that allow user namespaces; see docs/SANDBOX.md
+#     "Running the process sandbox in a container".
+#       docker build --target runtime-sandbox -t starlings:sandbox .
+#
 # Builds ONLY the two packages that matter for a headless container:
 #   * starlings-cli   -> binaries `starlings` (the interactive/one-shot CLI) and
 #                    `starlings-server` (the long-lived JSON syscall wire service)
@@ -50,7 +59,9 @@ COPY . .
 # safe and reproducible.
 RUN cargo build --release --locked \
         -p starlings-cli \
-        -p os-benchmark
+        -p os-benchmark \
+    && cargo build --release --locked \
+        -p starlings-kernel --bin starlings-sandbox-forwarder
 
 ############################
 # Stage 2 — runtime
@@ -110,3 +121,32 @@ ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
 # Default command proves the OS layer with ZERO LLM / ZERO keys: the
 # syscall-gate enforcement demo (capability / cgroup / namespace / scheduler).
 CMD ["os-demo"]
+
+############################
+# Stage 3 — sandbox-capable runtime (opt-in target)
+############################
+# `run_command` and the git tools need a command sandbox. This variant adds
+# bubblewrap (the Linux process sandbox backend), git, and the in-sandbox
+# egress forwarder, found next to the server binary. Process isolation is the
+# default here (STARLINGS_SANDBOX_ISOLATION, rendered by the entrypoint).
+# bwrap creates user, mount, PID and network namespaces without privileges,
+# which Docker's default seccomp and AppArmor profiles forbid: run this image
+# only with the options in docs/SANDBOX.md, and preferably inside a microVM or
+# gVisor boundary, because those options weaken the outer container.
+FROM runtime AS runtime-sandbox
+
+USER root
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        bubblewrap \
+        git \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=builder /build/target/release/starlings-sandbox-forwarder /usr/local/bin/starlings-sandbox-forwarder
+
+USER starlings
+ENV STARLINGS_SANDBOX_ISOLATION=process
+
+############################
+# Default target: the runtime image above, unchanged.
+############################
+FROM runtime AS runtime-default

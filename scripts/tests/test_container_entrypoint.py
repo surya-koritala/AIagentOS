@@ -215,5 +215,51 @@ class ContainerEntrypointTests(unittest.TestCase):
             self.assertEqual(second.returncode, 0, second.stderr)
 
 
+    def test_renders_receipt_key_workspace_root_and_process_isolation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            receipt_key = root / "secrets" / "receipt-signing-key.pk8"
+            receipt_key.parent.mkdir()
+            receipt_key.write_bytes(b"test-key-material")
+            receipt_key.chmod(0o440)
+            result = self.run_entrypoint(
+                root,
+                STARLINGS_RECEIPT_SIGNING_KEY_PATH=str(receipt_key),
+                STARLINGS_WORKSPACE_ROOT="/data/workspaces",
+                STARLINGS_SANDBOX_ISOLATION="process",
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            config = tomllib.loads(result.stdout)
+            self.assertEqual(
+                config["receipts"], {"signing_key_path": str(receipt_key)}
+            )
+            self.assertEqual(
+                config["sandbox"],
+                {"isolation": "process", "workspace_root": "/data/workspaces"},
+            )
+
+    def test_defaults_keep_filesystem_isolation_and_no_receipt_key(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result = self.run_entrypoint(Path(directory))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            config = tomllib.loads(result.stdout)
+            self.assertNotIn("receipts", config)
+            self.assertEqual(config["sandbox"], {"isolation": "filesystem"})
+
+    def test_rejects_missing_or_unsafe_receipt_key_and_workspace_settings(self):
+        invalid = (
+            {"STARLINGS_RECEIPT_SIGNING_KEY_PATH": "/nonexistent/receipt.pk8"},
+            {"STARLINGS_RECEIPT_SIGNING_KEY_PATH": "relative/receipt.pk8"},
+            {"STARLINGS_WORKSPACE_ROOT": "relative"},
+            {"STARLINGS_WORKSPACE_ROOT": '/data/"; echo pwned'},
+            {"STARLINGS_SANDBOX_ISOLATION": "container"},
+        )
+        for overrides in invalid:
+            with self.subTest(overrides=overrides):
+                with tempfile.TemporaryDirectory() as directory:
+                    result = self.run_entrypoint(Path(directory), **overrides)
+                self.assertNotEqual(result.returncode, 0, overrides)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -288,6 +288,13 @@ jobs:
         run: docker build --pull -t starlings:ci .
       - name: Verify configured non-root identity
         run: test "$(docker image inspect starlings:ci --format '{{.Config.User}}')" = "starlings"
+      - name: Build the sandbox-capable variant (not pushed)
+        run: |
+          docker build -t starlings:ci-sandbox --target runtime-sandbox .
+          test "$(docker image inspect starlings:ci-sandbox --format '{{.Config.User}}')" = "starlings"
+          docker run --rm --entrypoint bwrap starlings:ci-sandbox --version
+          docker run --rm --entrypoint git starlings:ci-sandbox --version
+          docker run --rm --entrypoint sh starlings:ci-sandbox -c 'test -x /usr/local/bin/starlings-sandbox-forwarder'
       - name: Boot and verify syscall health
         run: |
           docker volume create starlings-ci-data

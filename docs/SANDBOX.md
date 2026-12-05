@@ -45,6 +45,7 @@ allowed_ports = []               # empty: 80 and 443
 readonly_paths = []              # extra host directories, bound read-only
 # bwrap_path = "/usr/bin/bwrap"  # default: searched on PATH
 # forwarder_path = "/usr/libexec/starlings-sandbox-forwarder"
+# workspace_root = "/data/workspaces"  # default: <data_dir>/workspaces
 
 [sandbox.escalation]
 writable_roots = []              # extra writable paths granted without approval
@@ -57,6 +58,27 @@ is located and probed when a command runs; when it is absent, or the host
 forbids unprivileged user namespaces, the command fails with
 `process sandbox unavailable: …` and nothing is executed. `run_command` still
 requires its own exact, single-use approval at the syscall gate.
+
+## Where workspaces live
+
+An agent created without an explicit `workspace_dir` gets a managed
+workspace: a private (`0700`) directory named after a UUID under
+`workspace_root`. A kernel started from a configuration file puts that root at
+`<data_dir>/workspaces` unless `[sandbox] workspace_root` names another
+directory, so workspaces sit on the same durable volume as the database. After
+a restart each agent is re-attached to the workspace recorded for it; files
+written before the restart are still there. A workspace whose agent no longer
+exists is removed when the kernel boots, and stopping an agent removes its
+workspace.
+
+Workspaces created by earlier builds under
+`<system temporary directory>/starlings-workspaces` keep being used where they
+are; only new agents get the new root. That legacy directory is not swept on
+boot once another root is configured, because other processes may share it.
+An in-memory kernel (`AgentKernelImpl::new`) still uses the legacy directory.
+
+Workspace files are plain files: they are not covered by SQLCipher storage
+encryption. Put `workspace_root` on an encrypted volume if that matters.
 
 ## What a command sees (Linux process sandbox)
 
@@ -94,6 +116,55 @@ requires its own exact, single-use approval at the syscall gate.
   `keyctl`, `add_key`, and `request_key`. `clone3` and x32-ABI calls return
   `ENOSYS`; a foreign-architecture syscall kills the process. Supported
   architectures: x86-64, aarch64, riscv64.
+
+## Running the process sandbox in a container
+
+The default container image has no command sandbox backend: agents get the
+workspace file tools, and `run_command` and the git tools are refused. The
+`runtime-sandbox` build target adds bubblewrap, git and the egress forwarder,
+and turns process isolation on (`STARLINGS_SANDBOX_ISOLATION=process`):
+
+```bash
+docker build --target runtime-sandbox -t starlings:sandbox .
+```
+
+Release tags publish it as `ghcr.io/<owner>/<repo>:<version>-sandbox`.
+
+bwrap creates user, mount, PID and network namespaces as an unprivileged
+user. A container runtime's defaults forbid that, so the image needs extra
+options, and each weakens the outer container:
+
+| Layer | What blocks bwrap | Option |
+|---|---|---|
+| seccomp | Docker's default profile refuses `unshare`, `clone` with namespace flags, and `mount` | `--security-opt seccomp=<profile>` that allows them, or `seccomp=unconfined` |
+| AppArmor | The `docker-default` profile denies `mount` | `--security-opt apparmor=unconfined`, or a profile that allows the mounts bwrap makes |
+| Masked `/proc` | bwrap mounts a new `/proc`, which fails over masked paths | `--security-opt systempaths=unconfined` |
+| Host kernel | Unprivileged user namespaces switched off (`kernel.unprivileged_userns_clone=0`, `user.max_user_namespaces=0`, or Ubuntu's `kernel.apparmor_restrict_unprivileged_userns=1`) | A host setting; nothing in the container can change it |
+
+```bash
+docker run -d \
+  --security-opt seccomp=unconfined \
+  --security-opt apparmor=unconfined \
+  --security-opt systempaths=unconfined \
+  -v starlings-data:/data -p 127.0.0.1:7777:7777 \
+  starlings:sandbox starlings-server 0.0.0.0:7777
+```
+
+Do not use `--privileged` or add `CAP_SYS_ADMIN`; bwrap does not need either.
+
+On Kubernetes the equivalents are `securityContext.seccompProfile`
+(`Unconfined` or a `Localhost` profile), an AppArmor profile of `Unconfined`
+or your own, and `procMount: Unmasked`, which requires `hostUsers: false`
+(a pod in its own user namespace). Managed platforms that do not offer user
+namespaces in a container, such as AWS Fargate, cannot run this variant;
+use the default image there.
+
+Because these options open the kernel's namespace and mount interfaces to the
+container, run the sandbox variant inside a stronger boundary where you can:
+a gVisor runtime (`runsc`), Kata Containers or a Firecracker microVM per
+tenant. bwrap then runs inside that boundary. This combination has not been
+tested by the project; check `run_command` works (for example `git
+--version` through an agent) before relying on it.
 
 ## Limits compared with the Docker backend
 

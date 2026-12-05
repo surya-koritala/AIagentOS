@@ -245,6 +245,69 @@ TRUST.json` and `backup-restore ... --storage-key STORAGE.json
   `STARLINGS_SERVER_TLS_RELOAD_TRIGGER` is set.
 - `STARLINGS_SERVER_UNIX` — bind a Unix-domain socket instead of TCP.
 
+## Run it in the cloud
+
+The same image runs on any container platform. The shape that is supported
+today is **one container per tenant**: one `starlings-server`, one data
+volume, one set of keys. The kernel is a single SQLite writer, so a tenant is
+never spread over several replicas; run one replica and let the platform
+restart it.
+
+Images are published on release tags as `ghcr.io/<owner>/<repo>:<version>`
+and `:<version>-sandbox`. Each release's notes list both by digest; deploy by
+digest.
+
+**Volumes.** Mount a persistent volume at `/data`. It holds `config.toml`,
+`starlings.db` and the agents' managed workspaces (`/data/workspaces`, or
+`STARLINGS_WORKSPACE_ROOT`), so an agent finds its files again after a
+restart or a reschedule onto another node. Mount `/backups` on a separate
+volume and replicate it elsewhere. `/keys` holds the storage key the
+entrypoint generates on first boot; prefer a platform secret instead (below).
+
+**Secrets.** Inject each as a read-only file from the platform's secret store
+(Kubernetes Secret, ECS secrets, Fly secrets written to a file) rather than
+as a plain variable:
+
+- the storage key, `STARLINGS_STORAGE_KEY_PATH` (keep a copy outside the
+  platform: without it backups cannot be restored);
+- the receipt signing key, `STARLINGS_RECEIPT_SIGNING_KEY_PATH`, created with
+  `starlingsctl receipt keygen` and mounted with mode `0400` or `0440`
+  (docs/OBSERVABILITY.md); a key others can read is refused at start-up;
+- `STARLINGS_SERVER_TOKEN` and the TLS certificate and key, unless TLS ends
+  at the platform's load balancer;
+- the model provider's API key (docs/PROVIDERS.md).
+
+**Health.** Probe with the `node_info` syscall, as the Compose healthcheck
+does; an open port is not proof the kernel is up.
+
+**Restarts.** Conversation turns survive a restart on the same volume: a
+turn waiting for a question or a tool approval asks again with the same
+request id, and a plan approval is always asked again (docs/PROTOCOL.md,
+"After a server restart"). A turn that was mid-generation ends
+`interrupted`; the client starts a new one.
+
+**Commands and git.** The default image has no command sandbox, so
+`run_command` and the git tools are refused. Use the `-sandbox` variant
+(bubblewrap, git, process isolation on) only where the platform allows user
+namespaces in the container, and preferably inside a gVisor, Kata or
+Firecracker boundary: docs/SANDBOX.md, "Running the process sandbox in a
+container", lists the options it needs. AWS Fargate cannot run it.
+
+**Still missing.** These are not in the repository yet:
+
+- a session router or control plane that creates, starts and stops one
+  instance per tenant or session and maps thread ids to instances;
+- deployment templates (Helm chart, Fly, ECS) with volumes, secrets, network
+  policy and the health probe;
+- a remote sandbox backend that runs commands in a separate microVM per
+  session, so the server and the agent's code do not share a machine;
+- workspace snapshot and restore to object storage;
+- scheduled remote backups (today replication is up to the operator);
+- a scoped credential for a router to act for a user without the operator
+  token;
+- a platform egress allow-list: the in-kernel proxy filters only programs
+  that honour proxy variables. This is the platform's job.
+
 ## Observability
 
 `starlings-server` (and the `starlings` CLI) install a `tracing` subscriber at startup,

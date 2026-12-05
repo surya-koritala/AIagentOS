@@ -1,0 +1,29 @@
+name: Runner probe
+
+on:
+  push:
+    branches: [claude/runner-probe]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: Probe ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner:
+          - blacksmith-4vcpu-ubuntu-2404
+          - blacksmith-4vcpu-ubuntu-2404-arm
+          - blacksmith-4vcpu-windows-2025
+          - blacksmith-6vcpu-macos-15
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 5
+    steps:
+      - name: Describe the machine
+        shell: bash
+        run: |
+          uname -a
+          echo "cpus: $(getconf _NPROCESSORS_ONLN 2>/dev/null || echo "$NUMBER_OF_PROCESSORS")"
+          echo "runner: $RUNNER_NAME / $RUNNER_OS / $RUNNER_ARCH"

@@ -235,6 +235,30 @@ about US$0.09.
   reference image consistently; it has been tested with mock replies only.
   The hint table is what makes Qwen3-VL work without configuration.
 
+## 2026-12-05: headless JSON event stream
+
+Branch `claude/harness-surfaces`, debug `starlings` binary.
+
+- Run: in a scratch project holding `clue.txt`, `starlings -c "Read the file
+  clue.txt with the read_file tool and tell me the answer word." --output json`
+  with provider preset `openrouter`, model `qwen/qwen3.5-9b`, config named by
+  `STARLINGS_CONFIG`; standard output piped through `tee` and `jq -c`.
+- Outcome: worked. Exit status 0. Fourteen lines on standard output, every one
+  JSON with schema `starlings.headless.v1`: `turn_started`, the
+  `agent_message_delta` items, `tool_call_started` and `tool_call_completed`
+  for `read_file` (gate decision `allowed`, no error, the preview holding the
+  file's text), `agent_message`, `turn_completed`, then the `result` line
+  (`exit_code` 0, `stop_reason` `completed`, content `The answer word is
+  "kestrel".`, usage 7920 input and 36 output tokens, 2 model requests, 1
+  tool call). Logs and the progress lines stayed on standard error.
+- Not run live: pipe mode, a failed turn and exit status 3 (covered by the
+  wiremock tests in `crates/cli/tests/headless_json.rs` and
+  `crates/cli/tests/orchestrate.rs`); the rewind, dry-run and skill wire
+  operations.
+- Cost: at most US$0.02. The account total rose by US$0.0195 between the
+  check before the run and one taken later; the account is shared with other
+  runs, and right after the run the total had not yet moved.
+
 ## Not run
 
 - macOS, Windows and Wayland: not available. Desktop control was run in an

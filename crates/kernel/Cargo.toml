@@ -92,3 +92,11 @@ path = "src/lib.rs"
 [[bin]]
 name = "starlings-sandbox-forwarder"
 path = "src/bin/sandbox_forwarder.rs"
+
+# A minimal stdio MCP server used by the MCP client tests and for checking an
+# MCP sandbox setup by hand (see docs/MCP.md).
+[[bin]]
+name = "starlings-mcp-fake-server"
+path = "src/bin/mcp_fake_server.rs"
+test = false
+doc = false

@@ -292,6 +292,6 @@ fn process_isolation_is_opt_in_for_default_agents() {
     // The workspace is still a fresh kernel-owned one under the managed root.
     assert_eq!(
         selected.workspace_dir.parent(),
-        Some(SandboxManagerImpl::managed_root().as_path())
+        Some(mgr.workspace_root().as_path())
     );
 }

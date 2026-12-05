@@ -235,6 +235,33 @@ about US$0.09.
   reference image consistently; it has been tested with mock replies only.
   The hint table is what makes Qwen3-VL work without configuration.
 
+## Session approval rules (2026-12-05)
+
+Branch `claude/harness-approval-rules`, debug build of the CLI, OpenRouter,
+model `anthropic/claude-haiku-5.5`, process sandbox, a scratch git
+repository with one modified file. The interactive CLI ran under a
+pseudo-terminal; a script typed the task and answered the prompts.
+Transcripts and the database evidence are under `accept-results/rules/` in
+the test machine's home directory (`run.log`, `db-evidence.txt`). The task:
+run `git status`, then `git status --short`, then `git push`, one
+`run_command` call each.
+
+- **Run 2 (the check).**
+  - `git status`: the prompt offered `[y]es once [s]ession rule [n]o`. The
+    script answered `s` and accepted the suggested prefix `git status`.
+  - `git status --short`: ran with no prompt.
+  - `git push`: prompted again; the script denied it.
+  - The `approval_rules` table holds one rule, `command_prefix
+    ["git","status"]`. Both signed run receipts that ran a command record
+    `approval_source = "session_rule:<that rule id>"`. Result: passed.
+- **Run 1 (discarded).** A fault in the driver script, not in Starlings:
+  it denied every prompt whose text contained "push", and that word was in
+  the task. So `git status` was denied, `git status --short` got a rule
+  with the suggested prefix `git status --short`, and `git push` prompted
+  again and was denied. The log is kept as `run-1-driver-fault.log`.
+- **Cost.** About 46,000 tokens over both runs. The OpenRouter usage
+  counter read US$0.858222301 before and after, so the counter may lag.
+
 ## Not run
 
 - macOS, Windows and Wayland: not available. Desktop control was run in an

@@ -15,6 +15,9 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 
+# The reviewed desktop updater release; bump together with crates/tauri-app/Cargo.toml.
+UPDATER_PLUGIN_VERSION = "2.14.1"
+
 REQUIRED_PNGS = {
     "32x32.png": (32, 32),
     "64x64.png": (64, 64),
@@ -187,8 +190,13 @@ def validate(root: Path, tag: str | None = None) -> list[str]:
     desktop_manifest = (root / "crates/tauri-app/Cargo.toml").read_text(
         encoding="utf-8"
     )
-    if 'tauri-plugin-updater = { version = "=2.10.1", optional = true }' not in desktop_manifest:
-        failures.append("desktop updater plugin must remain exactly pinned to 2.10.1")
+    if (
+        f'tauri-plugin-updater = {{ version = "={UPDATER_PLUGIN_VERSION}", optional = true }}'
+        not in desktop_manifest
+    ):
+        failures.append(
+            f"desktop updater plugin must remain exactly pinned to {UPDATER_PLUGIN_VERSION}"
+        )
 
     return failures
 

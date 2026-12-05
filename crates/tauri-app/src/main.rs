@@ -11,6 +11,9 @@ use tauri_app::{
 };
 
 fn main() {
+    // TLS: select the rustls crypto provider before anything builds a config
+    // (the updater plugin's HTTP client uses rustls without its own provider).
+    kernel::crypto::install_default_crypto_provider();
     let mut config = match Config::try_load() {
         Ok(config) => config,
         Err(error) => {

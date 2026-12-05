@@ -294,6 +294,16 @@ test machine's home directory. Live spend: under US$0.01 (21,218 input and
 - Container sandbox (`search-files-container`): no Docker daemon.
 - A real ACP editor; a public website; a local model server (Ollama, vLLM,
   llama.cpp, Glyd).
+  - llama.cpp (2026-12-05, CPU): attempted and blocked before anything ran.
+    The model download host `huggingface.co` was refused by this
+    environment's network proxy (CONNECT 403), so no GGUF instruction model
+    could be fetched; the `llamacpp` preset, `starlings models`, a tool-calling
+    `-c` one-shot and a harness-rig task were therefore not run against a real
+    server. To run it: start `llama-server -m <qwen2.5-1.5b-instruct-q4_k_m.gguf>
+    --jinja --port 8080`, set `llm_provider = "llamacpp"` in a config named by
+    `STARLINGS_CONFIG`, then `starlings models` and
+    `starlings -c "read README.md and quote its first heading"`.
+  - vLLM: needs a GPU; not attempted.
 - The kill switch was used between turns of one task, not while a tool call
   was in flight.
 - Raft clustering, storage and qualification workflows were out of scope.

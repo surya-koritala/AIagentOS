@@ -70,6 +70,14 @@ allow = ["blessing", "WTFPL"]
 multiple-versions = "warn"
 wildcards = "deny"
 highlight = "all"
+# rustls uses the `ring` crypto provider everywhere (see crates/kernel/src/crypto.rs).
+# aws-lc-rs needs CMake (and NASM on Windows) to build and would make rustls'
+# implicit provider choice ambiguous, so it must not arrive through a
+# dependency's default features.
+deny = [
+    { crate = "aws-lc-rs", reason = "rustls uses the ring provider; see crates/kernel/src/crypto.rs" },
+    { crate = "aws-lc-sys", reason = "rustls uses the ring provider; see crates/kernel/src/crypto.rs" },
+]
 
 [sources]
 unknown-registry = "deny"

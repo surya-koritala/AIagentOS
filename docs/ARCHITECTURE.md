@@ -73,8 +73,14 @@ docs/          # This doc + spec, roadmap, runbook, package format
 ```
 
 **Rust-only.** No Python/TS/Go runtimes, SDKs, or bindings anywhere in the
-product. TLS is `rustls` (ring provider, no C toolchain). Embeddings are
-pure-Rust and deterministic. Persistence is bundled `rusqlite`.
+product. Wire, cluster and updater TLS is `rustls` with the `ring` crypto
+provider, installed as the process default by every binary's `main`
+(`kernel::crypto::install_default_crypto_provider`); `ring` needs only a C
+compiler on Linux, macOS, Windows and ARM, while `aws-lc-rs` would also need
+CMake (and NASM on Windows), so `deny.toml` bans it. Outbound HTTP to model
+providers goes through `reqwest` 0.12 with its default platform TLS
+(OpenSSL on Linux, SChannel on Windows, Security.framework on macOS).
+Embeddings are pure-Rust and deterministic. Persistence is bundled `rusqlite`.
 
 ---
 

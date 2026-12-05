@@ -359,3 +359,27 @@ async fn starlingsctl_receipt_round_trip_verifies_offline_and_detects_tampering(
         "foreign key verified a receipt"
     );
 }
+
+#[test]
+fn starlingsctl_receipt_keygen_writes_a_mountable_key_and_never_overwrites_it() {
+    let directory = tempfile::tempdir().unwrap();
+    let key = directory.path().join("receipt-signing-key.pk8");
+    let key_path = key.to_str().unwrap();
+    let output = offline_starlingsctl(&["receipt", "keygen", key_path]);
+    assert_success(&output, "receipt keygen");
+    let published = kernel::receipt::TrustedReceiptKey::from_json(&output.stdout).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&key).unwrap().permissions().mode();
+        assert_eq!(mode & 0o077, 0, "the key is owner-only: {mode:o}");
+    }
+    // The file is what `[receipts] signing_key_path` loads.
+    let signer = kernel::receipt::ReceiptSigner::load_from_file(&key).unwrap();
+    assert_eq!(signer.public_key(), published);
+
+    let original = std::fs::read(&key).unwrap();
+    let again = offline_starlingsctl(&["receipt", "keygen", key_path]);
+    assert!(!again.status.success(), "an existing key was overwritten");
+    assert_eq!(std::fs::read(&key).unwrap(), original);
+}

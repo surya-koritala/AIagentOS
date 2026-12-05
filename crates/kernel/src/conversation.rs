@@ -666,6 +666,7 @@ impl ConversationCaller {
 /// tenant, or the trusted system operator) may answer the turn's requests.
 /// The same identity is recorded as a thread's owner when the thread is
 /// started (see [`authorize_thread_access`]).
+/// Serialisable so a host can keep it with a turn that outlives a restart.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TurnOwner {
@@ -1368,7 +1369,7 @@ impl AgentKernelImpl {
                 executor.lock().await.clear_event_channel();
             }
         }
-        match result {
+        let outcome = match result {
             Ok((_, Some(output), _)) => Ok(output),
             Ok((_, None, _)) => Err(KernelError::Policy(
                 "the paused turn was no longer waiting for an approval".into(),
@@ -1382,7 +1383,9 @@ impl AgentKernelImpl {
                     .or_insert(pending);
                 Err(error)
             }
-        }
+        };
+        self.sync_pending_question_record(agent_id);
+        outcome
     }
 
     /// The steering queue of `agent_id`'s executor. Messages pushed while a
@@ -1430,6 +1433,7 @@ impl AgentKernelImpl {
                 "agent {agent_id} has no pending request '{question_id}'"
             )));
         };
+        self.sync_pending_question_record(agent_id);
         let lifecycle_lock = self.lifecycle_lock(agent_id);
         let _lifecycle = lifecycle_lock.lock().await;
         if let Some(executor) = self

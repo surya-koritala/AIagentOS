@@ -1543,6 +1543,12 @@ pub struct ReceiptConfig {
     /// tool results and final output in each receipt. Off by default: a
     /// receipt then carries digests only. Previews are sensitive.
     pub include_content: bool,
+    /// Ed25519 PKCS#8 signing key mounted from a secret store, outside the
+    /// data directory. Unset keeps `receipt-signing-key.pk8` in the data
+    /// directory (created on first use). The file must not be accessible to
+    /// other users; it is never created or changed. See
+    /// `docs/OBSERVABILITY.md`.
+    pub signing_key_path: Option<PathBuf>,
 }
 
 /// OpenTelemetry span export settings (`[otel]`).

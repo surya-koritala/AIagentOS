@@ -207,7 +207,7 @@ impl ReceiptSigner {
             key_id: self.key_id().to_string(),
             public_key_hex: hex_encode(public_key.public_key()),
             record: body,
-            signature_hex: hex_encode(self.sign_message(&message).as_ref()),
+            signature_hex: hex_encode(&self.sign_message(&message)?),
         };
         let bytes = canonical_json(
             &serde_json::to_value(&envelope)
@@ -452,7 +452,7 @@ mod tests {
             key_id: signer.key_id().to_string(),
             public_key_hex: hex_encode(signer.public_key().public_key()),
             record: body,
-            signature_hex: hex_encode(signer.sign_message(&message).as_ref()),
+            signature_hex: hex_encode(&signer.sign_message(&message).unwrap()),
         };
         let bytes = canonical_json(&serde_json::to_value(&envelope).unwrap()).unwrap();
         assert_eq!(

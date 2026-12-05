@@ -187,9 +187,10 @@ conversation is never modified or deleted.
   limits (see above).
 - Records already evicted by the store or record limits.
 - File ownership and timestamps; only content and permission bits return.
-- After a kernel restart checkpoints still list, but an agent's managed
-  workspace is created fresh, so there is nothing to rewind in the old one
-  unless the agent uses a fixed `workspace_dir`.
+- After a kernel restart an agent is re-attached to its managed workspace
+  under `<data_dir>/workspaces` (or `[sandbox] workspace_root`), so file
+  checkpoints still apply to it. An in-memory kernel keeps its workspaces in
+  the system temporary directory, which a restart may have emptied.
 
 The second manifest of a command step trusts size, mtime and mode to skip
 re-hashing unchanged files; a command that rewrites a file with the same size

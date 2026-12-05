@@ -219,8 +219,9 @@ impl AgentKernelImpl {
         let parent_workspace = sandbox_config.workspace_dir.clone();
         let disk_budget = sandbox_config.max_disk_usage_bytes;
         if private {
-            sandbox_config.workspace_dir = crate::sandbox::SandboxManagerImpl::managed_root()
-                .join(uuid::Uuid::new_v4().to_string());
+            // In this kernel's own workspace root, so start-up reconciliation
+            // of this store (and no other) owns and removes it.
+            sandbox_config.workspace_dir = self.sandbox_manager.new_managed_workspace_path();
         }
         let config = AgentConfig {
             name: spec.name,

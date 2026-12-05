@@ -10,6 +10,8 @@ moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
 
+- A sub-agent's private workspace is created in its own kernel's workspace
+  root, so start-up reconciliation of that store owns and removes it.
 - Private sub-agent workspaces (`crates/kernel/src/overlay.rs`): a
   write-capable sub-agent spawned with `SubagentSpec::private_workspace` works
   in its own managed copy of the parent's workspace, so parallel writers do

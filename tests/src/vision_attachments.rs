@@ -13,7 +13,7 @@ use adapters::openai_compatible::OpenAiCompatibleAdapter;
 use kernel::connector::*;
 use kernel::AgentKernelImpl;
 use serde_json::{json, Value};
-use wiremock::matchers::{method, path};
+use wiremock::matchers::{body_string_contains, method, path};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
 use crate::browser_control::agent_config;
@@ -506,4 +506,194 @@ async fn ui_locate_asks_the_configured_vision_model_through_the_connector() {
         error.contains("did not return the required JSON"),
         "{error}"
     );
+}
+
+/// A grounding reply as the chat-completions body of a mock.
+fn grounding_reply(units: &str, b: [u32; 4]) -> ResponseTemplate {
+    let content = json!({"units": units, "candidates": [
+        {"x": b[0], "y": b[1], "w": b[2], "h": b[3], "confidence": 0.9, "label": "box"}
+    ]})
+    .to_string();
+    ResponseTemplate::new(200).set_body_json(json!({
+        "choices": [{"message": {"role": "assistant", "content": content}, "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": 900, "completion_tokens": 40, "total_tokens": 940}
+    }))
+}
+
+/// "Delete account" (10,50 120x30 in the 400x300 window) on the 0-1000 grid.
+const DELETE_ON_THE_GRID: [u32; 4] = [25, 167, 300, 100];
+
+/// A kernel whose `ui_locate` is served by `model` at `server`, with
+/// `hints` as the operator's coordinate hints and `coordinate_format` auto.
+async fn grounding_kernel(
+    server: &MockServer,
+    model: &str,
+    hints: Vec<kernel::desktop::CoordinateHint>,
+) -> (AgentKernelImpl, kernel::AgentId) {
+    let kernel = kernel_allowing_desktop();
+    let grounder: String = "grounder".into();
+    kernel
+        .connector
+        .set_capability_overrides(&grounder, vision(true));
+    kernel
+        .register_provider(Arc::new(
+            OpenAiCompatibleAdapter::new(format!("{}/v1", server.uri()), model).with_id("grounder"),
+        ))
+        .unwrap();
+    let mut desktop_settings = settings();
+    desktop_settings.grounding.provider = Some(grounder);
+    desktop_settings.grounding.model = Some(model.into());
+    desktop_settings.grounding.coordinate_hints = hints;
+    kernel.configure_desktop(desktop_settings);
+    kernel.install_desktop_driver(Arc::new(FakeDriver(desktop())));
+    kernel.set_desktop_attended(true);
+    let agent = kernel
+        .create_agent_full(agent_config("looker", "standard"))
+        .await
+        .unwrap()
+        .id;
+    crate::browser_control::call(&kernel, agent, "ui_apps", json!({}))
+        .await
+        .unwrap();
+    (kernel, agent)
+}
+
+async fn locate_delete(kernel: &AgentKernelImpl, agent: kernel::AgentId) -> Value {
+    let located = crate::browser_control::call(
+        kernel,
+        agent,
+        "ui_locate",
+        json!({"window": "w1", "instruction": "the delete button"}),
+    )
+    .await
+    .unwrap();
+    located["candidates"][0].clone()
+}
+
+fn grounding_audit(kernel: &AgentKernelImpl, agent: kernel::AgentId) -> Vec<String> {
+    use kernel::observability::ObservabilityEngine;
+    kernel
+        .observability
+        .get_activity_log(agent, None)
+        .into_iter()
+        .filter(|entry| entry.action_type == "desktop_grounding")
+        .map(|entry| entry.description)
+        .collect()
+}
+
+/// A model the shipped hint table knows is asked for its own convention,
+/// with no calibration request: grid values are read as grid values.
+#[tokio::test]
+async fn ui_locate_uses_the_shipped_hint_for_a_known_model() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        // Labelled "pixels", as such models do; the hint decides.
+        .respond_with(grounding_reply("pixels", DELETE_ON_THE_GRID))
+        .mount(&server)
+        .await;
+    let (kernel, agent) = grounding_kernel(&server, "qwen/qwen3-vl-8b-instruct", Vec::new()).await;
+    let candidate = locate_delete(&kernel, agent).await;
+    assert_eq!(candidate["resolved"], true, "{candidate}");
+    assert_eq!(candidate["name"], "Delete account");
+    let requests = bodies(&server, "/v1/chat/completions").await;
+    assert_eq!(requests.len(), 1, "no calibration request");
+    assert!(requests[0].to_string().contains("0 to 1000 grid"));
+    let audit = grounding_audit(&kernel, agent);
+    assert!(
+        audit[0].contains("coordinates=normalized_1000 (hint)"),
+        "{audit:#?}"
+    );
+}
+
+/// A model no hint covers is calibrated once, with a reference image whose
+/// geometry is known; its convention is remembered.
+#[tokio::test]
+async fn ui_locate_calibrates_a_model_without_a_hint_once() {
+    let server = MockServer::start().await;
+    // The reference square (160,60 80x80 in 640x400) on the 0-1000 grid,
+    // labelled "pixels".
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .and(body_string_contains("Locate: the black square"))
+        .respond_with(grounding_reply("pixels", [250, 150, 125, 200]))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(grounding_reply("pixels", DELETE_ON_THE_GRID))
+        .mount(&server)
+        .await;
+    let (kernel, agent) = grounding_kernel(&server, "ui-vision", Vec::new()).await;
+    let candidate = locate_delete(&kernel, agent).await;
+    assert_eq!(candidate["resolved"], true, "{candidate}");
+    assert_eq!(candidate["name"], "Delete account");
+    let candidate = locate_delete(&kernel, agent).await;
+    assert_eq!(candidate["name"], "Delete account");
+
+    let requests = bodies(&server, "/v1/chat/completions").await;
+    assert_eq!(requests.len(), 3, "one calibration, two locates");
+    let first = requests[0].to_string();
+    assert!(first.contains("Locate: the black square"), "{first}");
+    assert!(first.contains("640 x 400"), "{first}");
+    assert!(requests[1].to_string().contains("0 to 1000 grid"));
+    let audit = grounding_audit(&kernel, agent);
+    assert!(
+        audit
+            .iter()
+            .any(|entry| entry.contains("calibration=normalized_1000 (calibrated)")),
+        "{audit:#?}"
+    );
+    assert!(
+        audit
+            .iter()
+            .any(|entry| entry.contains("coordinates=normalized_1000 (calibrated)")),
+        "{audit:#?}"
+    );
+}
+
+/// An inconclusive calibration leaves the reply to be read by its values,
+/// and an operator hint wins over both calibration and the shipped table.
+#[tokio::test]
+async fn an_operator_hint_wins_and_an_inconclusive_calibration_falls_back() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .and(body_string_contains("Locate: the black square"))
+        .respond_with(grounding_reply("pixels", [500, 300, 40, 40]))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(grounding_reply("pixels", [10, 50, 120, 30]))
+        .mount(&server)
+        .await;
+    let (kernel, agent) = grounding_kernel(&server, "ui-vision", Vec::new()).await;
+    let candidate = locate_delete(&kernel, agent).await;
+    assert_eq!(candidate["name"], "Delete account", "{candidate}");
+    let audit = grounding_audit(&kernel, agent);
+    assert!(
+        audit
+            .iter()
+            .any(|entry| entry.contains("calibration=auto (uncalibrated)")),
+        "{audit:#?}"
+    );
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(grounding_reply("pixels", DELETE_ON_THE_GRID))
+        .mount(&server)
+        .await;
+    let hints = vec![kernel::desktop::CoordinateHint {
+        model: "ui-*".into(),
+        coordinate_format: kernel::desktop::CoordinateFormat::Normalized1000,
+        note: String::new(),
+    }];
+    let (kernel, agent) = grounding_kernel(&server, "ui-vision", hints).await;
+    let candidate = locate_delete(&kernel, agent).await;
+    assert_eq!(candidate["name"], "Delete account", "{candidate}");
+    assert_eq!(bodies(&server, "/v1/chat/completions").await.len(), 1);
 }

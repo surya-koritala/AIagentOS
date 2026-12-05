@@ -147,12 +147,11 @@ impl TurnReport {
     }
 }
 
-fn changing_steps(report: &Report) -> Vec<(&str, &str)> {
+fn changing_steps(report: &Report) -> Vec<&harness::docs::PlanStep> {
     report
         .steps
         .iter()
         .filter(|step| step.kind == StepKind::Changing && step.status == StepStatus::Pending)
-        .map(|step| (step.id.as_str(), step.title.as_str()))
         .collect()
 }
 
@@ -172,8 +171,15 @@ pub fn render_plan_approval(report: Option<&Report>, plan_version: u64, prompt: 
             "{} step(s) change state and are waiting:\n",
             steps.len()
         ));
-        for (id, title) in steps {
-            text.push_str(&format!("  - {id} — {title}\n"));
+        for step in steps {
+            text.push_str(&format!("  - {} — {}\n", step.id, step.title));
+            // Approving the plan approves exactly these calls: show them.
+            for call in &step.approved_calls {
+                text.push_str(&format!(
+                    "      approving the plan also approves: {}\n",
+                    call.display()
+                ));
+            }
         }
     }
     text.push_str(&format!("\n{prompt}\n"));
@@ -595,6 +601,50 @@ mod tests {
             Some("Process this input\n\nInput:\ntext")
         );
         assert_eq!(headless_prompt(&args(&[]), Some("")), None);
+    }
+
+    #[test]
+    fn the_plan_approval_prompt_shows_the_calls_it_approves() {
+        let step = |id: &str, calls: Vec<harness::docs::PlannedCall>| harness::docs::PlanStep {
+            id: id.into(),
+            title: format!("title of {id}"),
+            detail: String::new(),
+            kind: StepKind::Changing,
+            role: "tester".into(),
+            tools: vec!["run_command".into()],
+            depends_on: Vec::new(),
+            status: StepStatus::Pending,
+            approved_calls: calls,
+        };
+        let report = Report {
+            plan_version: 3,
+            found: String::new(),
+            proposal: String::new(),
+            findings: Vec::new(),
+            steps: vec![
+                step(
+                    "s1",
+                    vec![harness::docs::PlannedCall {
+                        tool: "run_command".into(),
+                        arguments: serde_json::json!({"command": "python3", "args": ["-m", "unittest"]}),
+                        uses: 2,
+                    }],
+                ),
+                step("s2", Vec::new()),
+            ],
+            will_change: Vec::new(),
+            will_not_do: Vec::new(),
+            open_risks: Vec::new(),
+            problems: Vec::new(),
+        };
+        let text = render_plan_approval(Some(&report), 3, "Approve?");
+        assert!(
+            text.contains(
+                "approving the plan also approves: run_command {\"args\":[\"-m\",\"unittest\"],\"command\":\"python3\"} (x2)"
+            ),
+            "{text}"
+        );
+        assert_eq!(text.matches("also approves").count(), 1, "{text}");
     }
 
     #[test]

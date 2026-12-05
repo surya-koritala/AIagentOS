@@ -136,6 +136,7 @@ fn sample_receipt(sequence: u64, previous: Option<String>) -> RunReceipt {
         required_capabilities: vec!["CAP_FILE_WRITE".into()],
         approval_used: None,
         executed: true,
+        approval_source: None,
     };
     RunReceipt {
         schema_version: RECEIPT_SCHEMA_VERSION,

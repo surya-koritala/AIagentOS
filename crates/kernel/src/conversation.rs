@@ -1112,6 +1112,27 @@ impl AgentKernelImpl {
         granted: ApprovalPolicy,
         events: Option<tokio::sync::mpsc::Sender<StreamEvent>>,
     ) -> Result<AgentOutput, KernelError> {
+        self.answer_tool_approval_from(agent_id, call_id, decision, granted, None, events)
+            .await
+    }
+
+    /// [`answer_tool_approval`](Self::answer_tool_approval), naming where an
+    /// approval came from when it was not asked of a person at that moment
+    /// (for example `plan:v2:sha256:…:s3`, an approved plan that listed the
+    /// exact call). The grant is the same exact, single-use grant; `source`
+    /// is recorded with the call in the turn's receipt
+    /// ([`ReceiptToolCall::approval_source`](crate::receipt::ReceiptToolCall::approval_source)).
+    /// The same restrictions apply: this is not a tool and not reachable by
+    /// a model.
+    pub async fn answer_tool_approval_from(
+        &self,
+        agent_id: AgentId,
+        call_id: &str,
+        decision: ToolApprovalDecision,
+        granted: ApprovalPolicy,
+        source: Option<String>,
+        events: Option<tokio::sync::mpsc::Sender<StreamEvent>>,
+    ) -> Result<AgentOutput, KernelError> {
         let Some((_, pending)) = self
             .pending_user_questions
             .remove_if(&agent_id, |_, pending| {
@@ -1144,6 +1165,9 @@ impl AgentKernelImpl {
                     &arguments,
                     granted,
                 )?;
+            }
+            if let (ToolApprovalDecision::Approved, Some(source)) = (&decision, &source) {
+                executor.supply_approval_source(call_id, source);
             }
             executor.supply_approval_decision(call_id, decision.clone());
             if let Some(events) = events.clone() {

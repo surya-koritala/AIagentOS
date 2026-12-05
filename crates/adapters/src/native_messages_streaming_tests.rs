@@ -30,7 +30,8 @@ fn adapters(uri: &str) -> Vec<Box<dyn LlmProviderAdapter>> {
 }
 
 pub(super) fn anthropic_text_fixture() -> String {
-    [event(json!({"type": "message_start", "message": {"usage": {"input_tokens": 11, "output_tokens": 1, "cache_read_input_tokens": 4}}})),
+    // Anthropic counts cache reads apart from `input_tokens`: 7 + 4 = 11 in all.
+    [event(json!({"type": "message_start", "message": {"usage": {"input_tokens": 7, "output_tokens": 1, "cache_read_input_tokens": 4}}})),
         event(json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}})),
         event(json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Hello "}})),
         event(json!({"type": "ping"})),
@@ -55,7 +56,7 @@ async fn anthropic_streamed_usage_matches_unary_and_retains_cumulative_counters(
         .expect(1)
         .mount(&server)
         .await;
-    Mock::given(method("POST")).respond_with(ResponseTemplate::new(200).set_body_json(json!({"content": [{"type": "text", "text": "Hello 🌐"}], "stop_reason": "end_turn", "usage": {"input_tokens": 11, "output_tokens": 3, "cache_read_input_tokens": 4}}))).with_priority(6).expect(1).mount(&server).await;
+    Mock::given(method("POST")).respond_with(ResponseTemplate::new(200).set_body_json(json!({"content": [{"type": "text", "text": "Hello 🌐"}], "stop_reason": "end_turn", "usage": {"input_tokens": 7, "output_tokens": 3, "cache_read_input_tokens": 4}}))).with_priority(6).expect(1).mount(&server).await;
     let adapter = adapters(&server.uri()).remove(0);
     let (streamed, deltas) = collect(adapter.as_ref(), &[]).await.unwrap();
     let unary = adapter

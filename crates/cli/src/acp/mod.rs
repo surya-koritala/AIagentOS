@@ -61,6 +61,70 @@ struct Session {
     thread: AgentId,
     /// The running prompt's turn id.
     turn: Option<String>,
+    /// `/dry-run`: run the following prompts in dry-run mode.
+    dry_run: bool,
+}
+
+/// The slash commands a prompt may be, as offered in
+/// `available_commands_update`. They are operator commands on the session's
+/// thread, served by the conversation hub; none is a tool the model can call.
+pub const COMMANDS: &[(&str, &str, Option<&str>)] = &[
+    ("checkpoints", "List this session's file checkpoints", None),
+    (
+        "rewind",
+        "Restore files and/or fork the conversation to before a checkpoint (default: the latest turn)",
+        Some("[ID] [--files|--conversation|--both] [--force]"),
+    ),
+    ("undo", "Undo the last changing step (files)", Some("[--force]")),
+    (
+        "dry-run",
+        "Judge changing tool calls instead of running them, for the following prompts",
+        Some("[on|off]"),
+    ),
+    ("skills", "List the skills that apply to this session", None),
+    (
+        "skill",
+        "Enable or disable a skill",
+        Some("enable|disable NAME [SCOPE]"),
+    ),
+];
+
+fn available_commands() -> SessionUpdate {
+    SessionUpdate::AvailableCommandsUpdate {
+        available_commands: COMMANDS
+            .iter()
+            .map(|(name, description, hint)| schema::AvailableCommand {
+                name: (*name).into(),
+                description: (*description).into(),
+                input: hint.map(|hint| schema::AvailableCommandInput { hint: hint.into() }),
+            })
+            .collect(),
+    }
+}
+
+/// The skills of a thread as text.
+fn render_skills(skills: &[kernel::conversation::ThreadSkill]) -> String {
+    if skills.is_empty() {
+        return "No skills apply to this session.\n".into();
+    }
+    skills
+        .iter()
+        .map(|skill| {
+            format!(
+                "{} {} [{}] {}{} — {}\n",
+                skill.name,
+                skill.version,
+                skill.scope,
+                if skill.enabled { "enabled" } else { "disabled" },
+                if skill.enabled && !skill.visible {
+                    " (shadowed)"
+                } else {
+                    ""
+                },
+                skill.description
+            )
+        })
+        .collect()
 }
 
 type Pending = oneshot::Sender<Result<Value, RpcError>>;
@@ -270,6 +334,7 @@ impl Shared {
             Session {
                 thread: handle.id,
                 turn: None,
+                dry_run: false,
             },
         );
         serde_json::to_value(NewSessionResult {
@@ -291,7 +356,11 @@ impl Shared {
             .map_err(|error| invalid_params(format!("cannot load the session: {error}")))?;
         lock(&self.sessions)
             .entry(info.thread_id.clone())
-            .or_insert(Session { thread, turn: None });
+            .or_insert(Session {
+                thread,
+                turn: None,
+                dry_run: false,
+            });
         // Replay the conversation so the client can show it.
         let history = self
             .kernel
@@ -462,6 +531,21 @@ impl Shared {
         if text.trim().is_empty() && mode == TurnMode::Direct {
             return Err(invalid_params("the prompt has no text"));
         }
+        if let Some(reply) = self.command(&session_id, thread, text.trim()).await {
+            self.update(
+                &session_id,
+                SessionUpdate::AgentMessageChunk {
+                    content: ContentBlock::text(reply),
+                },
+            );
+            return serde_json::to_value(PromptResult {
+                stop_reason: schema::StopReason::EndTurn,
+            })
+            .map_err(internal);
+        }
+        let dry_run = lock(&self.sessions)
+            .get(&session_id)
+            .is_some_and(|session| session.dry_run);
         let client = ClientCapabilities {
             user_questions: false,
             tool_approvals: true,
@@ -469,7 +553,7 @@ impl Shared {
         };
         let mut turn = self
             .hub
-            .start_local_turn(thread, text, mode, client)
+            .start_local_turn_with(thread, text, mode, client, dry_run)
             .await
             .map_err(|error| RpcError::new(error_code::INVALID_REQUEST, error.to_string()))?;
         if let Some(session) = lock(&self.sessions).get_mut(&session_id) {
@@ -602,6 +686,95 @@ impl Shared {
         serde_json::to_value(PromptResult { stop_reason }).map_err(internal)
     }
 
+    /// Serve a prompt that is one of [`COMMANDS`]; `None` for any other
+    /// prompt, which goes to the agent.
+    async fn command(&self, session_id: &str, thread: AgentId, text: &str) -> Option<String> {
+        use crate::rewind::{parse, render_checkpoints, render_report, RewindCommand};
+        use kernel::file_checkpoints::RewindOptions;
+        let mut words = text.split_whitespace();
+        let name = words.next()?.strip_prefix('/')?;
+        let rest: Vec<&str> = words.collect();
+        let failed = |error: kernel::conversation::ConversationError| format!("Refused: {error}\n");
+        Some(match name {
+            "checkpoints" | "rewind" | "undo" => match parse(text) {
+                Ok(None) => return None,
+                Err(usage) => format!("{usage}\n"),
+                Ok(Some(RewindCommand::List)) => match self.hub.thread_checkpoints(thread).await {
+                    Ok(checkpoints) => render_checkpoints(&checkpoints),
+                    Err(error) => failed(error),
+                },
+                Ok(Some(RewindCommand::Undo { force })) => match self
+                    .hub
+                    .undo_thread(
+                        thread,
+                        RewindOptions {
+                            force,
+                            preview: false,
+                        },
+                    )
+                    .await
+                {
+                    Ok(report) => render_report(&report),
+                    Err(error) => failed(error),
+                },
+                Ok(Some(RewindCommand::Rewind { to, scope, force })) => match self
+                    .hub
+                    .rewind_thread(
+                        thread,
+                        to,
+                        scope,
+                        RewindOptions {
+                            force,
+                            preview: false,
+                        },
+                    )
+                    .await
+                {
+                    Ok(report) => render_report(&report),
+                    Err(error) => failed(error),
+                },
+            },
+            "dry-run" => {
+                let mut sessions = lock(&self.sessions);
+                let session = sessions.get_mut(session_id)?;
+                match rest.as_slice() {
+                    [] => session.dry_run = !session.dry_run,
+                    ["on"] => session.dry_run = true,
+                    ["off"] => session.dry_run = false,
+                    _ => return Some("Use: /dry-run [on|off]\n".into()),
+                }
+                if session.dry_run {
+                    "Dry run on: changing tool calls are judged, not executed.\n".into()
+                } else {
+                    "Dry run off.\n".into()
+                }
+            }
+            "skills" if rest.is_empty() => match self.hub.thread_skills(thread).await {
+                Ok(skills) => render_skills(&skills),
+                Err(error) => failed(error),
+            },
+            "skill" => match rest.as_slice() {
+                [action @ ("enable" | "disable"), name, scope @ ..] if scope.len() <= 1 => {
+                    match self
+                        .hub
+                        .set_thread_skill(
+                            thread,
+                            *name,
+                            scope.first().map(|scope| (*scope).to_string()),
+                            *action == "enable",
+                        )
+                        .await
+                    {
+                        Ok(skill) => render_skills(&[skill]),
+                        Err(error) => failed(error),
+                    }
+                }
+                _ => "Use: /skill enable|disable NAME [SCOPE]\n".into(),
+            },
+            _ => return None,
+        })
+    }
+
     async fn request(self: Arc<Self>, id: Value, name: String, value: Option<Value>) {
         if name != method::INITIALIZE && !self.initialized.load(Ordering::SeqCst) {
             self.send(Outgoing::error(
@@ -610,6 +783,10 @@ impl Shared {
             ));
             return;
         }
+        let loaded = (name == method::SESSION_LOAD)
+            .then(|| params::<LoadSessionParams>(value.clone()).ok())
+            .flatten()
+            .map(|request| request.session_id);
         let result = match name.as_str() {
             method::INITIALIZE => self.initialize(value),
             method::SESSION_NEW => self.new_session(value).await,
@@ -620,10 +797,20 @@ impl Shared {
                 format!("unknown method '{other}'"),
             )),
         };
+        // A new or loaded session is told its slash commands once the
+        // client knows the session id.
+        let announce = match (&result, name.as_str()) {
+            (Ok(result), method::SESSION_NEW) => result["sessionId"].as_str().map(str::to_string),
+            (Ok(_), method::SESSION_LOAD) => loaded,
+            _ => None,
+        };
         self.send(match result {
             Ok(result) => Outgoing::result(id, result),
             Err(error) => Outgoing::error(id, error),
         });
+        if let Some(session_id) = announce {
+            self.update(&session_id, available_commands());
+        }
     }
 }
 

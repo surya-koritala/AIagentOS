@@ -340,3 +340,27 @@ name = "starlings_receipt_write_failures_total"
 type = "counter"
 unit = "receipts"
 labels = []
+
+[[metric]]
+name = "starlings_prompt_input_tokens_total"
+type = "counter"
+unit = "tokens"
+labels = []
+
+[[metric]]
+name = "starlings_prompt_cache_read_tokens_total"
+type = "counter"
+unit = "tokens"
+labels = []
+
+[[metric]]
+name = "starlings_prompt_cache_write_tokens_total"
+type = "counter"
+unit = "tokens"
+labels = []
+
+[[metric]]
+name = "starlings_prompt_cache_hit_ratio"
+type = "gauge"
+unit = "ratio"
+labels = []

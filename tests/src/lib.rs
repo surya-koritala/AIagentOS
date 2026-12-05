@@ -152,3 +152,6 @@ mod surface_parity;
 
 #[cfg(test)]
 mod skills;
+
+#[cfg(test)]
+mod thread_authz;

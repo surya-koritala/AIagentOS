@@ -164,7 +164,14 @@ fn read_usage(json: &Value) -> Option<(LlmUsage, u32)> {
         .get("total_tokens")
         .map(crate::json_usage_u32)
         .unwrap_or_else(|| input.saturating_add(output));
-    Some((LlmUsage::reported(input, output, cached), total))
+    let usage = LlmUsage::reported(input, output, cached).with_cache_write(
+        crate::openai_chat::cache_write_tokens(
+            json.get("usage")
+                .filter(|usage| usage.is_object())
+                .unwrap_or(&json["x_groq"]["usage"]),
+        ),
+    );
+    Some((usage, total))
 }
 
 impl StreamState {

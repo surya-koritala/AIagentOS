@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/), and the
 project uses [Semantic Versioning](https://semver.org/). While pre-1.0, a
 **minor** bump (0.x.0) marks a shipped feature batch and a **patch** (0.x.y)
 marks fixes. Every PR adds an entry under `## [Unreleased]`; cutting a release
+
+### Fixed
+
+- The package registry's rate-limit test no longer fails when a slow runner crosses a one-minute window boundary partway through its requests.
 moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
@@ -29,6 +33,74 @@ moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
   `workspace_base()` the configured base; new `for_store`,
   `store_root_name`, `restore_managed_sandbox` (crate) and
   `SqliteContextManager::workspace_store_name`.
+- Wire and MCP server frames are written in one write: a JSON frame and its
+  newline used to go out as two writes, which on a socket could become two
+  segments and stall request/reply round trips behind Nagle's algorithm and
+  delayed ACKs. `wire_io::write_frame` writes a terminated frame at once.
+  Ported from the closed #427.
+
+- **Security fix:** thread and turn operations now belong to the thread's
+  owner. Before, any user of a tenant (and, for the read operations, any
+  read-only credential) could resume, attach to, read the files of, fork,
+  start turns on, steer or interrupt another user's thread, and see it in
+  `thread_list`. The kernel's wire now checks every operation on an existing
+  thread or turn, and every agent operation on a thread's agent, against the
+  thread's recorded owner before routing it (owner, an administrator of its
+  tenant, or the system operator; the tenant fence as before), and
+  `thread_list` shows only the threads the caller may read. A thread with no
+  recorded owner (started before owners were recorded) is reachable by
+  tenant administrators and the system operator only. Answers stay decided
+  by `conversation::authorize_answer`. New required method
+  `ConversationHost::thread_owner`. See "Authorization" in
+  `docs/PROTOCOL.md`.
+- Headless JSON event stream: `starlings -c ... --output json` (and pipe
+  mode) writes newline-delimited JSON to standard output, schema
+  `starlings.headless.v1`: every typed turn item as the conversation protocol
+  carries it (turn started, message deltas, tool calls with gate decision and
+  error, server requests, usage), then one `result` line with the stop
+  reason and the exit status (unchanged, including 3 for a plan that needs
+  approval). Logs stay on standard error; `--output text` stays the default.
+  See `docs/HEADLESS.md`.
+- Conversation-protocol operations for the kernel's operator features:
+  `thread_checkpoints_list`, `thread_rewind`, `thread_undo`,
+  `thread_dry_run_tool`, `thread_skills_list`, `thread_skill_set`, and
+  `dry_run` on `turn_start`. A thread now records who started it, and
+  `conversation::authorize_thread_access` lets only that user, an
+  administrator of its tenant or the system operator reach these; enabling
+  a skill every agent of the tenant shares needs a tenant administrator.
+  SDK methods on `KernelClient` and `ThreadClient`; `/checkpoints`,
+  `/rewind`, `/undo`, `/dry-run`, `/skills` and `/skill` in `starlings-tui`
+  and `starlings acp` (announced with `available_commands_update`). The
+  desktop backend does not call them yet. `docs/PARITY.md` regenerated.
+- Project instruction files: `AGENTS.md` (else `CLAUDE.md`), one per
+  directory from the workspace root down to the working directory, are added
+  to the system prompt of direct turns, the orchestrator, sub-agents and the
+  verifier as guidance that cannot grant capabilities or approvals. Bounded by
+  `[project_instructions] max_bytes` (default 32 KiB, outer files cut first);
+  each file's path and digest go to the audit log and run receipts; the CLI
+  lists them on standard error. `--no-project-instructions` or
+  `[project_instructions] enabled = false` turns them off.
+- Prompt caching: tool definitions are sent in name order, so the prompt
+  prefix is identical across processes (hash-map order defeated caching
+  between runs). Models that report explicit caching get cache breakpoints
+  (Anthropic `cache_control`; `cache_control` text parts on OpenAI-compatible
+  gateways), with `[provider] prompt_caching = false` to opt out. Cache reads
+  and writes are counted in usage, receipts and the new
+  `starlings_prompt_*` metrics, including the hit ratio.
+- Reasoning effort: `[provider] reasoning_effort`, `starlings
+  --reasoning-effort low|medium|high` and a per-agent kernel setting, sent
+  only to models that report a setting (`reasoning_effort`, `reasoning`
+  object or Anthropic `output_config.effort`); OpenRouter discovery reads it
+  from `supported_parameters`.
+- `[models] auxiliary = "<model>"`: triage and the forced budget summary run
+  on a second, smaller model of the same provider (provider id
+  `auxiliary`), under the same budgets, usage log and receipts; the verifier
+  can use it with `[orchestrator.verifier] provider = "auxiliary"`.
+- Reloading a skill into a workspace on Windows no longer fails with a
+  sharing violation (OS error 32). The fresh copy is written beside the old
+  one and swapped in by rename, renames retry briefly while a scanner or
+  indexer holds a file, and a copy that could not be removed is cleaned up
+  on the next load.
 - Cloud deployment. Release tags push the qualified container images to
   `ghcr.io/<owner>/<repo>` (`:<version>` and `:<version>-sandbox`), with
   build provenance and the SPDX SBOM attached, and the release notes pin

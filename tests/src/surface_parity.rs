@@ -79,15 +79,31 @@ fn the_newer_kernel_features_are_claimed_only_where_they_are_wired() {
         Feature::ComputerControlVisibility,
         Feature::Skills,
     ];
+    // Every full claim, and the test that backs it.
+    let claimed = [
+        // `--dry-run`: crates/cli/tests/orchestrate.rs.
+        ("starlings CLI", Feature::DryRun),
+        // `/checkpoints`, `/rewind`, `/undo`, `/dry-run`:
+        // `the_tui_dry_runs_a_turn_then_lists_rewinds_and_undoes_checkpoints`.
+        ("TUI", Feature::Rewind),
+        ("TUI", Feature::DryRun),
+        // `thread_rewind`, `turn_start.dry_run` and friends:
+        // `checkpoints_are_listed_rewound_and_redone_over_the_wire`,
+        // `a_dry_run_turn_judges_changes_without_making_them`.
+        ("server / SDK", Feature::Rewind),
+        ("server / SDK", Feature::DryRun),
+        // Slash commands:
+        // `slash_commands_list_rewind_undo_and_dry_run_without_reaching_the_model`.
+        ("ACP", Feature::Rewind),
+        ("ACP", Feature::DryRun),
+    ];
     for surface in surfaces() {
         for feature in newer {
             assert!(!feature.required());
             let support = surface.support(feature).expect("declared");
-            // Only the `starlings` CLI wires any of them fully (`--dry-run`).
             if *support == Support::Supported {
-                assert_eq!(
-                    (surface.surface, feature),
-                    ("starlings CLI", Feature::DryRun),
+                assert!(
+                    claimed.contains(&(surface.surface, feature)),
                     "{}: {} is claimed as supported",
                     surface.surface,
                     feature.name()
@@ -105,18 +121,13 @@ fn the_newer_kernel_features_are_claimed_only_where_they_are_wired() {
         cli.support(Feature::Rewind),
         Some(Support::Partial(_))
     ));
-    // Wire clients have no rewind or dry-run operation.
-    for surface in [
-        starlings_sdk::parity::surface_capabilities(),
-        starlings_tui::surface_capabilities(),
-        tauri_app::surface_capabilities(),
-    ] {
-        for feature in [Feature::Rewind, Feature::DryRun] {
-            assert!(matches!(
-                surface.support(feature),
-                Some(Support::Pending(_))
-            ));
-        }
+    // The desktop backend does not call the wire operations yet.
+    let desktop = tauri_app::surface_capabilities();
+    for feature in [Feature::Rewind, Feature::DryRun, Feature::Skills] {
+        assert!(matches!(
+            desktop.support(feature),
+            Some(Support::Pending(_))
+        ));
     }
 }
 

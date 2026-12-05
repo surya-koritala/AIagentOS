@@ -591,6 +591,48 @@ impl Shared {
         &self,
         prompt: &str,
     ) -> Result<Result<T, StructuredError>, PortError> {
+        self.ask_plain_on(self.agent, prompt).await
+    }
+
+    /// One tool-free turn of `agent`, driven to completion: the main agent's
+    /// under its turn lock, any other (the auxiliary agent) directly.
+    async fn turn_shaped_on(
+        &self,
+        agent: AgentId,
+        prompt: &str,
+        step_id: &str,
+        shape: Option<TurnShape>,
+    ) -> Result<(TurnOutcome, TurnContext), PortError> {
+        if agent == self.agent {
+            return self.main_turn_shaped(prompt, step_id, shape).await;
+        }
+        let mut context = TurnContext::main(step_id);
+        let outcome = self
+            .waiter
+            .retry(|| async {
+                match shape.clone() {
+                    Some(shape) => self.port.turn_shaped(agent, prompt, shape).await,
+                    None => self.port.turn(agent, prompt).await,
+                }
+            })
+            .await?;
+        match self.drive(agent, outcome, &mut context).await {
+            Ok(Driven::Finished(outcome)) => Ok((outcome, context)),
+            Ok(Driven::Waiting(_)) => Err(PortError::new(
+                "the auxiliary agent's turn is waiting on a request that cannot be answered",
+            )),
+            Err(ChildFail::Timeout) => Err(PortError::new("the auxiliary agent's turn timed out")),
+            Err(ChildFail::Port(error)) => Err(error),
+        }
+    }
+
+    /// [`ask_main_plain`](Self::ask_main_plain) asked of `agent`, which is
+    /// the main agent or the auxiliary agent on the smaller model.
+    pub(crate) async fn ask_plain_on<T: PhaseReply>(
+        &self,
+        agent: AgentId,
+        prompt: &str,
+    ) -> Result<Result<T, StructuredError>, PortError> {
         /// A usable reply, or why it is not one, together with the reply
         /// itself when the orchestrator could still use it degraded.
         fn read<T: PhaseReply>(outcome: &TurnOutcome) -> Result<T, (StructuredError, Option<T>)> {
@@ -628,7 +670,7 @@ impl Shared {
             Ok(reply) => Ok(reply),
             Err(error) => degraded.ok_or(error),
         };
-        if self.port.supports_structured(self.agent).await {
+        if self.port.supports_structured(agent).await {
             let shape = Some(TurnShape {
                 tools: Some(Vec::new()),
                 schema: Some(ReplySchema {
@@ -641,7 +683,7 @@ impl Shared {
                 // A failed constrained request is not final: the fenced path
                 // below is the fallback, whatever went wrong with it.
                 let Ok((outcome, _)) = self
-                    .main_turn_shaped(&ask, "orchestrator", shape.clone())
+                    .turn_shaped_on(agent, &ask, "orchestrator", shape.clone())
                     .await
                 else {
                     break;
@@ -661,13 +703,13 @@ impl Shared {
                 None => prompt.to_string(),
             };
             let (outcome, _) = self
-                .main_turn_shaped(&ask, "orchestrator", no_tools)
+                .turn_shaped_on(agent, &ask, "orchestrator", no_tools)
                 .await?;
             let result = settle(read::<T>(&outcome), &mut degraded);
             return Ok(last(result, degraded));
         }
         let (outcome, _) = self
-            .main_turn_shaped(prompt, "orchestrator", no_tools.clone())
+            .turn_shaped_on(agent, prompt, "orchestrator", no_tools.clone())
             .await?;
         let error = match settle(read::<T>(&outcome), &mut degraded) {
             Ok(reply) => return Ok(Ok(reply)),
@@ -675,7 +717,7 @@ impl Shared {
         };
         let repair = prompts::repair(&error.to_string(), true);
         let (outcome, _) = self
-            .main_turn_shaped(&repair, "orchestrator", no_tools)
+            .turn_shaped_on(agent, &repair, "orchestrator", no_tools)
             .await?;
         let result = settle(read::<T>(&outcome), &mut degraded);
         Ok(last(result, degraded))

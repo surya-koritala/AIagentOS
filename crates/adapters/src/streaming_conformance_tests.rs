@@ -85,6 +85,7 @@ pub(super) async fn collect(
         LlmRequestOptions {
             max_output_tokens: Some(41),
             timeout: Some(Duration::from_secs(5)),
+            ..Default::default()
         },
         &cancellation,
         ProviderEventSink::new(sender),
@@ -678,6 +679,7 @@ async fn native_stream_without_event_sink_preserves_history_and_zero_usage() {
                 LlmRequestOptions {
                     max_output_tokens: Some(9),
                     timeout: Some(Duration::from_secs(5)),
+                    ..Default::default()
                 },
             )
             .await

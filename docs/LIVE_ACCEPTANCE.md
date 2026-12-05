@@ -260,7 +260,9 @@ run `git status`, then `git status --short`, then `git push`, one
   with the suggested prefix `git status --short`, and `git push` prompted
   again and was denied. The log is kept as `run-1-driver-fault.log`.
 - **Cost.** About 46,000 tokens over both runs. The OpenRouter usage
-  counter read US$0.858222301 before and after, so the counter may lag.
+  counter read US$0.858222301 just before and just after the runs, and
+  US$0.866073899 about an hour later. So the runs cost about US$0.008, at
+  most (other agents share the counter).
 
 ## Not run
 

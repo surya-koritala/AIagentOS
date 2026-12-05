@@ -14,6 +14,11 @@ moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
 
+- Reloading a skill into a workspace on Windows no longer fails with a
+  sharing violation (OS error 32). The fresh copy is written beside the old
+  one and swapped in by rename, renames retry briefly while a scanner or
+  indexer holds a file, and a copy that could not be removed is cleaned up
+  on the next load.
 - Cloud deployment. Release tags push the qualified container images to
   `ghcr.io/<owner>/<repo>` (`:<version>` and `:<version>-sandbox`), with
   build provenance and the SPDX SBOM attached, and the release notes pin

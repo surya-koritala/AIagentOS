@@ -356,6 +356,34 @@ impl Turn {
         resolution
     }
 
+    /// Check that `caller` may give `answer` to the pending request, without
+    /// answering it.
+    pub(crate) fn check_answer(
+        &self,
+        caller: &ConversationCaller,
+        request_id: &str,
+        answer: &ServerRequestAnswer,
+    ) -> Result<(), ConversationError> {
+        let pending = lock(&self.pending);
+        let Some(entry) = pending
+            .as_ref()
+            .filter(|entry| entry.request.request_id == request_id)
+        else {
+            return Err(ConversationError::not_found(
+                "no such pending request (it may already have been answered)",
+            ));
+        };
+        if !answer.applies_to(&entry.request.body) {
+            return Err(ConversationError::invalid(format!(
+                "this answer does not apply to a {} request",
+                entry.request.body.kind()
+            )));
+        }
+        kernel::conversation::authorize_answer(&self.owner, caller, &entry.request.body, answer)
+            .map(|_| ())
+            .map_err(|denied| ConversationError::denied(denied.to_string()))
+    }
+
     /// Answer the pending request. At most one answer is ever accepted for a
     /// request: the first caller that passes authorization claims it, and
     /// every later one is refused.
@@ -578,6 +606,7 @@ mod tests {
                 action: None,
                 policy: "user".into(),
                 origin: None,
+                session_rule: None,
             },
             _ => ServerRequestBody::PlanApproval {
                 report: serde_json::Value::Null,

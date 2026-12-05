@@ -155,6 +155,13 @@ enum Segment {
         decision: ToolApprovalDecision,
         level: ApprovalPolicy,
     },
+    /// Approve for the session: install a rule, then resume.
+    SessionRule {
+        call_id: String,
+        rule: kernel::syscall_gate::SessionRuleRequest,
+        level: ApprovalPolicy,
+        approved_by: String,
+    },
 }
 
 fn kernel_error(error: impl std::fmt::Display) -> ConversationError {
@@ -967,6 +974,29 @@ impl ConversationHost for ConversationHub {
                             "no such pending request (it may already have been answered)",
                         )
                     })?;
+                let mut answer = answer;
+                if let ServerRequestAnswer::ApproveSession { .. } = &answer {
+                    turn.check_answer(caller, &request_id, &answer)?;
+                }
+                if let ServerRequestAnswer::ApproveSession { rule, approved_by } = &mut answer {
+                    // Refuse a rule the kernel would not install before the
+                    // answer is accepted, so a bad prefix can be corrected.
+                    let call_id = turn
+                        .pending_requests()
+                        .into_iter()
+                        .find(|request| request.request_id == request_id)
+                        .and_then(|request| match request.body {
+                            ServerRequestBody::ToolApproval { call_id, .. } => Some(call_id),
+                            _ => None,
+                        });
+                    if let Some(call_id) = call_id {
+                        self.kernel()?
+                            .validate_approval_rule(thread, &call_id, rule)
+                            .await
+                            .map_err(|error| ConversationError::invalid(error.to_string()))?;
+                    }
+                    *approved_by = caller.describe();
+                }
                 let resolution = turn.answer(caller, &request_id, answer)?;
                 Ok(ConversationResponse::Answered {
                     request_id,
@@ -1241,6 +1271,23 @@ impl TurnDriver {
                     .answer_tool_approval(agent, &call_id, decision, level, Some(sender))
                     .await
             }),
+            Segment::SessionRule {
+                call_id,
+                rule,
+                level,
+                approved_by,
+            } => Box::pin(async move {
+                kernel
+                    .answer_tool_approval_with_rule(
+                        agent,
+                        &call_id,
+                        &rule,
+                        level,
+                        &approved_by,
+                        Some(sender),
+                    )
+                    .await
+            }),
         };
         tokio::pin!(run);
         let result = loop {
@@ -1381,7 +1428,7 @@ impl TurnDriver {
             };
             next = Some(if question.tool == TOOL_APPROVAL_PAUSE {
                 let policy = question.approval_policy.unwrap_or(ApprovalPolicy::User);
-                let body = tool_approval_body(
+                let mut body = tool_approval_body(
                     &self.kernel,
                     self.thread,
                     &question.id,
@@ -1390,6 +1437,13 @@ impl TurnDriver {
                     policy,
                     None,
                 );
+                // The thread's own call may be approved for the session.
+                if let ServerRequestBody::ToolApproval { session_rule, .. } = &mut body {
+                    *session_rule = self
+                        .kernel
+                        .approval_rule_offer(self.thread, &question.id)
+                        .await;
+                }
                 match self
                     .turn
                     .ask(body, config.tool_approval_timeout, TimeoutPolicy::Deny)
@@ -1402,6 +1456,15 @@ impl TurnDriver {
                             level,
                         }
                     }
+                    Resolution::Answered(
+                        ServerRequestAnswer::ApproveSession { rule, approved_by },
+                        level,
+                    ) => Segment::SessionRule {
+                        call_id: question.id.clone(),
+                        rule,
+                        level,
+                        approved_by,
+                    },
                     Resolution::Answered(ServerRequestAnswer::Deny { reason }, level) => {
                         Segment::Approval {
                             call_id: question.id.clone(),
@@ -1785,6 +1848,7 @@ fn tool_approval_body(
         action: Some(kernel::syscall_gate::classify_tool(tool).action.to_string()),
         policy: approval_policy_name(policy).to_string(),
         origin,
+        session_rule: None,
     }
 }
 

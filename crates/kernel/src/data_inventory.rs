@@ -672,6 +672,15 @@ pub const SQLITE_DATA_INVENTORY: &[StaticDataInventoryEntry] = &[
         "retain"
     ),
     sqlite_entry!(
+        "approval_rules",
+        "agent+tenant",
+        "tenant_id; agents.tenant_id via agent_id",
+        "session approval rules: tool name, argument matcher (command prefix, path prefix or contract digest) and a pseudonymous creator digest",
+        "until agent or tenant erasure; revoked when the thread ends or the runtime restarts",
+        "not encrypted; owner-only database file permissions",
+        "erase with agent or tenant"
+    ),
+    sqlite_entry!(
         "deletion_receipts",
         "system",
         "none; receipts intentionally omit subject identifiers",

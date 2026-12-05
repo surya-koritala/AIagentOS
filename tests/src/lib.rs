@@ -151,4 +151,7 @@ mod surface_parity;
 mod skills;
 
 #[cfg(test)]
+mod approval_rules;
+
+#[cfg(test)]
 mod thread_authz;

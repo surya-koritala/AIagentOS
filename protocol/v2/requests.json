@@ -812,6 +812,15 @@
     "thread_id": "00000000-0000-0000-0000-000000000001"
   },
   {
+    "op": "approval_rules_list",
+    "thread_id": "00000000-0000-0000-0000-000000000001"
+  },
+  {
+    "op": "approval_rule_revoke",
+    "rule_id": "fixture",
+    "thread_id": "00000000-0000-0000-0000-000000000001"
+  },
+  {
     "op": "thread_checkpoints_list",
     "thread_id": "00000000-0000-0000-0000-000000000001"
   },

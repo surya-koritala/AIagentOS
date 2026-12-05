@@ -1060,6 +1060,17 @@ const REQUEST_VARIANTS: &[Variant] = &[
         fields: &[Field::required("thread_id", S), Field::required("name", S)],
     },
     Variant {
+        tag: "approval_rules_list",
+        fields: &[Field::required("thread_id", S)],
+    },
+    Variant {
+        tag: "approval_rule_revoke",
+        fields: &[
+            Field::required("thread_id", S),
+            Field::required("rule_id", S),
+        ],
+    },
+    Variant {
         tag: "thread_checkpoints_list",
         fields: &[Field::required("thread_id", S)],
     },
@@ -1156,6 +1167,8 @@ pub fn conformance_request_fixtures(protocol_version: u32) -> Result<Vec<Value>,
                         | "ping"
                         | "erase_data"
                         | "memory_consolidate"
+                        | "approval_rules_list"
+                        | "approval_rule_revoke"
                         | "prove_node_identity"
                         | "set_node_availability"
                         | "set_node_profile"
@@ -2292,7 +2305,7 @@ mod tests {
             }
         }
         assert_eq!(conformance_request_fixtures(1).unwrap().len(), 100);
-        assert_eq!(conformance_request_fixtures(2).unwrap().len(), 150);
+        assert_eq!(conformance_request_fixtures(2).unwrap().len(), 152);
         assert!(conformance_request_fixtures(0).is_err());
         assert!(conformance_request_fixtures(PROTOCOL_VERSION + 1).is_err());
     }

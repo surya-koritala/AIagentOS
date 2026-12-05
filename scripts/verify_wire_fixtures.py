@@ -22,6 +22,8 @@ from urllib.parse import urlparse
 MAX_FRAME_BYTES = 8 * 1024 * 1024
 SUPPORTED_VERSIONS = (1, 2)
 V2_ONLY_OPERATIONS = {
+    "approval_rule_revoke",
+    "approval_rules_list",
     "abort_cluster_member_certificate_rollout",
     "cancel_request",
     "claim_cluster_agent_ownership",

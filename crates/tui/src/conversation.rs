@@ -548,6 +548,14 @@ impl ConversationView {
                     ServerRequestBody::UserQuestion { .. } => {
                         "answer the question · Enter send · Esc interrupt".into()
                     }
+                    ServerRequestBody::ToolApproval {
+                        session_rule: Some(offer),
+                        origin: None,
+                        ..
+                    } => format!(
+                        "y allow once · s allow for the session ({}) · n deny · Esc interrupt",
+                        session_rule_label(offer)
+                    ),
                     ServerRequestBody::ToolApproval { .. } => {
                         "y allow this one call · n deny · Esc interrupt".into()
                     }
@@ -901,8 +909,21 @@ impl ConversationView {
                     .unwrap_or(typed);
                 self.answer(ServerRequestAnswer::Answer { text })
             }
-            ServerRequestBody::ToolApproval { .. } => match key {
+            ServerRequestBody::ToolApproval {
+                session_rule,
+                origin,
+                ..
+            } => match key {
                 Key::Char('y') => self.answer(ServerRequestAnswer::Approve),
+                // The rule takes the server's suggestion; the CLI lets the
+                // user type a narrower or wider prefix.
+                Key::Char('s') if origin.is_none() => match session_rule.clone() {
+                    Some(offer) => self.answer(ServerRequestAnswer::ApproveSession {
+                        rule: suggested_rule(&offer),
+                        approved_by: String::new(),
+                    }),
+                    None => None,
+                },
                 Key::Char('n') => self.answer(ServerRequestAnswer::Deny { reason: None }),
                 _ => None,
             },
@@ -1121,6 +1142,27 @@ impl ConversationView {
     }
 }
 
+/// A session rule offer in a few words: the suggested prefix or "exact
+/// arguments".
+fn session_rule_label(offer: &starlings_sdk::SessionRuleOffer) -> String {
+    match offer.kind.as_str() {
+        "command_prefix" => format!("commands starting `{}`", offer.suggested.join(" ")),
+        "path_prefix" => format!("paths under `{}`", offer.suggested.join("")),
+        _ => "these exact arguments".into(),
+    }
+}
+
+/// The rule the server suggested.
+fn suggested_rule(offer: &starlings_sdk::SessionRuleOffer) -> starlings_sdk::SessionRuleRequest {
+    let mut rule = starlings_sdk::SessionRuleRequest::default();
+    match offer.kind.as_str() {
+        "command_prefix" => rule.command_prefix = Some(offer.suggested.clone()),
+        "path_prefix" => rule.path_prefix = offer.suggested.first().cloned(),
+        _ => {}
+    }
+    rule
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1170,6 +1212,7 @@ mod tests {
                 action: None,
                 policy: "user".into(),
                 origin: None,
+                session_rule: None,
             },
         )
     }
@@ -1400,6 +1443,43 @@ mod tests {
                 thread_id: "agent-1".into(),
                 request_id: "req-2".into(),
                 answer: ServerRequestAnswer::Deny { reason: None },
+            })
+        );
+    }
+
+    #[test]
+    fn s_approves_a_call_for_the_session_only_when_offered() {
+        let mut view = view();
+        started(&mut view, "status");
+        view.apply(TurnEvent::Request(tool_approval("req-1")));
+        assert_eq!(view.on_key(Key::Char('s')), None, "no offer, no rule");
+        let mut offered = tool_approval("req-2");
+        if let ServerRequestBody::ToolApproval { session_rule, .. } = &mut offered.body {
+            *session_rule = Some(starlings_sdk::SessionRuleOffer {
+                kind: "command_prefix".into(),
+                suggested: vec!["git".into(), "status".into()],
+            });
+        }
+        let mut view = self::view();
+        started(&mut view, "status");
+        view.apply(TurnEvent::Request(offered));
+        assert!(
+            view.status.contains("s allow for the session"),
+            "{}",
+            view.status
+        );
+        assert_eq!(
+            view.on_key(Key::Char('s')),
+            Some(ConversationAction::Answer {
+                thread_id: "agent-1".into(),
+                request_id: "req-2".into(),
+                answer: ServerRequestAnswer::ApproveSession {
+                    rule: starlings_sdk::SessionRuleRequest {
+                        command_prefix: Some(vec!["git".into(), "status".into()]),
+                        ..Default::default()
+                    },
+                    approved_by: String::new(),
+                },
             })
         );
     }

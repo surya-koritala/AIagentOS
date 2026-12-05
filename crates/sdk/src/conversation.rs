@@ -495,6 +495,41 @@ impl KernelClient {
         }
     }
 
+    /// List a thread's live session approval rules.
+    pub async fn approval_rules(
+        &mut self,
+        thread_id: impl Into<String>,
+    ) -> Result<Vec<crate::ApprovalRule>, SdkError> {
+        match self
+            .call(Syscall::ApprovalRulesList {
+                thread_id: thread_id.into(),
+            })
+            .await?
+        {
+            SyscallReply::ApprovalRules { rules } => Ok(rules),
+            other => Err(unexpected("ApprovalRules", &other)),
+        }
+    }
+
+    /// Revoke one session approval rule of a thread. Returns whether the
+    /// thread held it.
+    pub async fn revoke_approval_rule(
+        &mut self,
+        thread_id: impl Into<String>,
+        rule_id: impl Into<String>,
+    ) -> Result<bool, SdkError> {
+        match self
+            .call(Syscall::ApprovalRuleRevoke {
+                thread_id: thread_id.into(),
+                rule_id: rule_id.into(),
+            })
+            .await?
+        {
+            SyscallReply::ApprovalRuleRevoked { revoked } => Ok(revoked),
+            other => Err(unexpected("ApprovalRuleRevoked", &other)),
+        }
+    }
+
     /// The file checkpoints of a thread's conversation, oldest first.
     pub async fn thread_checkpoints(
         &mut self,
@@ -1116,6 +1151,39 @@ impl ThreadClient {
     pub async fn read_file(&mut self, name: &str) -> Result<(ThreadFile, String), SdkError> {
         self.control
             .thread_file(self.info.thread_id.clone(), name)
+            .await
+    }
+    /// Approve a `tool_approval` for the rest of the session with `rule`.
+    /// Later calls of the same tool on this thread that the rule covers run
+    /// without asking. Only requests that carry a `session_rule` offer
+    /// accept this answer.
+    pub async fn approve_for_session(
+        &mut self,
+        request_id: &str,
+        rule: crate::SessionRuleRequest,
+    ) -> Result<(), SdkError> {
+        self.answer(
+            request_id,
+            ServerRequestAnswer::ApproveSession {
+                rule,
+                approved_by: String::new(),
+            },
+        )
+        .await
+        .map(|_| ())
+    }
+
+    /// This thread's live session approval rules.
+    pub async fn approval_rules(&mut self) -> Result<Vec<crate::ApprovalRule>, SdkError> {
+        self.control
+            .approval_rules(self.info.thread_id.clone())
+            .await
+    }
+
+    /// Revoke one of this thread's session approval rules.
+    pub async fn revoke_approval_rule(&mut self, rule_id: &str) -> Result<bool, SdkError> {
+        self.control
+            .revoke_approval_rule(self.info.thread_id.clone(), rule_id)
             .await
     }
 }

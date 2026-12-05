@@ -243,6 +243,35 @@ believing them.
   `crates/harness/tests/suite/approvals.rs` (the `listed`/`plan` tests) and
   `listed_calls_are_covered_by_the_approval_digest`.
 
+- **Session approval rules.** A person answering a `tool_approval` request
+  for the thread's own call may choose "allow for this session"
+  (`approve_session`, see `docs/PROTOCOL.md`). The kernel then holds a rule
+  (`crates/kernel/src/syscall_gate/approval_rules.rs`; the Linux analogue is
+  sudo's per-terminal timestamp) for that one thread: tool name plus an
+  argv-token prefix (command tools), a workspace-relative path prefix (file
+  tools) or the exact arguments (anything else). The gate's approval stage
+  consults rules after exact grants; every earlier stage, including the
+  run-mode lockdown and MAC, and cgroup admission still apply, so a rule
+  never lifts research mode. Tools that always need a person (administrator
+  approval, deletions, credentials, package installs, browser and desktop
+  actions, peripherals, `memory_confirm`, a sandbox escalation) cannot get a
+  rule. Rules are never offered for a sub-agent's call: a worker's call still
+  asks every time. Receipts record `approval_source = "session_rule:<id>"`.
+  **Rules do not survive a restart**, for the same reason a plan approval
+  does not: an approval belongs to a person's decision in a running session.
+  They are recorded in the `approval_rules` table for audit (creator as a
+  pseudonymous digest), marked revoked when the thread ends, when they are
+  revoked (`approval_rule_revoke`) and, for every row still live, when a
+  kernel starts its runtime; the gate never reads them back. Agent and tenant
+  erasure delete the rows. No tool, MCP method or wire operation creates a
+  rule; only an authorized answer to a paused call (or the trusted
+  in-process `AgentKernelImpl::grant_session_approval_rule`) does. Tests:
+  `tests/src/approval_rules.rs`,
+  `tests/src/gate_adversarial_props.rs`
+  (`a_session_rule_admits_exactly_its_prefix_on_its_thread`) and
+  `crates/harness-server/tests/wire.rs`
+  (`a_session_rule_approves_matching_calls_and_nothing_else`).
+
 Tests: `tests/src/os_enforcement.rs` (`research_mode_denies_changing_tools_regardless_of_capabilities`,
 `run_mode_sits_between_namespace_and_capability`,
 `plan_approval_is_bound_to_version_and_digest`,

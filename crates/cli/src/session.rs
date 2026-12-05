@@ -18,6 +18,7 @@ use kernel::conversation::{
     StopReason, TurnItem, TurnMode,
 };
 use kernel::execution::UserQuestion;
+use kernel::syscall_gate::{SessionRuleOffer, SessionRuleRequest};
 use kernel::AgentId;
 use tokio::sync::Notify;
 
@@ -331,6 +332,7 @@ pub fn render_tool_approval(
     arguments: &str,
     action: Option<&str>,
     policy: &str,
+    session_rule: Option<&SessionRuleOffer>,
 ) -> String {
     let who = match asker {
         Some(asker) => {
@@ -346,9 +348,77 @@ pub fn render_tool_approval(
         .filter(|action| !action.is_empty())
         .map(|action| format!(" ({action})"))
         .unwrap_or_default();
-    format!(
-        "? {who} wants to run {tool}{class} {arguments}\n  This call needs {policy} approval and runs once if you allow it.\n  [y]es   [n]o\n"
-    )
+    match session_rule {
+        Some(offer) => format!(
+            "? {who} wants to run {tool}{class} {arguments}\n  This call needs {policy} approval. A session rule would also allow later {tool} calls {}.\n  [y]es once   [s]ession rule   [n]o\n",
+            describe_offer(offer)
+        ),
+        None => format!(
+            "? {who} wants to run {tool}{class} {arguments}\n  This call needs {policy} approval and runs once if you allow it.\n  [y]es   [n]o\n"
+        ),
+    }
+}
+
+/// What a session rule offer would cover, in words.
+fn describe_offer(offer: &SessionRuleOffer) -> String {
+    match offer.kind.as_str() {
+        "command_prefix" => "whose command starts with the prefix you choose".into(),
+        "path_prefix" => "on paths under the prefix you choose".into(),
+        _ => "with exactly these arguments".into(),
+    }
+}
+
+/// One decision typed at a tool-approval prompt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApprovalChoice {
+    /// Allow this one call.
+    Once,
+    /// Allow it and install a session rule.
+    Session,
+    /// Deny it.
+    Deny,
+}
+
+/// Read one line typed at a tool-approval prompt that offers a session
+/// rule; `None` when the line is none of the choices.
+pub fn parse_tool_approval_choice(line: &str) -> Option<ApprovalChoice> {
+    match line.trim().to_ascii_lowercase().as_str() {
+        "s" | "session" | "rule" | "always" => Some(ApprovalChoice::Session),
+        other => parse_tool_approval(other).map(|allow| {
+            if allow {
+                ApprovalChoice::Once
+            } else {
+                ApprovalChoice::Deny
+            }
+        }),
+    }
+}
+
+/// The rule asked for at the prefix prompt: an empty line takes the
+/// suggestion; otherwise the line is split into whitespace-separated
+/// tokens (command prefix) or taken as one path (path prefix). The server
+/// checks the result; it never widens what was typed.
+pub fn session_rule_request(offer: &SessionRuleOffer, line: &str) -> SessionRuleRequest {
+    let typed = line.trim();
+    match offer.kind.as_str() {
+        "command_prefix" => SessionRuleRequest {
+            command_prefix: Some(if typed.is_empty() {
+                offer.suggested.clone()
+            } else {
+                typed.split_whitespace().map(str::to_string).collect()
+            }),
+            ..SessionRuleRequest::default()
+        },
+        "path_prefix" => SessionRuleRequest {
+            path_prefix: Some(if typed.is_empty() {
+                offer.suggested.first().cloned().unwrap_or_default()
+            } else {
+                typed.to_string()
+            }),
+            ..SessionRuleRequest::default()
+        },
+        _ => SessionRuleRequest::default(),
+    }
 }
 
 /// Read one line typed at a tool-approval prompt: `Some(true)` to allow,
@@ -476,8 +546,10 @@ fn answer_request(
             action,
             policy,
             origin,
+            session_rule,
             ..
         } => {
+            let offer = session_rule.as_ref().filter(|_| origin.is_none());
             let _ = write!(
                 out,
                 "\n{}",
@@ -486,7 +558,8 @@ fn answer_request(
                     tool,
                     arguments_summary,
                     action.as_deref(),
-                    policy
+                    policy,
+                    offer,
                 )
             );
             loop {
@@ -496,11 +569,54 @@ fn answer_request(
                         reason: Some("input ended before a decision".into()),
                     });
                 };
-                match parse_tool_approval(&line) {
-                    Some(true) => return Some(ServerRequestAnswer::Approve),
-                    Some(false) => return Some(ServerRequestAnswer::Deny { reason: None }),
-                    None => {
-                        let _ = writeln!(out, "type y to allow this one call, or n to deny it");
+                let choice = match offer {
+                    Some(_) => parse_tool_approval_choice(&line),
+                    None => parse_tool_approval(&line).map(|allow| {
+                        if allow {
+                            ApprovalChoice::Once
+                        } else {
+                            ApprovalChoice::Deny
+                        }
+                    }),
+                };
+                match (choice, offer) {
+                    (Some(ApprovalChoice::Once), _) => return Some(ServerRequestAnswer::Approve),
+                    (Some(ApprovalChoice::Deny), _) => {
+                        return Some(ServerRequestAnswer::Deny { reason: None })
+                    }
+                    (Some(ApprovalChoice::Session), Some(offer)) => {
+                        let prefix = match offer.kind.as_str() {
+                            "command_prefix" | "path_prefix" => {
+                                let _ = writeln!(
+                                    out,
+                                    "  Rule prefix (Enter for `{}`):",
+                                    offer.suggested.join(" ")
+                                );
+                                // End of input here still approves nothing.
+                                let Some(line) = read_line("prefix › ") else {
+                                    return Some(ServerRequestAnswer::Deny {
+                                        reason: Some("input ended before a decision".into()),
+                                    });
+                                };
+                                line
+                            }
+                            _ => String::new(),
+                        };
+                        return Some(ServerRequestAnswer::ApproveSession {
+                            rule: session_rule_request(offer, &prefix),
+                            approved_by: String::new(),
+                        });
+                    }
+                    _ => {
+                        let _ = writeln!(
+                            out,
+                            "{}",
+                            if offer.is_some() {
+                                "type y to allow this one call, s to allow it for the session, or n to deny it"
+                            } else {
+                                "type y to allow this one call, or n to deny it"
+                            }
+                        );
                     }
                 }
             }
@@ -608,20 +724,33 @@ pub async fn run_turn(
                         report = Some(shown);
                     }
                 }
-                match answer_request(&request, report.as_ref(), &mut **read_line, terminal.out) {
-                    Some(answer) => {
-                        if let Err(refused) =
-                            hub.answer(thread, request.request_id.clone(), answer).await
-                        {
-                            let _ = writeln!(terminal.progress, "  ✗ {refused}");
+                loop {
+                    match answer_request(&request, report.as_ref(), &mut **read_line, terminal.out)
+                    {
+                        Some(answer) => {
+                            let session_rule =
+                                matches!(answer, ServerRequestAnswer::ApproveSession { .. });
+                            match hub.answer(thread, request.request_id.clone(), answer).await {
+                                Ok(_) => {}
+                                // A refused session rule leaves the request
+                                // waiting: ask again.
+                                Err(refused) if session_rule => {
+                                    let _ = writeln!(terminal.progress, "  ✗ {refused}");
+                                    continue;
+                                }
+                                Err(refused) => {
+                                    let _ = writeln!(terminal.progress, "  ✗ {refused}");
+                                }
+                            }
+                        }
+                        None => {
+                            // Leave the plan waiting: ending the turn approves
+                            // nothing, and the run is saved where it stands.
+                            undecided = true;
+                            let _ = hub.interrupt_turn(thread, turn_id.clone()).await;
                         }
                     }
-                    None => {
-                        // Leave the plan waiting: ending the turn approves
-                        // nothing, and the run is saved where it stands.
-                        undecided = true;
-                        let _ = hub.interrupt_turn(thread, turn_id.clone()).await;
-                    }
+                    break;
                 }
             }
         }
@@ -754,6 +883,7 @@ mod tests {
             r#"{"command":"pytest"}"#,
             Some("execute"),
             "user",
+            None,
         );
         assert!(
             prompt.starts_with(
@@ -762,10 +892,62 @@ mod tests {
             "{prompt}"
         );
         assert!(prompt.contains("pytest"), "{prompt}");
-        let direct = render_tool_approval(None, "delete_file", "{}", None, "user");
+        let direct = render_tool_approval(None, "delete_file", "{}", None, "user", None);
         assert!(
             direct.starts_with("? The agent wants to run delete_file {}"),
             "{direct}"
+        );
+    }
+
+    #[test]
+    fn a_rule_approvable_call_offers_a_session_rule() {
+        let offer = SessionRuleOffer {
+            kind: "command_prefix".into(),
+            suggested: vec!["git".into(), "status".into()],
+        };
+        let prompt = render_tool_approval(
+            None,
+            "run_command",
+            r#"{"command":"git","args":["status"]}"#,
+            Some("exec"),
+            "user",
+            Some(&offer),
+        );
+        assert!(
+            prompt.contains("[y]es once   [s]ession rule   [n]o"),
+            "{prompt}"
+        );
+        assert_eq!(
+            parse_tool_approval_choice("s"),
+            Some(ApprovalChoice::Session)
+        );
+        assert_eq!(parse_tool_approval_choice("y"), Some(ApprovalChoice::Once));
+        assert_eq!(parse_tool_approval_choice("n"), Some(ApprovalChoice::Deny));
+        assert_eq!(parse_tool_approval_choice("maybe"), None);
+        // Enter takes the suggestion; typed text is split into tokens.
+        assert_eq!(
+            session_rule_request(&offer, "").command_prefix,
+            Some(vec!["git".to_string(), "status".to_string()])
+        );
+        assert_eq!(
+            session_rule_request(&offer, "  git  ").command_prefix,
+            Some(vec!["git".to_string()])
+        );
+        let path = SessionRuleOffer {
+            kind: "path_prefix".into(),
+            suggested: vec!["src/a.rs".into()],
+        };
+        assert_eq!(
+            session_rule_request(&path, "src").path_prefix.as_deref(),
+            Some("src")
+        );
+        let exact = SessionRuleOffer {
+            kind: "exact_arguments".into(),
+            suggested: vec![],
+        };
+        assert_eq!(
+            session_rule_request(&exact, "ignored"),
+            SessionRuleRequest::default()
         );
     }
 

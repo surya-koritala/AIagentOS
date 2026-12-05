@@ -4200,6 +4200,18 @@ impl AgentKernelImpl {
     ) -> Result<(), KernelError> {
         let mut failures = Vec::new();
         self.tool_vfs.revoke_agent(agent_id);
+        // A thread's session approval rules end with it.
+        let rules = self.syscall_gate.clear_approval_rules(agent_id);
+        if !rules.is_empty() {
+            if let Err(error) = self
+                .context_manager
+                .revoke_approval_rule_records(&rules, "thread_ended")
+            {
+                failures.push(format!(
+                    "session rule cleanup failed for {agent_id}: {error}"
+                ));
+            }
+        }
         // Peripheral calls carry a local, visible active-use contract. Agent
         // teardown is also revocation: signal every active device operation
         // before waiting on or forcibly invalidating its tool-call guard.
@@ -6962,6 +6974,16 @@ impl AgentKernelImpl {
     /// `stop()` it on shutdown. Starting the returned runtime more than once is
     /// idempotent and does not create duplicate background loops.
     pub fn start_runtime(self: &Arc<Self>) -> crate::runtime::KernelRuntime {
+        // Approvals never survive a restart: session rules recorded by an
+        // earlier process are marked revoked, and the gate starts with none.
+        match self
+            .context_manager
+            .revoke_all_live_approval_rules("restart")
+        {
+            Ok(0) => {}
+            Ok(count) => tracing::info!(count, "revoked session approval rules of an earlier run"),
+            Err(error) => tracing::warn!(%error, "could not mark earlier session rules revoked"),
+        }
         let runtime = crate::runtime::KernelRuntime::new(self.clone());
         let _handles = runtime.start();
         // Handles are intentionally dropped — `running` flag drives the loop

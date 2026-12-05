@@ -469,6 +469,12 @@ pub enum ServerRequestBody {
         /// rather than by the thread's own agent: who is asking.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         origin: Option<ApprovalOrigin>,
+        /// Present when the call may be approved for the rest of the session
+        /// with an `approve_session` answer: what such a rule could cover.
+        /// Absent for tools that always need a person (see
+        /// [`crate::syscall_gate::ApprovalRule`]) and for sub-agents' calls.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_rule: Option<crate::syscall_gate::SessionRuleOffer>,
     },
     /// The orchestrator's plan needs a decision.
     PlanApproval {
@@ -538,6 +544,20 @@ pub enum ServerRequestAnswer {
     },
     /// Approve a `tool_approval` or `plan_approval`.
     Approve,
+    /// Approve a `tool_approval` and install a session rule so that later
+    /// calls of the same tool on this thread that the rule covers are
+    /// approved without asking. Valid only when the request carries a
+    /// `session_rule` offer. With neither prefix the rule covers exactly the
+    /// paused call's arguments.
+    ApproveSession {
+        /// The rule asked for.
+        #[serde(default)]
+        rule: crate::syscall_gate::SessionRuleRequest,
+        /// Who answered, filled in by the server after authorization (never
+        /// read from the wire): `system` or `<tenant>/<user>`.
+        #[serde(skip)]
+        approved_by: String,
+    },
     /// Deny a `tool_approval`.
     Deny {
         /// Why; shown to the model.
@@ -564,6 +584,14 @@ impl ServerRequestAnswer {
                     ServerRequestBody::ToolApproval { .. }
                 )
                 | (
+                    Self::ApproveSession { .. },
+                    ServerRequestBody::ToolApproval {
+                        origin: None,
+                        session_rule: Some(_),
+                        ..
+                    }
+                )
+                | (
                     Self::Approve | Self::RequestChanges { .. } | Self::Reject,
                     ServerRequestBody::PlanApproval { .. }
                 )
@@ -575,6 +603,7 @@ impl ServerRequestAnswer {
         match self {
             Self::Answer { .. } => "answered",
             Self::Approve => "approved",
+            Self::ApproveSession { .. } => "approved_for_session",
             Self::Deny { .. } => "denied",
             Self::RequestChanges { .. } => "changes_requested",
             Self::Reject => "rejected",
@@ -648,6 +677,15 @@ impl ConversationCaller {
     /// The trusted in-process or shared-secret caller.
     pub fn system() -> Self {
         Self { principal: None }
+    }
+
+    /// Who this caller is, for audit records: `system` or
+    /// `<tenant>/<user>`.
+    pub fn describe(&self) -> String {
+        match &self.principal {
+            None => "system".into(),
+            Some(principal) => format!("{}/{}", principal.tenant_id, principal.user_id),
+        }
     }
 
     /// The identity recorded as a turn's owner.
@@ -745,8 +783,10 @@ pub fn authorize_answer(
     } else {
         ApprovalPolicy::User
     };
-    if let (ServerRequestBody::ToolApproval { policy, .. }, ServerRequestAnswer::Approve) =
-        (body, answer)
+    if let (
+        ServerRequestBody::ToolApproval { policy, .. },
+        ServerRequestAnswer::Approve | ServerRequestAnswer::ApproveSession { .. },
+    ) = (body, answer)
     {
         if policy == "administrator" && !admin {
             return Err(AnswerDenied::AdministratorRequired);
@@ -1310,6 +1350,44 @@ impl AgentKernelImpl {
         source: Option<String>,
         events: Option<tokio::sync::mpsc::Sender<StreamEvent>>,
     ) -> Result<AgentOutput, KernelError> {
+        self.answer_tool_approval_inner(agent_id, call_id, decision, granted, source, true, events)
+            .await
+    }
+
+    /// Resume a paused approval that was already resolved by policy (a
+    /// session rule now covers the call), without an exact grant.
+    async fn answer_tool_approval_resolved(
+        &self,
+        agent_id: AgentId,
+        call_id: &str,
+        decision: ToolApprovalDecision,
+        source: Option<String>,
+        exact_grant: bool,
+        events: Option<tokio::sync::mpsc::Sender<StreamEvent>>,
+    ) -> Result<AgentOutput, KernelError> {
+        self.answer_tool_approval_inner(
+            agent_id,
+            call_id,
+            decision,
+            ApprovalPolicy::None,
+            source,
+            exact_grant,
+            events,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn answer_tool_approval_inner(
+        &self,
+        agent_id: AgentId,
+        call_id: &str,
+        decision: ToolApprovalDecision,
+        granted: ApprovalPolicy,
+        source: Option<String>,
+        exact_grant: bool,
+        events: Option<tokio::sync::mpsc::Sender<StreamEvent>>,
+    ) -> Result<AgentOutput, KernelError> {
         let Some((_, pending)) = self
             .pending_user_questions
             .remove_if(&agent_id, |_, pending| {
@@ -1323,7 +1401,7 @@ impl AgentKernelImpl {
         let prepared = async {
             let executor = self.ensure_executor(agent_id).await?;
             let mut executor = executor.lock().await;
-            if decision == ToolApprovalDecision::Approved {
+            if exact_grant && decision == ToolApprovalDecision::Approved {
                 // The pending question carries the arguments as observers
                 // see them, with secret values replaced by digests. The
                 // grant is for the call the model made, so it is taken from
@@ -1386,6 +1464,256 @@ impl AgentKernelImpl {
         };
         self.sync_pending_question_record(agent_id);
         outcome
+    }
+
+    /// Approve the tool call `agent_id`'s paused turn is waiting on *for the
+    /// session*: the kernel installs a session-scoped approval rule (see
+    /// [`crate::syscall_gate::ApprovalRule`]) built from `rule` and the
+    /// paused call, then resumes the turn. The paused call and every later
+    /// call of the same tool on this thread that the rule's matcher covers
+    /// pass the gate's approval stage without asking, while every other
+    /// stage (declaration, namespace, run mode, skill scope, capability, MAC,
+    /// cgroup admission) still applies. Receipts record
+    /// `approval_source = "session_rule:<id>"`.
+    ///
+    /// `granted` must be at least `user`. `created_by` names the person who
+    /// answered (`system` or `<tenant>/<user>`). As with
+    /// [`answer_tool_approval`](Self::answer_tool_approval) the caller is
+    /// responsible for having authorized the approver; this method is not a
+    /// tool, is not exposed through MCP, and is reachable over the wire only
+    /// through `server_request_answer`. Nothing an agent can call creates a
+    /// rule.
+    pub async fn answer_tool_approval_with_rule(
+        &self,
+        agent_id: AgentId,
+        call_id: &str,
+        rule: &crate::syscall_gate::SessionRuleRequest,
+        granted: ApprovalPolicy,
+        created_by: &str,
+        events: Option<tokio::sync::mpsc::Sender<StreamEvent>>,
+    ) -> Result<AgentOutput, KernelError> {
+        let created = self
+            .create_approval_rule(agent_id, call_id, rule, granted, created_by)
+            .await?;
+        let source = format!(
+            "{}{}",
+            crate::syscall_gate::SESSION_RULE_SOURCE_PREFIX,
+            created.id
+        );
+        let result = self
+            .answer_tool_approval_resolved(
+                agent_id,
+                call_id,
+                ToolApprovalDecision::Approved,
+                Some(source),
+                false,
+                events,
+            )
+            .await;
+        if result.is_err() && self.pending_user_question(agent_id).is_none() {
+            // The turn neither resumed nor stays answerable: drop the rule.
+            let _ = self.revoke_approval_rule(agent_id, &created.id);
+        }
+        result
+    }
+
+    /// Check, without changing anything, that `rule` could be installed for
+    /// the tool call `agent_id`'s paused turn is waiting on. The wire uses
+    /// this before it accepts an "allow for this session" answer.
+    pub async fn validate_approval_rule(
+        &self,
+        agent_id: AgentId,
+        call_id: &str,
+        rule: &crate::syscall_gate::SessionRuleRequest,
+    ) -> Result<(), KernelError> {
+        let (_, subject, contract) = self.paused_call_rule_subject(agent_id, call_id).await?;
+        crate::syscall_gate::approval_rules_matcher_for(rule, &subject, &contract)
+            .map(|_| ())
+            .map_err(KernelError::Policy)
+    }
+
+    /// What a session rule for the paused call `call_id` could look like, or
+    /// `None` when the call cannot be approved by a rule. Shown with a
+    /// `tool_approval` request so a client can offer "allow for this
+    /// session".
+    pub async fn approval_rule_offer(
+        &self,
+        agent_id: AgentId,
+        call_id: &str,
+    ) -> Option<crate::syscall_gate::SessionRuleOffer> {
+        let (_, subject, _) = self
+            .paused_call_rule_subject(agent_id, call_id)
+            .await
+            .ok()?;
+        crate::syscall_gate::approval_rules_offer_for(&subject)
+    }
+
+    /// The live session approval rules of a thread.
+    pub fn approval_rules(&self, agent_id: AgentId) -> Vec<crate::syscall_gate::ApprovalRule> {
+        self.syscall_gate.approval_rules(agent_id)
+    }
+
+    /// Revoke one session approval rule of a thread. It stops approving at
+    /// once: a call not yet past the gate's final admission needs a new
+    /// approval. Returns whether the thread held the rule.
+    pub fn revoke_approval_rule(
+        &self,
+        agent_id: AgentId,
+        rule_id: &str,
+    ) -> Result<bool, KernelError> {
+        let removed = self.syscall_gate.revoke_approval_rule(agent_id, rule_id);
+        if removed {
+            self.context_manager
+                .revoke_approval_rule_records(&[rule_id.to_string()], "revoked")
+                .map_err(KernelError::Context)?;
+        }
+        Ok(removed)
+    }
+
+    async fn create_approval_rule(
+        &self,
+        agent_id: AgentId,
+        call_id: &str,
+        rule: &crate::syscall_gate::SessionRuleRequest,
+        granted: ApprovalPolicy,
+        created_by: &str,
+    ) -> Result<crate::syscall_gate::ApprovalRule, KernelError> {
+        let (tool, subject, contract) = self.paused_call_rule_subject(agent_id, call_id).await?;
+        self.install_approval_rule(agent_id, tool, subject, contract, rule, granted, created_by)
+    }
+
+    /// Install a session approval rule for `agent_id` from a trusted
+    /// in-process operator, built from a sample call (`tool_name` with
+    /// `arguments`) that the rule must cover, exactly as an
+    /// `approve_session` answer to that call would. Like
+    /// [`approve_tool_call`](Self::approve_tool_call) this API is
+    /// deliberately absent from the wire, package, SDK-data and MCP
+    /// surfaces; over the wire a rule is created only by answering a paused
+    /// call's `tool_approval` request.
+    pub fn grant_session_approval_rule(
+        &self,
+        agent_id: AgentId,
+        tool_name: &str,
+        arguments: &serde_json::Value,
+        rule: &crate::syscall_gate::SessionRuleRequest,
+        created_by: &str,
+    ) -> Result<crate::syscall_gate::ApprovalRule, KernelError> {
+        let (subject, contract) = self.call_rule_subject(agent_id, tool_name, arguments)?;
+        self.install_approval_rule(
+            agent_id,
+            tool_name.to_string(),
+            subject,
+            contract,
+            rule,
+            ApprovalPolicy::User,
+            created_by,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn install_approval_rule(
+        &self,
+        agent_id: AgentId,
+        tool: String,
+        subject: crate::syscall_gate::RuleSubject,
+        contract: String,
+        rule: &crate::syscall_gate::SessionRuleRequest,
+        granted: ApprovalPolicy,
+        created_by: &str,
+    ) -> Result<crate::syscall_gate::ApprovalRule, KernelError> {
+        if !granted.satisfies(ApprovalPolicy::User) {
+            return Err(KernelError::Policy(
+                "a session rule needs at least a user's approval".into(),
+            ));
+        }
+        let matcher = crate::syscall_gate::approval_rules_matcher_for(rule, &subject, &contract)
+            .map_err(KernelError::Policy)?;
+        let tenant_id = self
+            .context_manager
+            .agent_tenant(agent_id)
+            .map_err(KernelError::Context)?
+            .unwrap_or_else(|| crate::context::DEFAULT_TENANT.to_string());
+        let created = self
+            .syscall_gate
+            .add_approval_rule(
+                agent_id,
+                crate::syscall_gate::NewApprovalRule {
+                    tenant_id,
+                    tool,
+                    matcher,
+                    binding: subject.binding.clone(),
+                    level: ApprovalPolicy::User,
+                    created_by: created_by.to_string(),
+                    ttl_seconds: rule.ttl_seconds,
+                },
+            )
+            .map_err(KernelError::Policy)?;
+        if let Err(error) = self.context_manager.insert_approval_rule(&created) {
+            self.syscall_gate
+                .revoke_approval_rule(agent_id, &created.id);
+            return Err(KernelError::Context(error));
+        }
+        Ok(created)
+    }
+
+    /// The tool, rule subject and approval contract digest of the call
+    /// `agent_id`'s paused turn is waiting on.
+    async fn paused_call_rule_subject(
+        &self,
+        agent_id: AgentId,
+        call_id: &str,
+    ) -> Result<(String, crate::syscall_gate::RuleSubject, String), KernelError> {
+        let question = self
+            .pending_user_questions
+            .get(&agent_id)
+            .filter(|pending| {
+                pending.question.id == call_id && pending.question.tool == TOOL_APPROVAL_PAUSE
+            })
+            .map(|pending| pending.question.clone())
+            .ok_or_else(|| {
+                KernelError::Policy(format!(
+                    "agent {agent_id} has no pending tool approval '{call_id}'"
+                ))
+            })?;
+        let open = match self
+            .executors
+            .get(&agent_id)
+            .map(|entry| Arc::clone(entry.value()))
+        {
+            Some(executor) => executor.lock().await.pending_call_arguments(call_id),
+            None => None,
+        };
+        let arguments = match open {
+            Some(arguments) => arguments,
+            None => serde_json::from_str(&question.arguments).map_err(|error| {
+                KernelError::Policy(format!(
+                    "the paused call's arguments are not valid JSON: {error}"
+                ))
+            })?,
+        };
+        let (subject, contract) =
+            self.call_rule_subject(agent_id, &question.target_tool, &arguments)?;
+        Ok((question.target_tool, subject, contract))
+    }
+
+    /// The rule subject and approval contract digest of one call.
+    fn call_rule_subject(
+        &self,
+        agent_id: AgentId,
+        tool: &str,
+        arguments: &serde_json::Value,
+    ) -> Result<(crate::syscall_gate::RuleSubject, String), KernelError> {
+        let prepared = self
+            .tool_registry
+            .prepare_execution(agent_id, tool, arguments)
+            .map_err(KernelError::Policy)?;
+        let subject = self
+            .tool_registry
+            .approval_rule_subject(tool, &prepared)
+            .ok_or_else(|| {
+                KernelError::Policy(format!("tool '{tool}' does not require approval"))
+            })?;
+        Ok((subject, prepared.approval_contract_digest))
     }
 
     /// The steering queue of `agent_id`'s executor. Messages pushed while a
@@ -1550,6 +1878,7 @@ mod tests {
             action: None,
             policy: policy.into(),
             origin: None,
+            session_rule: None,
         }
     }
 
@@ -1704,6 +2033,32 @@ mod tests {
         assert!(ServerRequestAnswer::Reject.applies_to(&plan));
         assert!(!ServerRequestAnswer::Reject.applies_to(&approval));
         assert!(!ServerRequestAnswer::Deny { reason: None }.applies_to(&plan));
+        // A session rule needs an offer, and never applies to a sub-agent's
+        // call.
+        let session = ServerRequestAnswer::ApproveSession {
+            rule: Default::default(),
+            approved_by: String::new(),
+        };
+        assert!(!session.applies_to(&approval));
+        assert!(!session.applies_to(&plan));
+        let offer = crate::syscall_gate::SessionRuleOffer {
+            kind: "exact_arguments".into(),
+            suggested: Vec::new(),
+        };
+        let mut offered = approval.clone();
+        if let ServerRequestBody::ToolApproval { session_rule, .. } = &mut offered {
+            *session_rule = Some(offer.clone());
+        }
+        assert!(session.applies_to(&offered));
+        if let ServerRequestBody::ToolApproval { origin, .. } = &mut offered {
+            *origin = Some(ApprovalOrigin {
+                agent_id: "a".into(),
+                step_id: "s1".into(),
+                role: "implementer".into(),
+            });
+        }
+        assert!(!session.applies_to(&offered));
+        assert_eq!(session.resolution(), "approved_for_session");
     }
 
     #[test]

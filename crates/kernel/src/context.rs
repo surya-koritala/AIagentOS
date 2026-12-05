@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::memory_manager::Embedder;
 use crate::{AgentId, ContextError};
 
+mod approval_rules;
 #[path = "context/branching.rs"]
 mod branching;
 #[path = "context/clone_store.rs"]
@@ -29,6 +30,7 @@ pub(crate) mod fact_index;
 #[path = "context/memory_store.rs"]
 pub mod memory_store;
 mod run_receipts;
+pub use approval_rules::ApprovalRuleRecord;
 #[path = "context/shared_spills.rs"]
 mod shared_spills;
 pub use branching::{
@@ -559,6 +561,11 @@ pub const DURABLE_DATA_CATALOG: &[DurableDataClassification] = &[
         table: "receipt_signing_keys",
         owner: "system",
         deletion: "retain",
+    },
+    DurableDataClassification {
+        table: "approval_rules",
+        owner: "agent+tenant; creator is a pseudonymous digest",
+        deletion: "erase with agent or tenant; never restored after a restart",
     },
     DurableDataClassification {
         table: "deletion_receipts",
@@ -2557,6 +2564,7 @@ impl SqliteContextManager {
         branching::init_schema(conn)?;
         fact_index::init_schema(conn)?;
         run_receipts::init_schema(conn)?;
+        approval_rules::init_schema(conn)?;
         memory_store::init_schema(conn)?;
         consolidation::init_schema(conn)?;
         crate::schema::complete_migration(conn, schema_version)?;
@@ -6217,6 +6225,7 @@ impl SqliteContextManager {
             "generation_checkpoints",
             "context_pressure",
             "loaded_package_instances",
+            "approval_rules",
         ] {
             let deleted = tx
                 .execute(
@@ -6240,6 +6249,7 @@ impl SqliteContextManager {
                 "generation_checkpoints" => "agent.generation_checkpoints",
                 "context_pressure" => "agent.context_pressure",
                 "loaded_package_instances" => "agent.loaded_package_instances",
+                "approval_rules" => "agent.approval_rules",
                 _ => unreachable!("agent erasure table list is closed"),
             });
         }
@@ -7673,6 +7683,17 @@ impl SqliteContextManager {
             )
             .map_err(|error| ContextError::StorageError(error.to_string()))?;
         record_deleted_rows(&mut deleted_rows, "run_receipts", deleted);
+        let deleted = transaction
+            .execute(
+                &format!(
+                    "DELETE FROM approval_rules
+                     WHERE tenant_id = ?1 OR agent_id IN ({agent_selector})"
+                ),
+                [tenant_id],
+            )
+            .map_err(|error| ContextError::StorageError(error.to_string()))?;
+        record_deleted_rows(&mut deleted_rows, "approval_rules", deleted);
+        crash_erasure_after_step_for_test("tenant.approval_rules");
         for table in ["context_spills", "generation_checkpoints"] {
             let deleted = transaction
                 .execute(
@@ -9370,6 +9391,22 @@ mod tests {
             .unwrap();
         manager.kv_put(agent, "crash-proof", "retained").unwrap();
         manager
+            .insert_approval_rule(&crate::syscall_gate::ApprovalRule {
+                id: format!("rule-{agent}"),
+                thread_id: agent.to_string(),
+                tenant_id: tenant.to_string(),
+                tool: "run_command".into(),
+                matcher: crate::syscall_gate::RuleMatcher::CommandPrefix {
+                    argv: vec!["git".into(), "status".into()],
+                },
+                level: "user".into(),
+                created_by: "system".into(),
+                created_at: "2026-01-01T00:00:00Z".into(),
+                expires_at: None,
+                uses: 0,
+            })
+            .unwrap();
+        manager
             .store_context_spill(
                 agent,
                 &format!("context_spill:crash:{agent}"),
@@ -9693,6 +9730,7 @@ mod tests {
         "tenant.sessions",
         "tenant.api_keys",
         "tenant.users",
+        "tenant.approval_rules",
         "tenant.quota_receipt_scopes",
         "tenant.quota_epochs",
         "tenant.agents",
@@ -9848,6 +9886,7 @@ mod tests {
         "agent.generation_checkpoints",
         "agent.context_pressure",
         "agent.loaded_package_instances",
+        "agent.approval_rules",
         "agent.service_runtime",
         "agent.service_history",
         "agent.quota_receipt_scopes",
@@ -9907,6 +9946,7 @@ mod tests {
                    (SELECT COUNT(*) FROM generation_checkpoints WHERE agent_id = ?1) +
                    (SELECT COUNT(*) FROM context_pressure WHERE agent_id = ?1) +
                    (SELECT COUNT(*) FROM loaded_package_instances WHERE agent_id = ?1) +
+                   (SELECT COUNT(*) FROM approval_rules WHERE agent_id = ?1) +
                    (SELECT COUNT(*) FROM service_runtime WHERE agent_id = ?1) +
                    (SELECT COUNT(*) FROM service_history WHERE agent_id = ?1)",
                 [agent.to_string()],
@@ -11479,6 +11519,56 @@ mod tests {
             crate::schema::CURRENT_SCHEMA_VERSION,
             "idempotent reopen must not duplicate migration entries"
         );
+        crate::schema::verify(&connection).unwrap();
+    }
+
+    /// A store written at version 14 (receipt signing keys, no session
+    /// approval rules) upgrades forward to 15 in place: the new table is
+    /// created, existing rows are kept, and the transition is recorded once.
+    #[test]
+    fn schema_v14_store_upgrades_to_session_approval_rules() {
+        let database = QuotaTestDatabase::new("schema-v14-to-v15");
+        let agent = uuid::Uuid::new_v4();
+        {
+            let manager = SqliteContextManager::new(&database.path).unwrap();
+            manager.kv_put(agent, "kept", "across the upgrade").unwrap();
+            let connection = manager.conn.lock().unwrap();
+            connection
+                .execute_batch(
+                    "DROP TABLE approval_rules;
+                     DELETE FROM schema_migrations WHERE version = 15;
+                     PRAGMA user_version = 14;",
+                )
+                .unwrap();
+        }
+        let manager = SqliteContextManager::new(&database.path).unwrap();
+        assert_eq!(
+            manager.kv_get(agent, "kept").unwrap().as_deref(),
+            Some("across the upgrade")
+        );
+        let connection = manager.conn.lock().unwrap();
+        let version: i64 = connection
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        let migration: String = connection
+            .query_row(
+                "SELECT name FROM schema_migrations WHERE version = 15",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let tables: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table'
+                   AND name IN ('approval_rules', 'receipt_signing_keys')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(version, 15);
+        assert_eq!(version, crate::schema::CURRENT_SCHEMA_VERSION);
+        assert_eq!(migration, "add-session-approval-rules");
+        assert_eq!(tables, 2);
         crate::schema::verify(&connection).unwrap();
     }
 

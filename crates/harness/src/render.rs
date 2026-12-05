@@ -86,6 +86,12 @@ pub fn render_approval_request(request: &ApprovalRequest) -> String {
     ));
     for step in &request.changing_steps {
         text.push_str(&format!("  - {} — {}\n", step.id, step.title));
+        for call in &step.approved_calls {
+            text.push_str(&format!(
+                "      approving the plan also approves: {}\n",
+                call.display()
+            ));
+        }
     }
     text.push_str(&format!("\n{}\n", request.prompt));
     text.push_str("  [a]pprove   [c]hanges <what to change>   [r]eject\n");

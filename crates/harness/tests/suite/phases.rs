@@ -304,9 +304,16 @@ async fn the_plan_prompt_lists_only_tools_the_agent_is_offered() {
         .lines()
         .filter_map(|line| line.strip_prefix("- "))
         .map(|line| line.trim_end_matches(" (read-only)"))
+        .map(|line| line.trim_end_matches(" (each call needs approval)"))
         .filter(|line| !line.contains(' '))
         .collect();
     assert!(listed.contains(&"read_file"), "{listed:?}");
+    // Tools that ask for every call are marked, so the plan can list the
+    // exact calls it needs.
+    assert!(
+        prompt.contains("- run_command (each call needs approval)"),
+        "{prompt}"
+    );
     assert!(listed.contains(&"write_file"), "{listed:?}");
     // No browser driver is attached, so the kernel offers no browser tool.
     assert!(

@@ -216,10 +216,22 @@ true)`. Read-only tools execute normally. For every other tool the gate
 verdict is computed and the model receives a synthetic result,
 
 ```json
-{"dry_run": true, "would": "allow", "note": "not executed"}
+{"dry_run": true, "status": "rehearsed", "would": "allow", "resource": "a.txt",
+ "note": "Rehearsal: this whole turn is a dry run. … Count this change as done …"}
 ```
 
-The final output ends with a table of what would have been done. The turn's
+The note says that every changing tool is simulated, that this is expected
+and not an error, and that the change counts as done for planning. (An
+earlier wording, `"note": "not executed"`, was read by models as a failure,
+and they retried the change with other tools.) A call that repeats a change
+already rehearsed (same tool and resource) gets `"status":
+"already_rehearsed"`; after two such repeats the turn ends and the model is
+asked, with no tools offered, for its closing summary (the receipt's stop
+reason is `tool_call_budget`).
+
+The final output ends with a table of what would have been done, one row per
+requested change: repeats of a change are counted on its row (`write_file
+(x2)`), and the latest verdict stands. The turn's
 receipt has `mode: "dry_run"` and each such tool entry has `executed: false`.
 The model still runs and still costs tokens; only tool side effects are
 withheld.

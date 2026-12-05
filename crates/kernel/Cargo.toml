@@ -53,6 +53,7 @@ cap-std = { workspace = true }
 cap-primitives = { workspace = true }
 semver = { workspace = true }
 regex = { workspace = true }
+png = { workspace = true }
 openraft = { workspace = true }
 opentelemetry = { workspace = true, optional = true }
 opentelemetry_sdk = { workspace = true, optional = true }

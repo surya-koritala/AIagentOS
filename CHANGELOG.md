@@ -16,6 +16,57 @@ moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
 
+- Recorded in `docs/LIVE_ACCEPTANCE.md` that a CPU llama.cpp run of the
+  `llamacpp` preset was attempted and blocked: the network proxy refused
+  `huggingface.co`, so no model could be downloaded. Decision: the preset
+  stays marked "Not run"; vLLM needs a GPU and was not attempted.
+- Applied the still-useful Dependabot bumps that touch neither workflows nor
+  the Dockerfile: `futures` 0.3.34, `serde` 1.0.229, `async-trait` 0.1.92,
+  and in the desktop UI `svelte` 5.60.2, `@playwright/test` 1.65.2 and
+  `@axe-core/playwright` 4.14.1 (newest within the proposed ranges).
+  Decision: `rusqlite` (main already has 0.43) and `vite` (lock already at
+  8.4.1) were already newer than proposed; `@tauri-apps/api` moved with the
+  updater change above; workflow action pins and Dockerfile base images are
+  left to their own pull requests.
+- Desktop updater: `tauri-plugin-updater` 2.10.1 → 2.14.1, with `tauri`
+  2.11.5 → 2.13.0 (which 2.13+ of the plugin requires) and `@tauri-apps/api`
+  2.11.1 → 2.13.0 to keep the front-end API on the same minor as the runtime.
+  Decision: no RustSec advisory covers 2.10.1, but the newer releases fix
+  update-installation faults that affect us: on Linux `check()` no longer
+  overrides `SSL_CERT_FILE`/`SSL_CERT_DIR` with Debian paths (which left the
+  app's TLS clients without roots on other distributions), a failed macOS
+  install no longer deletes the installed app, malformed AppImage payloads are
+  refused before they overwrite the app, and minisign signatures with a
+  non-canonical Ed25519 `S` are rejected. The Rust updater API we call is
+  unchanged; the minisign public key and the `latest.json` endpoint in
+  `tauri.conf.json` are kept as they were. The desktop crate cannot be built
+  in an environment without the WebKitGTK libraries; the Tauri Clippy matrix
+  builds it.
+  Follow-up: the release workflow still installs `tauri-cli` 2.11.4 for
+  bundling and should move to the 2.13 line with the runtime.
+- rustls crypto provider is chosen deliberately: `ring`. Decision: the lock
+  file already contained only `ring` (no `aws-lc-rs`), every rustls user
+  selects it, and it builds with just a C compiler on Linux, macOS, Windows
+  and ARM, whereas `aws-lc-rs` needs CMake (and NASM on Windows). Each binary
+  (`starlings`, `starlings-server`, `starlingsctl`, `starlings-tui`,
+  `starlings-code`, the desktop app) now installs it as the process default
+  at the start of `main` through `kernel::crypto::install_default_crypto_provider`,
+  which also replaces the scattered ad-hoc installs. This keeps rustls config
+  builders, including the desktop updater's provider-less HTTP client, from
+  panicking if a dependency later enables a second provider; `deny.toml` now
+  bans `aws-lc-rs`/`aws-lc-sys` so that cannot happen silently.
+- Pre-rename environment variable names are read again as a deprecated
+  fallback. The rename made `AGENTOS_*`, `AGENT_SERVER_*` and
+  `AGENT_LOG_FORMAT` stop working outright, which silently dropped settings
+  such as the server token or TLS paths from existing service files. The 25
+  operator-facing variables of the Rust binaries (server, `starlingsctl`, TUI,
+  SDK clients, on-device provider, log format), the 15 container-entrypoint
+  variables and `scripts/quickstart.sh`'s port now fall back to the old name
+  with one warning per variable on standard error; the `STARLINGS_*` name
+  wins when both are set. Decision: test-, crash-harness- and
+  qualification-only variables get no fallback, because only this
+  repository's own tests and workflows set them. See
+  `docs/RENAME_MIGRATION.md`.
 - `web_search` providers: a `[web_search]` config table chooses `searxng`,
   `brave` (Brave Search API), `tavily` or `exa`, with an `endpoint` override,
   `api_key_env` (the name of the environment variable holding the key, read at

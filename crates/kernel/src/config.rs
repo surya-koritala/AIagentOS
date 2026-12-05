@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::ProviderId;
 
+pub mod legacy_env;
+
 /// Per-token-class pricing in USD per 1,000 tokens.
 ///
 /// `cached_input_usd_per_1k_tokens` applies only to the cached subset of

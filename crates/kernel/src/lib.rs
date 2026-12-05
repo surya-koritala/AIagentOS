@@ -20,6 +20,7 @@ pub mod connector;
 pub mod context;
 pub mod context_paging;
 pub mod conversation;
+pub mod crypto;
 pub mod custom_tools;
 pub mod data_inventory;
 pub mod database;

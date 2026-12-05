@@ -28,10 +28,36 @@ name that changed and what an existing installation has to do.
 | delegated-authority proof version 1, domain `AIagentOS delegated authority command v1` | version 2, domain `Starlings delegated authority command v2` |
 | join-challenge derivation prefix `AIagentOS replicated join challenge v1` | `Starlings replicated join challenge v1` |
 
-The old environment variables, metric names and binary names are not read or
-installed any more. Update service files, dashboards, alert rules and scripts
-when you upgrade. `AGENT_ID` and other variables that describe an agent rather
-than the product keep their names.
+The old metric names and binary names are not emitted or installed any more.
+Update dashboards, alert rules and scripts when you upgrade. `AGENT_ID` and
+other variables that describe an agent rather than the product keep their
+names.
+
+### Old environment variable names (deprecated, still read)
+
+Operator-facing environment variables are still read under their old names,
+so an existing service file keeps working after the upgrade. When only the old
+name is set its value is used and the process prints one warning per variable
+to standard error (`warning: environment variable AGENTOS_ADDR is deprecated;
+rename it to STARLINGS_ADDR …`). When both names are set the `STARLINGS_*`
+value is used and the warning says the old one is ignored. Rename them at your
+convenience; the old names will be removed in a future release.
+
+| Read by | New name | Old name still accepted |
+|---|---|---|
+| `starlings-server` | `STARLINGS_SERVER_UNIX`, `_TOKEN`, `_TLS_CERT`, `_TLS_KEY`, `_TLS_CLIENT_CA`, `_TLS_CLIENT_CRL`, `_TLS_RELOAD_TRIGGER`, `_TLS_RELOAD_INTERVAL_SECONDS`, `_ALLOW_INSECURE_REMOTE`, `_CONFIG`, `_METRICS_ADDR` | `AGENT_SERVER_*` with the same suffix |
+| `starlingsctl`, `starlings-tui` | `STARLINGS_SERVER_TOKEN` | `AGENT_SERVER_TOKEN` |
+| `starlings`, `starlings-server` logging | `STARLINGS_LOG_FORMAT` | `AGENT_LOG_FORMAT` |
+| SDK clients | `STARLINGS_ADDR`, `STARLINGS_CONNECT_TIMEOUT_MS`, `STARLINGS_TLS_CA`, `STARLINGS_TLS_SERVER_NAME` | `AGENTOS_*` with the same suffix |
+| on-device provider | `STARLINGS_GGUF_MODEL`, `_TOKENIZER`, `_PROVIDER_ID`, `_MODEL_ID`, `_MAX_NEW_TOKENS`, `_TEMPERATURE`, `_MAX_CONTEXT_TOKENS`, `_MAX_MODEL_BYTES`, `_CHAT_TEMPLATE` | `AGENTOS_*` with the same suffix |
+| container entrypoint | `STARLINGS_LLM_PROVIDER`, `STARLINGS_MODEL`, `STARLINGS_BACKUP_*`, `STARLINGS_STORAGE_*` | `AGENTOS_*` with the same suffix |
+| `scripts/quickstart.sh` | `STARLINGS_SERVER_PORT` | `AGENTOS_SERVER_PORT` |
+
+The full list for the Rust binaries is `LEGACY_ENV_ALIASES` in
+`crates/kernel/src/config/legacy_env.rs`. Variables that only drive this
+repository's own tests, crash harnesses and qualification workflows
+(`STARLINGS_TEST_*`, `STARLINGS_*_QUALIFICATION_*`, `STARLINGS_NETWORK_*` and
+similar) have no old-name fallback: nothing outside the repository sets them.
 
 ## What still works without changes
 

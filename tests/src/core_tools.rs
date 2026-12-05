@@ -735,6 +735,158 @@ async fn web_search_queries_the_configured_endpoint() {
     assert_eq!(found["trust"], "untrusted_web_content");
 }
 
+fn keyed_search(
+    provider: kernel::web::SearchProvider,
+    endpoint: String,
+    label: &str,
+) -> (kernel::web::SearchConfig, String) {
+    let name = format!(
+        "STARLINGS_CORE_TOOLS_SEARCH_KEY_{label}_{}",
+        uuid::Uuid::new_v4().simple()
+    );
+    let key = format!("sk-{label}-{}", uuid::Uuid::new_v4().simple());
+    std::env::set_var(&name, &key);
+    let config = kernel::web::WebSearchSettings {
+        provider,
+        endpoint: Some(endpoint),
+        api_key_env: Some(name),
+        max_results: None,
+        timeout_secs: Some(5),
+    }
+    .resolve()
+    .unwrap();
+    (config, key)
+}
+
+#[tokio::test]
+async fn keyed_web_search_providers_go_through_the_gate_and_sandbox() {
+    use wiremock::matchers::{body_partial_json, header, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    let server = MockServer::start().await;
+    let (config, key) = keyed_search(
+        kernel::web::SearchProvider::Tavily,
+        format!("{}/search", server.uri()),
+        "tavily",
+    );
+    Mock::given(method("POST"))
+        .and(path("/search"))
+        .and(header("Authorization", format!("Bearer {key}").as_str()))
+        .and(body_partial_json(
+            json!({"query": "starlings", "max_results": 2}),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "results": [{"title": "Starlings", "url": "https://s.example/", "content": "birds"}]
+        })))
+        .mount(&server)
+        .await;
+
+    // A confined agent whose allowlist does not admit the provider host
+    // reaches nothing, and the refusal does not carry the key.
+    let (confined, agent, _workspace) = workspace_agent("standard").await;
+    confined
+        .resource_broker
+        .web_config()
+        .set_search(Some(config.clone()));
+    let error = failed(
+        &confined,
+        agent,
+        "web_search",
+        json!({"query": "starlings"}),
+    )
+    .await;
+    assert!(!error.contains(&key), "{error}");
+
+    // Allowlisting a loopback host does not help: confined sandboxes only
+    // reach public addresses on ports 80/443, with or without a key.
+    let kernel = AgentKernelImpl::new().unwrap();
+    let workspace = temp_workspace("search-loopback");
+    let mut loopback = agent_config("worker", "standard", &workspace, IsolationLevel::Filesystem);
+    loopback
+        .sandbox_config
+        .as_mut()
+        .unwrap()
+        .allowed_network_hosts = Some(vec!["127.0.0.1".into()]);
+    let loopback = kernel.create_agent_full(loopback).await.unwrap().id;
+    kernel
+        .resource_broker
+        .web_config()
+        .set_search(Some(config.clone()));
+    let error = failed(
+        &kernel,
+        loopback,
+        "web_search",
+        json!({"query": "starlings"}),
+    )
+    .await;
+    assert!(!error.contains(&key), "{error}");
+    assert!(
+        server.received_requests().await.unwrap().is_empty(),
+        "no request may leave a sandbox that does not admit the provider host"
+    );
+
+    // A trusted agent reaches the configured provider through the gate.
+    let trusted = AgentKernelImpl::new().unwrap();
+    let operator = trusted_agent(&trusted).await;
+    trusted
+        .resource_broker
+        .web_config()
+        .set_search(Some(config));
+    let found = ok(
+        &trusted,
+        operator,
+        "web_search",
+        json!({"query": "starlings", "max_results": 2}),
+    )
+    .await;
+    assert_eq!(
+        found["results"][0],
+        json!({"title": "Starlings", "url": "https://s.example/", "snippet": "birds"})
+    );
+    assert_eq!(found["trust"], "untrusted_web_content");
+    assert!(!found.to_string().contains(&key));
+}
+
+#[test]
+fn kernel_boot_rejects_an_invalid_web_search_table() {
+    let mut config = kernel::config::Config {
+        data_dir: temp_workspace("search-config"),
+        ..Default::default()
+    };
+    config.web_search = Some(kernel::web::WebSearchSettings {
+        provider: kernel::web::SearchProvider::Brave,
+        endpoint: None,
+        api_key_env: None,
+        max_results: None,
+        timeout_secs: None,
+    });
+    let error = AgentKernelImpl::from_config(&config)
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(error.contains("api_key_env"), "{error}");
+
+    config.web_search = Some(kernel::web::WebSearchSettings {
+        provider: kernel::web::SearchProvider::Searxng,
+        endpoint: Some("https://s.example/search".into()),
+        api_key_env: None,
+        max_results: None,
+        timeout_secs: None,
+    });
+    config.web_search_url = Some("https://other.example/search".into());
+    let error = AgentKernelImpl::from_config(&config)
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(error.contains("not both"), "{error}");
+
+    config.web_search_url = None;
+    let kernel = AgentKernelImpl::from_config(&config).unwrap();
+    assert_eq!(
+        kernel.resource_broker.web_config().search_url().as_deref(),
+        Some("https://s.example/search")
+    );
+}
+
 #[tokio::test]
 async fn todo_list_is_validated_and_reserved() {
     let (kernel, agent, _workspace) = workspace_agent("standard").await;

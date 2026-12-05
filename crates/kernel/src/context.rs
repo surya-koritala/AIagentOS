@@ -556,6 +556,11 @@ pub const DURABLE_DATA_CATALOG: &[DurableDataClassification] = &[
         deletion: "erase with agent or tenant",
     },
     DurableDataClassification {
+        table: "receipt_signing_keys",
+        owner: "system",
+        deletion: "retain",
+    },
+    DurableDataClassification {
         table: "deletion_receipts",
         owner: "system",
         deletion: "retain bounded non-identifying proof",
@@ -9381,7 +9386,10 @@ mod tests {
                 "stub",
                 "stub",
                 &sample_generation_checkpoint(agent),
-                std::time::Duration::from_secs(60),
+                // Opening the store prunes expired checkpoints, so a short TTL
+                // would make the crash-step fingerprints depend on how long the
+                // child processes take (slow Windows runners crossed 60 s).
+                std::time::Duration::from_secs(7 * 24 * 60 * 60),
             )
             .unwrap();
 

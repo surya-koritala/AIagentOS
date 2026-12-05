@@ -31,6 +31,7 @@ use kernel::{AgentConfig, AgentId, AgentKernelImpl, KernelError, Priority};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
+use crate::journal::{self, Journal};
 use crate::turn::{now, Resolution, Turn};
 use crate::THREAD_META_KEY;
 
@@ -195,6 +196,17 @@ impl ConversationHub {
             // Waits for a turn that is still unwinding to release the slot.
             state.orchestrator.lock().await.take();
         }
+    }
+
+    /// Drop the per-thread state without stopping any turn, as a process
+    /// that exits does. Turns keep their durable records, so the next server
+    /// on the same data directory puts them back with
+    /// [`recover`](Self::recover). Use this instead of
+    /// [`shutdown`](Self::shutdown) (which interrupts every turn) when the
+    /// runtime the turns ran on is already gone and the kernel must be
+    /// released, as in an embedder that restarts its server in process.
+    pub fn detach(&self) {
+        self.inner.threads.clear();
     }
 
     fn kernel(&self) -> Result<Arc<AgentKernelImpl>, ConversationError> {
@@ -506,6 +518,84 @@ impl ConversationHub {
         ))
     }
 
+    /// Put back the turns that were in progress when the server last
+    /// stopped, so a client that reconnects finds them. Call once after
+    /// [`install`](Self::install), before serving clients. Returns the
+    /// number of turns put back.
+    ///
+    /// For each thread whose agent has a turn record:
+    ///
+    /// - a direct turn that was waiting for a `user_question` or
+    ///   `tool_approval` raises the same request again, under the same
+    ///   request id, and continues once it is answered. Only the wait is
+    ///   restored: a tool approval that had been granted before the restart
+    ///   is not, so the call is approved again or not at all;
+    /// - an orchestrated turn resumes its saved run. A plan waiting for
+    ///   approval is asked for again (same request id when the plan version
+    ///   and digest are unchanged); a run that was executing asks for
+    ///   approval again, because a plan approval never survives a restart;
+    /// - a direct turn that was running, with nothing to wait on, cannot be
+    ///   continued: it ends `interrupted` with a retryable `unavailable`
+    ///   error, and its partial work stays in the conversation.
+    ///
+    /// The timeout of a request raised again starts afresh. Items produced
+    /// before the restart are not replayed.
+    pub async fn recover(&self) -> Result<usize, ConversationError> {
+        let kernel = self.kernel()?;
+        let mut recovered = 0;
+        for agent in kernel.agent_manager.list_agents(None) {
+            let thread = agent.id;
+            let Some(record) = journal::read(&kernel, thread) else {
+                continue;
+            };
+            let live = matches!(
+                kernel.get_agent_status(thread),
+                Ok(kernel::AgentState::Running | kernel::AgentState::Paused)
+            );
+            if !live || self.meta(&kernel, thread)?.is_none() {
+                journal::clear(&kernel, thread);
+                continue;
+            }
+            let state = self.thread_state(thread);
+            let turn = {
+                let mut current = state
+                    .turn
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if current.is_some() {
+                    continue;
+                }
+                let turn = Arc::new(Turn::recovered(
+                    record,
+                    thread.to_string(),
+                    self.inner.config.retained_frames,
+                    Journal::new(&kernel, thread),
+                ));
+                *current = Some(Arc::clone(&turn));
+                turn
+            };
+            let driver = TurnDriver {
+                hub: self.clone(),
+                kernel: Arc::clone(&kernel),
+                thread,
+                state,
+                turn: Arc::clone(&turn),
+            };
+            tokio::spawn(async move {
+                driver.recover().await;
+                driver.finish(
+                    StopReason::Failed,
+                    String::new(),
+                    TurnUsage::default(),
+                    None,
+                );
+            });
+            turn.settled(Duration::from_secs(10)).await;
+            recovered += 1;
+        }
+        Ok(recovered)
+    }
+
     async fn start_turn(
         &self,
         caller: &ConversationCaller,
@@ -542,14 +632,17 @@ impl ConversationHub {
                     ));
                 }
             }
-            let turn = Arc::new(Turn::new(
-                turn_id,
-                thread.to_string(),
-                mode,
-                caller.owner(),
-                client,
-                self.inner.config.retained_frames,
-            ));
+            let turn = Arc::new(
+                Turn::new(
+                    turn_id,
+                    thread.to_string(),
+                    mode,
+                    caller.owner(),
+                    client,
+                    self.inner.config.retained_frames,
+                )
+                .with_journal(Journal::new(&kernel, thread)),
+            );
             *current = Some(Arc::clone(&turn));
             turn
         };
@@ -565,7 +658,7 @@ impl ConversationHub {
                 turn: Arc::clone(&turn),
             };
             match mode {
-                TurnMode::Direct => driver.run_direct(input).await,
+                TurnMode::Direct => driver.run_direct(Some(input)).await,
                 TurnMode::Orchestrate | TurnMode::Auto => driver.run_orchestrated(input).await,
             }
             // A driver always ends its turn; this is the backstop.
@@ -868,7 +961,35 @@ impl TurnDriver {
         }
     }
 
-    async fn run_direct(&self, input: String) {
+    /// Continue a turn put back after a restart (see
+    /// [`ConversationHub::recover`]).
+    async fn recover(&self) {
+        match self.turn.mode {
+            TurnMode::Direct => {
+                if self.kernel.pending_user_question(self.thread).is_some() {
+                    self.run_direct(None).await;
+                } else {
+                    self.turn.push(TurnItem::Error {
+                        code: tag(&kernel::syscall_server::WireErrorCode::Unavailable),
+                        message: "the server restarted while this turn was running; its work so far is in the conversation, and the request can be sent again".into(),
+                        retryable: true,
+                    });
+                    self.finish(
+                        StopReason::Interrupted,
+                        String::new(),
+                        TurnUsage::default(),
+                        None,
+                    );
+                }
+            }
+            // An empty input resumes the thread's saved run.
+            TurnMode::Orchestrate | TurnMode::Auto => self.run_orchestrated(String::new()).await,
+        }
+    }
+
+    /// Run a direct turn. `None` continues a turn whose agent is already
+    /// paused on a question or approval (after a restart).
+    async fn run_direct(&self, input: Option<String>) {
         let config = &self.hub.inner.config;
         self.kernel.set_agent_interaction(
             self.thread,
@@ -890,13 +1011,24 @@ impl TurnDriver {
             .map(|receipts| receipts.len())
             .unwrap_or(0);
         let mut announced = HashSet::new();
-        let mut segment = Segment::Message(input);
+        let mut next = input.map(Segment::Message);
         loop {
-            let result = self.run_segment(segment, &mut announced).await;
-            let interrupted = self.turn.interrupt.is_cancelled();
-            let output = match result {
-                Ok(output) => output,
-                Err(error) => {
+            let interrupted;
+            let output = match next.take() {
+                None => {
+                    interrupted = false;
+                    None
+                }
+                Some(segment) => {
+                    let result = self.run_segment(segment, &mut announced).await;
+                    interrupted = self.turn.interrupt.is_cancelled();
+                    Some(result)
+                }
+            };
+            let output = match output {
+                None => None,
+                Some(Ok(output)) => Some(output),
+                Some(Err(error)) => {
                     // A segment that was cancelled while resumed leaves its
                     // request pending in the kernel; close it.
                     if let Some(question) = self.kernel.pending_user_question(self.thread) {
@@ -915,9 +1047,17 @@ impl TurnDriver {
                     return;
                 }
             };
+            let usage = output
+                .as_ref()
+                .map(TurnUsage::from_output)
+                .unwrap_or_default();
             let Some(question) = self.kernel.pending_user_question(self.thread) else {
+                let content = output
+                    .as_ref()
+                    .map(|output| output.content.clone())
+                    .unwrap_or_default();
                 self.turn.push(TurnItem::AgentMessage {
-                    content: output.content.clone(),
+                    content: content.clone(),
                 });
                 self.finish(
                     if interrupted {
@@ -925,13 +1065,13 @@ impl TurnDriver {
                     } else {
                         StopReason::Completed
                     },
-                    output.content.clone(),
-                    TurnUsage::from_output(&output),
+                    content,
+                    usage,
                     self.last_receipt(known_receipts),
                 );
                 return;
             };
-            segment = if question.tool == TOOL_APPROVAL_PAUSE {
+            next = Some(if question.tool == TOOL_APPROVAL_PAUSE {
                 let policy = question.approval_policy.unwrap_or(ApprovalPolicy::User);
                 let body = tool_approval_body(
                     &self.kernel,
@@ -975,7 +1115,7 @@ impl TurnDriver {
                         self.finish(
                             StopReason::Interrupted,
                             String::new(),
-                            TurnUsage::from_output(&output),
+                            usage,
                             self.last_receipt(known_receipts),
                         );
                         return;
@@ -1010,7 +1150,7 @@ impl TurnDriver {
                         self.finish(
                             StopReason::Interrupted,
                             String::new(),
-                            TurnUsage::from_output(&output),
+                            usage,
                             self.last_receipt(known_receipts),
                         );
                         return;
@@ -1026,7 +1166,7 @@ impl TurnDriver {
                     question.tool
                 )));
                 return;
-            };
+            });
         }
     }
 

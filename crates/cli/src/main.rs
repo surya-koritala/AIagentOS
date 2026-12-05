@@ -6,6 +6,7 @@
 //!   starlings --conversation ID      # Resume conversation
 //!   starlings -c "do something"      # One-shot command
 //!   starlings --dry-run -c "..."     # Plan only: no changing tool executes
+//!   starlings -c "..." --output json # Newline-delimited JSON events (docs/HEADLESS.md)
 //!   echo "text" | starlings "prompt" # Pipe mode
 //!   starlings acp                    # Agent Client Protocol agent on stdio
 //!
@@ -15,7 +16,7 @@
 
 use std::io::{self, BufRead, Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use harness_server::{ConversationHub, HubConfig};
 use kernel::config::Config;
@@ -27,7 +28,9 @@ use starlings_cli::providers::register_providers;
 use starlings_cli::rewind::{
     latest_turn_start, parse as parse_rewind, render_checkpoints, render_report, RewindCommand,
 };
-use starlings_cli::session::{run_turn, Terminal, TurnReport};
+use starlings_cli::session::{
+    failure_event, output_format, run_turn, OutputFormat, Terminal, TurnReport,
+};
 use tokio::sync::Notify;
 
 mod logging;
@@ -57,6 +60,9 @@ OPTIONS:
                                  the run with exit status 3 (see docs/HARNESS.md)
   --dry-run                      Judge changing tool calls instead of executing them;
                                  the output ends with a table of what would have happened
+  --output <text|json>           What a headless run (-c, a prompt argument, piped input)
+                                 writes on standard output: the answer (text, default) or
+                                 newline-delimited JSON events (docs/HEADLESS.md)
   -h, --help                     Print this help and exit
   -V, --version                  Print the exact build version and exit
 
@@ -67,9 +73,10 @@ canonical operator client for an already-running kernel.";
 /// Options `starlings` understands. Anything else beginning with `-` is a usage
 /// error: without this the argument fell through and was treated as a prompt,
 /// so a typo booted the kernel and persisted an agent row.
-const KNOWN_FLAGS: [&str; 8] = [
+const KNOWN_FLAGS: [&str; 9] = [
     "-c",
     "--conversation",
+    "--output",
     "--orchestrate",
     "--dry-run",
     "-h",
@@ -87,11 +94,11 @@ fn unrecognized_flag(argv: &[String]) -> Option<&str> {
         if argument == "--" {
             return None;
         }
-        if argument.starts_with('-') && argument != "-" {
+        if argument.starts_with('-') && argument != "-" && !argument.starts_with("--output=") {
             if !KNOWN_FLAGS.contains(&argument) {
                 return Some(argument);
             }
-            if matches!(argument, "-c" | "--conversation") {
+            if matches!(argument, "-c" | "--conversation" | "--output") {
                 index += 1;
             }
         }
@@ -284,6 +291,10 @@ async fn main() {
         eprintln!("starlings: unrecognized option '{unknown}'\n\n{USAGE}");
         std::process::exit(2);
     }
+    let output = output_format(&argv).unwrap_or_else(|error| {
+        eprintln!("starlings: {error}\n\n{USAGE}");
+        std::process::exit(2);
+    });
 
     // `starlings acp` speaks the Agent Client Protocol on stdin/stdout, so
     // nothing else may be written to standard output.
@@ -291,6 +302,10 @@ async fn main() {
     if acp && argv.len() > 2 && argv[2..].iter().any(|a| a != "--orchestrate") {
         eprintln!("starlings: `acp` takes no arguments other than --orchestrate\n\n{USAGE}");
         std::process::exit(2);
+    }
+
+    if output == OutputFormat::Json {
+        let _ = JSON_OUTPUT.set(true);
     }
 
     // Install structured logging first so kernel init (persistence/auth) logs emit.
@@ -380,6 +395,15 @@ async fn main() {
     } else {
         read_piped_input(one_shot)
     };
+    if output == OutputFormat::Json
+        && starlings_cli::session::headless_prompt(&args, piped_input.as_deref()).is_none()
+    {
+        fail_with(
+            None,
+            2,
+            "--output json needs a headless run: -c, a prompt argument or piped input",
+        );
+    }
 
     // The one runtime: the conversation hub `starlings-server` also serves.
     // This binary builds no executor of its own, so budgets, receipts,
@@ -478,23 +502,41 @@ async fn main() {
     let headless_prompt = starlings_cli::session::headless_prompt(&args, piped_input.as_deref());
     if let Some(prompt) = headless_prompt {
         in_turn.store(true, Ordering::SeqCst);
+        let json = output == OutputFormat::Json;
+        let mut stdout = io::stdout();
+        let mut events = io::stdout();
         let mut terminal = Terminal {
             read_line: None,
-            out: &mut io::stdout(),
+            out: &mut stdout,
             progress: &mut io::stderr(),
             interrupt: Arc::clone(&interrupt),
+            events: json.then_some(&mut events as &mut dyn Write),
         };
-        let report = run_turn(&hub, thread, &prompt, mode, &mut terminal)
-            .await
-            .unwrap_or_else(|e| fail(format!("run failed: {e}")));
-        if report.outcome.stop_reason == StopReason::Failed {
-            fail(format!(
-                "run failed: {}",
-                report.error.as_deref().unwrap_or("the turn failed")
-            ));
+        let report = match run_turn(&hub, thread, &prompt, mode, &mut terminal).await {
+            Ok(report) => report,
+            Err(e) => fail_in(Some(thread), format!("run failed: {e}")),
+        };
+        if json {
+            // The result line carries the stop reason and the exit status;
+            // a failed turn is reported there, not as a startup error.
+            println!("{}", report.result_event(thread));
+            io::stdout().flush().ok();
+            if report.outcome.stop_reason == StopReason::Failed {
+                eprintln!(
+                    "\x1b[31magent: run failed: {}\x1b[0m",
+                    report.error.as_deref().unwrap_or("the turn failed")
+                );
+            }
+        } else {
+            if report.outcome.stop_reason == StopReason::Failed {
+                fail(format!(
+                    "run failed: {}",
+                    report.error.as_deref().unwrap_or("the turn failed")
+                ));
+            }
+            print!("{}", report.headless_text());
+            io::stdout().flush().ok();
         }
-        print!("{}", report.headless_text());
-        io::stdout().flush().ok();
         if report.outcome.stop_reason == StopReason::AwaitingApproval {
             eprintln!("\x1b[90mConversation: {thread}\x1b[0m");
         }
@@ -502,7 +544,6 @@ async fn main() {
         kernel.flush_telemetry().await;
         std::process::exit(report.exit_code());
     }
-
     // Interactive mode
     eprintln!(
         "\x1b[36m⚡ Starlings\x1b[0m \x1b[90m({}{})\x1b[0m",
@@ -555,6 +596,7 @@ async fn main() {
                 out: &mut io::stderr(),
                 progress: &mut io::stderr(),
                 interrupt: Arc::clone(&interrupt),
+                events: None,
             };
             run_turn(&hub, thread, &input, mode, &mut terminal).await
         };
@@ -641,7 +683,24 @@ fn atty_is_terminal() -> bool {
 /// bugs — surface them as a readable message instead of a panic backtrace.
 /// Returns `!` so it can stand in for any value at a `?`-less call site.
 fn fail(msg: impl std::fmt::Display) -> ! {
+    fail_with(None, 1, msg)
+}
+
+/// [`fail`] for an error that belongs to the conversation `thread`.
+fn fail_in(thread: Option<kernel::AgentId>, msg: impl std::fmt::Display) -> ! {
+    fail_with(thread, 1, msg)
+}
+
+/// Whether `--output json` was given: standard output then carries JSON
+/// lines only, so a failure ends with a `result` line too.
+static JSON_OUTPUT: OnceLock<bool> = OnceLock::new();
+
+fn fail_with(thread: Option<kernel::AgentId>, code: i32, msg: impl std::fmt::Display) -> ! {
     tracing::error!("{msg}");
     eprintln!("\x1b[31magent: {msg}\x1b[0m");
-    std::process::exit(1);
+    if JSON_OUTPUT.get().copied().unwrap_or(false) {
+        println!("{}", failure_event(thread, code, &msg.to_string()));
+        io::stdout().flush().ok();
+    }
+    std::process::exit(code);
 }

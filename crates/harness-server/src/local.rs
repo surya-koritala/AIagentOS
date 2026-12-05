@@ -50,6 +50,7 @@ pub struct LocalTurn {
     turn_id: String,
     frames: mpsc::Receiver<TurnFrame>,
     outcome: Option<LocalOutcome>,
+    last_sequence: Option<u64>,
 }
 
 impl LocalTurn {
@@ -63,6 +64,12 @@ impl LocalTurn {
         &self.turn_id
     }
 
+    /// The sequence number of the event [`next`](Self::next) returned last,
+    /// as a wire client sees it on the `turn_item` frame.
+    pub fn last_sequence(&self) -> Option<u64> {
+        self.last_sequence
+    }
+
     /// The outcome, once the terminal item has been read.
     pub fn outcome(&self) -> Option<&LocalOutcome> {
         self.outcome.as_ref()
@@ -74,6 +81,7 @@ impl LocalTurn {
             return None;
         }
         let frame = self.frames.recv().await?;
+        self.last_sequence = Some(frame.sequence);
         if let TurnItem::TurnCompleted {
             stop_reason,
             content,
@@ -184,6 +192,7 @@ impl ConversationHub {
             turn_id,
             frames,
             outcome: None,
+            last_sequence: None,
         })
     }
 
@@ -210,6 +219,7 @@ impl ConversationHub {
             turn_id,
             frames,
             outcome: None,
+            last_sequence: None,
         })
     }
 

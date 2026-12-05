@@ -299,6 +299,16 @@ async fn main() {
     }
     // Background scheduler observer. Durable fixed-epoch quota needs no timer.
     let _runtime = kernel.start_runtime();
+    // MCP servers from `[mcp]`: stdio servers start only in the process
+    // sandbox. One that cannot start is reported and its tools are absent.
+    for status in kernel.connect_mcp_servers().await {
+        if let Some(error) = &status.last_error {
+            eprintln!(
+                "starlings-server: MCP server '{}' unavailable: {error}",
+                status.name
+            );
+        }
+    }
 
     // The conversation layer (`thread_*`, `turn_*`, server requests) is
     // served by a user-space host: it runs each thread's turns, including

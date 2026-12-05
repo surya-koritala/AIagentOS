@@ -521,12 +521,15 @@ impl ConversationHub {
         &self,
         caller: &ConversationCaller,
         thread: AgentId,
-        turn_id: String,
-        input: String,
-        mode: TurnMode,
-        client: kernel::conversation::ClientCapabilities,
-        dry_run: bool,
+        request: NewTurn,
     ) -> Result<mpsc::Receiver<TurnFrame>, ConversationError> {
+        let NewTurn {
+            turn_id,
+            input,
+            mode,
+            client,
+            dry_run,
+        } = request;
         let kernel = self.kernel()?;
         if dry_run && mode != TurnMode::Direct {
             return Err(ConversationError::invalid(
@@ -960,8 +963,14 @@ impl ConversationHost for ConversationHub {
                 client,
                 dry_run,
             } => {
-                self.start_turn(caller, thread, turn_id, input, mode, client, dry_run)
-                    .await
+                let request = NewTurn {
+                    turn_id,
+                    input,
+                    mode,
+                    client,
+                    dry_run,
+                };
+                self.start_turn(caller, thread, request).await
             }
             TurnOpen::Attach {
                 thread,
@@ -1740,6 +1749,15 @@ fn describe_action(preview: &serde_json::Value) -> Option<String> {
         line.push_str(&format!(" (rule {rule})"));
     }
     Some(line)
+}
+
+/// The fields of a `TurnOpen::Start` after the thread is known.
+struct NewTurn {
+    turn_id: String,
+    input: String,
+    mode: TurnMode,
+    client: kernel::conversation::ClientCapabilities,
+    dry_run: bool,
 }
 
 #[cfg(test)]

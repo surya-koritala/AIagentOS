@@ -10,6 +10,18 @@ moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
 
+- Pre-rename environment variable names are read again as a deprecated
+  fallback. The rename made `AGENTOS_*`, `AGENT_SERVER_*` and
+  `AGENT_LOG_FORMAT` stop working outright, which silently dropped settings
+  such as the server token or TLS paths from existing service files. The 25
+  operator-facing variables of the Rust binaries (server, `starlingsctl`, TUI,
+  SDK clients, on-device provider, log format), the 15 container-entrypoint
+  variables and `scripts/quickstart.sh`'s port now fall back to the old name
+  with one warning per variable on standard error; the `STARLINGS_*` name
+  wins when both are set. Decision: test-, crash-harness- and
+  qualification-only variables get no fallback, because only this
+  repository's own tests and workflows set them. See
+  `docs/RENAME_MIGRATION.md`.
 - `ui_locate` coordinates: the grounding request states the image size and
   one coordinate convention, and replies are converted to pixels in one
   place. New `[desktop.grounding] coordinate_format` (`auto`, the default,

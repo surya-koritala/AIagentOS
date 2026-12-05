@@ -54,6 +54,9 @@ pub use kernel::cluster_control::{
     ClusterMemberState, ClusterMembershipAudit, ClusterMembershipSnapshot, ClusterOwnershipState,
     NodeAvailability, NodeControlAudit, NodeControlStatus, NodeIdentity, NodeProfile,
 };
+/// Environment lookups that still honour the pre-rename `AGENTOS_*` /
+/// `AGENT_SERVER_*` names, with a one-time deprecation warning.
+pub use kernel::config::legacy_env;
 pub use kernel::context::{ContextPressureStats, DeletionReceipt};
 pub use kernel::conversation::{
     describe_wait, describe_wait_now, ApprovalOrigin, ClientCapabilities, ServerRequest,
@@ -314,9 +317,10 @@ impl ConnectionProfile {
     /// `STARLINGS_TLS_SERVER_NAME`. Authentication remains separate in
     /// `STARLINGS_SERVER_TOKEN`, preventing accidental token rendering.
     pub fn from_env() -> Result<Self, SdkError> {
-        let address =
-            std::env::var("STARLINGS_ADDR").unwrap_or_else(|_| Self::DEFAULT_ADDRESS.to_string());
-        let connect_timeout = match std::env::var("STARLINGS_CONNECT_TIMEOUT_MS") {
+        let address = kernel::config::legacy_env::var("STARLINGS_ADDR")
+            .unwrap_or_else(|_| Self::DEFAULT_ADDRESS.to_string());
+        let connect_timeout = match kernel::config::legacy_env::var("STARLINGS_CONNECT_TIMEOUT_MS")
+        {
             Ok(raw) => {
                 let millis = raw.parse::<u64>().map_err(|_| {
                     SdkError::Configuration(
@@ -333,13 +337,15 @@ impl ConnectionProfile {
             }
             Err(_) => Self::DEFAULT_CONNECT_TIMEOUT,
         };
-        let transport = match std::env::var("STARLINGS_TLS_CA") {
+        let transport = match kernel::config::legacy_env::var("STARLINGS_TLS_CA") {
             Ok(path) if !path.trim().is_empty() => {
-                let server_name = std::env::var("STARLINGS_TLS_SERVER_NAME").map_err(|_| {
-                    SdkError::Configuration(
-                        "STARLINGS_TLS_SERVER_NAME is required when STARLINGS_TLS_CA is set".into(),
-                    )
-                })?;
+                let server_name = kernel::config::legacy_env::var("STARLINGS_TLS_SERVER_NAME")
+                    .map_err(|_| {
+                        SdkError::Configuration(
+                            "STARLINGS_TLS_SERVER_NAME is required when STARLINGS_TLS_CA is set"
+                                .into(),
+                        )
+                    })?;
                 if server_name.trim().is_empty() {
                     return Err(SdkError::Configuration(
                         "STARLINGS_TLS_SERVER_NAME cannot be empty".into(),
@@ -351,7 +357,7 @@ impl ConnectionProfile {
                 }
             }
             _ => {
-                if std::env::var_os("STARLINGS_TLS_SERVER_NAME").is_some() {
+                if kernel::config::legacy_env::var_os("STARLINGS_TLS_SERVER_NAME").is_some() {
                     return Err(SdkError::Configuration(
                         "STARLINGS_TLS_CA is required when STARLINGS_TLS_SERVER_NAME is set".into(),
                     ));

@@ -84,7 +84,7 @@ fn connection_options() -> (ConnectionProfile, Option<String>) {
         eprintln!("starlings-tui: {error}");
         std::process::exit(2);
     });
-    let mut token = std::env::var("STARLINGS_SERVER_TOKEN").ok();
+    let mut token = starlings_sdk::legacy_env::var("STARLINGS_SERVER_TOKEN").ok();
     let mut positional_addr = false;
     let mut args = std::env::args().skip(1);
     while let Some(argument) = args.next() {

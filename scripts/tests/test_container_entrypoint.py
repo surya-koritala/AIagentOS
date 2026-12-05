@@ -59,6 +59,55 @@ class ContainerEntrypointTests(unittest.TestCase):
             },
         )
 
+    def test_reads_legacy_agentos_names_with_a_deprecation_warning(self):
+        with tempfile.TemporaryDirectory() as directory:
+            backup_root = Path(directory) / "legacy-backups"
+            result = self.run_entrypoint(
+                Path(directory),
+                AGENTOS_LLM_PROVIDER="openai",
+                AGENTOS_BACKUP_ENABLED="true",
+                AGENTOS_BACKUP_ROOT=str(backup_root),
+                AGENTOS_BACKUP_KEEP_LATEST="7",
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        config = tomllib.loads(result.stdout)
+        self.assertEqual(config["llm_provider"], "openai")
+        self.assertTrue(config["backup"]["enabled"])
+        self.assertEqual(config["backup"]["root"], str(backup_root))
+        self.assertEqual(config["backup"]["keep_latest"], 7)
+        for name in ("LLM_PROVIDER", "BACKUP_ENABLED", "BACKUP_ROOT", "BACKUP_KEEP_LATEST"):
+            self.assertEqual(
+                result.stderr.count(f"AGENTOS_{name} is deprecated; rename it to STARLINGS_{name}"),
+                1,
+                result.stderr,
+            )
+
+    def test_current_name_wins_over_legacy_name(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result = self.run_entrypoint(
+                Path(directory),
+                STARLINGS_MODEL="new-model",
+                AGENTOS_MODEL="old-model",
+                AGENTOS_STORAGE_KEY_ID="$(touch injected)",
+                STARLINGS_STORAGE_KEY_ID="kept-id",
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        config = tomllib.loads(result.stdout)
+        self.assertEqual(config["default_model"], "new-model")
+        self.assertIn("AGENTOS_MODEL is ignored because STARLINGS_MODEL is set", result.stderr)
+        self.assertNotIn("deprecated", result.stderr)
+
+    def test_legacy_values_are_copied_not_evaluated(self):
+        with tempfile.TemporaryDirectory() as directory:
+            marker = Path(directory) / "evaluated"
+            result = self.run_entrypoint(
+                Path(directory),
+                AGENTOS_MODEL=f"$(touch {marker})",
+            )
+            self.assertFalse(marker.exists(), "legacy value was evaluated by the shell")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(tomllib.loads(result.stdout)["default_model"], f"$(touch {marker})")
+
     def test_renders_paired_backup_signing_identity(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

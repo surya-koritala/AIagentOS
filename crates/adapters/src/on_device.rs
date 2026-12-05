@@ -103,40 +103,40 @@ impl OnDeviceConfig {
     /// path is unset, so callers can register the adapter only when an operator
     /// has actually provisioned a model on the box.
     pub fn from_env() -> Option<Self> {
-        let model_path = std::env::var("STARLINGS_GGUF_MODEL").ok()?;
-        let tokenizer_path = std::env::var("STARLINGS_TOKENIZER").ok()?;
+        let model_path = kernel::config::legacy_env::var("STARLINGS_GGUF_MODEL").ok()?;
+        let tokenizer_path = kernel::config::legacy_env::var("STARLINGS_TOKENIZER").ok()?;
         let mut cfg = Self::new(model_path, tokenizer_path);
-        if let Ok(id) = std::env::var("STARLINGS_PROVIDER_ID") {
+        if let Ok(id) = kernel::config::legacy_env::var("STARLINGS_PROVIDER_ID") {
             cfg.provider_id = id;
         }
-        if let Ok(id) = std::env::var("STARLINGS_MODEL_ID") {
+        if let Ok(id) = kernel::config::legacy_env::var("STARLINGS_MODEL_ID") {
             cfg.model_id = id;
         }
-        if let Some(n) = std::env::var("STARLINGS_MAX_NEW_TOKENS")
+        if let Some(n) = kernel::config::legacy_env::var("STARLINGS_MAX_NEW_TOKENS")
             .ok()
             .and_then(|s| s.parse().ok())
         {
             cfg.max_new_tokens = n;
         }
-        if let Some(t) = std::env::var("STARLINGS_TEMPERATURE")
+        if let Some(t) = kernel::config::legacy_env::var("STARLINGS_TEMPERATURE")
             .ok()
             .and_then(|s| s.parse().ok())
         {
             cfg.temperature = t;
         }
-        if let Some(n) = std::env::var("STARLINGS_MAX_CONTEXT_TOKENS")
+        if let Some(n) = kernel::config::legacy_env::var("STARLINGS_MAX_CONTEXT_TOKENS")
             .ok()
             .and_then(|s| s.parse::<usize>().ok())
         {
             cfg.max_context_tokens = n.clamp(1, 1_048_576);
         }
-        if let Some(n) = std::env::var("STARLINGS_MAX_MODEL_BYTES")
+        if let Some(n) = kernel::config::legacy_env::var("STARLINGS_MAX_MODEL_BYTES")
             .ok()
             .and_then(|s| s.parse::<u64>().ok())
         {
             cfg.max_model_bytes = n.max(1);
         }
-        if let Ok(template) = std::env::var("STARLINGS_CHAT_TEMPLATE") {
+        if let Ok(template) = kernel::config::legacy_env::var("STARLINGS_CHAT_TEMPLATE") {
             cfg.chat_template = match template.to_ascii_lowercase().as_str() {
                 "chatml" => ChatTemplate::ChatMl,
                 "llama3" | "llama-3" => ChatTemplate::Llama3,

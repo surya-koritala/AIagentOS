@@ -245,3 +245,36 @@ about US$0.09.
 - The kill switch was used between turns of one task, not while a tool call
   was in flight.
 - Raft clustering, storage and qualification workflows were out of scope.
+
+## Prompt features pass (2026-12-04, branch `claude/harness-prompt`)
+
+Project instruction files, prompt caching, reasoning effort and the
+auxiliary model, run with the debug `starlings` binary from this branch
+against OpenRouter (`llm_provider = "openrouter"`,
+`default_model = "anthropic/claude-haiku-5.5"`,
+`[models] auxiliary = "qwen/qwen3.5-9b"`). The scratch workspace had a `.git`
+directory, an `AGENTS.md` saying "End every final answer with the exact
+marker line `-- kestrel-ack`" and "This project's code name is Bluefin", and
+a `notes.txt`. Usage figures are the provider-reported numbers logged with
+`RUST_LOG=starlings::usage=debug` and stored in `usage_log`.
+
+| # | Run | Outcome |
+|---|---|---|
+| P1 | `starlings models --json` | Haiku listed with `prompt_caching: true` and `reasoning_effort: "reasoning"`; the 9b model with `reasoning_effort: "reasoning"` and no explicit caching. |
+| P2 | `--reasoning-effort low -c "code name, and the list in notes.txt?"` (3 requests: `glob`, `read_file`, answer) | Worked. Standard error: `Project instructions: AGENTS.md (146 bytes, sha256:fa8dbb708336)`; the audit line names the full digest. The answer gave "Bluefin" and ended with `-- kestrel-ack`. Input 17,155 tokens: 5,595 written to the cache by the first request, 11,190 read by the next two. The effort was accepted (no error). |
+| P3 | A second process, `--reasoning-effort high` | Worked, but the first request **missed** the cache written by P2: 5,587 written again. Cause: tool definitions were sent in the registry's hash-map order, which differs per process. Fixed (definitions in name order, regression assertions in `tools.rs` and `execution.rs`); three runs against a local capture server then sent byte-identical request bodies. |
+| P4 | Two fresh processes after the fix, `--reasoning-effort medium -c "Reply with just the project's code name."` | Worked: both answered `Bluefin` and `-- kestrel-ack`. First: 0 read, 5,582 written. Second (new process): **5,582 of 5,586 input tokens read from the cache**. |
+| P5 | `--orchestrate -c "What items are on the shopping list in notes.txt?"` | Triage ran on the auxiliary model: `usage_log` row with provider `auxiliary`, model `qwen/qwen3.5-9b`, 316 input tokens (no tool definitions), on a separate short-lived agent; mode `light`. The other phases ran on haiku, with cache reads within a phase (6,906 and 19,704 tokens). The run stopped for plan approval (exit 3) because the model planned a verification step as changing; the report ended with the AGENTS.md marker. |
+
+Not verified live: the Anthropic Messages adapter's breakpoints and
+`output_config.effort` (only through OpenRouter's chat completions here; the
+native form is covered by wiremock tests), the forced budget summary on the
+auxiliary model, and whether a given effort level changed the model's
+reasoning (only that it was accepted). Phases sent with different tool sets
+(the orchestrator's think-only phases) start a new cache prefix, so their
+first request reads nothing.
+
+Spend: OpenRouter `total_usage` went from US$0.7857 before P1 to US$0.8291
+after P5, about US$0.043 in all (the account is shared, so this is an upper
+bound). Transcripts and the usage log are in
+`/home/user/accept-results/prompt/`.

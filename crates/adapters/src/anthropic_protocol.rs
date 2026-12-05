@@ -195,7 +195,76 @@ pub(super) fn request(
     if !tools.is_empty() {
         body["tools"] = json!(tools.iter().map(|tool| json!({"name": tool.name, "description": tool.description, "input_schema": tool.parameters})).collect::<Vec<_>>());
     }
+    if options.prompt_cache {
+        mark_cache_breakpoints(&mut body);
+    }
+    if let (Some(effort), ReasoningEffortParameter::Native) =
+        (options.reasoning_effort, options.reasoning_parameter)
+    {
+        body["output_config"] = json!({"effort": effort.as_str()});
+    }
     Ok(body)
+}
+
+/// Prompt-cache breakpoints, at most three of the four allowed: the last
+/// tool declaration, the first system block (the stable system prompt with
+/// any project instructions) and the last block of the final user turn (the
+/// conversation so far). Render order is tools, then system, then messages,
+/// so each marks a longer prefix.
+fn mark_cache_breakpoints(body: &mut Value) {
+    let ephemeral = json!({"type": "ephemeral"});
+    if let Some(tool) = body["tools"]
+        .as_array_mut()
+        .and_then(|tools| tools.last_mut())
+    {
+        tool["cache_control"] = ephemeral.clone();
+    }
+    if let Some(block) = body["system"]
+        .as_array_mut()
+        .and_then(|blocks| blocks.first_mut())
+    {
+        if block["text"].as_str().is_some_and(|text| !text.is_empty()) {
+            block["cache_control"] = ephemeral.clone();
+        }
+    }
+    let Some(last) = body["messages"]
+        .as_array_mut()
+        .and_then(|messages| messages.last_mut())
+        .filter(|message| message["role"] == "user")
+    else {
+        return;
+    };
+    let content = &mut last["content"];
+    if let Some(text) = content.as_str() {
+        if text.is_empty() {
+            return;
+        }
+        *content = json!([{"type": "text", "text": text}]);
+    }
+    if let Some(block) = content.as_array_mut().and_then(|blocks| blocks.last_mut()) {
+        if matches!(
+            block["type"].as_str(),
+            Some("text" | "tool_result" | "image")
+        ) {
+            block["cache_control"] = ephemeral;
+        }
+    }
+}
+
+/// Usage from an Anthropic `usage` object. Its `input_tokens` excludes the
+/// tokens read from and written to the prompt cache, so the prompt total is
+/// the sum of the three; the cache read and write are recorded as parts of
+/// it.
+pub(super) fn usage(value: &Value) -> LlmUsage {
+    let uncached = crate::json_usage_u32(&value["input_tokens"]);
+    let read = crate::json_usage_u32(&value["cache_read_input_tokens"]);
+    let write = crate::json_usage_u32(&value["cache_creation_input_tokens"]);
+    LlmUsage::reported(
+        uncached.saturating_add(read).saturating_add(write),
+        crate::json_usage_u32(&value["output_tokens"]),
+        read,
+    )
+    .with_cache_write(write)
 }
 
 struct Block {
@@ -425,11 +494,7 @@ impl crate::streaming::NativeSseProtocol for AnthropicStream {
             call.malformed = malformed_calls.remove(&call.id);
         }
         let usage = if self.usage.is_object() {
-            LlmUsage::reported(
-                crate::json_usage_u32(&self.usage["input_tokens"]),
-                crate::json_usage_u32(&self.usage["output_tokens"]),
-                crate::json_usage_u32(&self.usage["cache_read_input_tokens"]),
-            )
+            usage(&self.usage)
         } else {
             LlmUsage::default()
         };

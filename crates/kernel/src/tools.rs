@@ -1092,16 +1092,19 @@ impl ToolRegistry {
         Ok(())
     }
 
-    /// Generate LLM-compatible tool definitions.
+    /// Generate LLM-compatible tool definitions, ordered by name.
     pub fn definitions(&self) -> Vec<ToolDefinition> {
         let _publication = self
             .publication
             .read()
             .expect("tool registry publication lock poisoned");
-        self.tools
+        let mut definitions: Vec<ToolDefinition> = self
+            .tools
             .iter()
             .map(|binding| Self::definition(binding.value()))
-            .collect()
+            .collect();
+        sort_by_name(&mut definitions);
+        definitions
     }
 
     /// Generate only the tool definitions visible to `agent_id`.
@@ -1118,11 +1121,14 @@ impl ToolRegistry {
             .publication
             .read()
             .expect("tool registry publication lock poisoned");
-        self.tools
+        let mut definitions: Vec<ToolDefinition> = self
+            .tools
             .iter()
             .filter(|binding| gate.tool_visible_to_agent(agent_id, binding.key()))
             .map(|binding| Self::definition(binding.value()))
-            .collect()
+            .collect();
+        sort_by_name(&mut definitions);
+        definitions
     }
 
     /// Generate the tool definitions worth offering to `agent_id`'s model:
@@ -1178,6 +1184,7 @@ impl ToolRegistry {
                 offered.push(definition);
             }
         }
+        sort_by_name(&mut offered);
         offered
     }
 
@@ -2262,6 +2269,14 @@ impl ToolRegistry {
     }
 }
 
+/// Tool definitions go to the model in name order. The registry is a
+/// concurrent map whose iteration order differs from process to process;
+/// sorting keeps the tools part of the prompt byte-identical across runs, so
+/// a provider's prompt cache can match it.
+fn sort_by_name(definitions: &mut [ToolDefinition]) {
+    definitions.sort_by(|left, right| left.name.cmp(&right.name));
+}
+
 #[cfg(test)]
 #[allow(clippy::items_after_test_module)]
 mod tests {
@@ -2377,6 +2392,9 @@ mod tests {
         let reg = ToolRegistry::new();
         let defs = reg.definitions();
         assert!(defs.len() >= 5);
+        // Name order, whatever the map's iteration order: a stable prompt
+        // prefix for provider caches.
+        assert!(defs.windows(2).all(|pair| pair[0].name < pair[1].name));
         let read = defs.iter().find(|d| d.name == "read_file").unwrap();
         assert!(read.description.contains("Read"));
         assert!(read.description.contains("Security constraints:"));

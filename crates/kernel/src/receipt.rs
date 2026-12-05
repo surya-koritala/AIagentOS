@@ -148,6 +148,10 @@ fn default_executed() -> bool {
     true
 }
 
+fn is_zero_u64(value: &u64) -> bool {
+    *value == 0
+}
+
 fn default_mode() -> String {
     RECEIPT_MODE_NORMAL.to_string()
 }
@@ -179,8 +183,11 @@ pub struct ReceiptUsage {
     pub input_tokens: u64,
     /// Completion tokens.
     pub output_tokens: u64,
-    /// Cached prompt tokens.
+    /// Prompt tokens read from the provider's prompt cache.
     pub cached_tokens: u64,
+    /// Prompt tokens written to the provider's prompt cache.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub cache_write_tokens: u64,
     /// Total tokens charged to the turn.
     pub total_tokens: u64,
     /// Provider requests made.
@@ -283,6 +290,10 @@ pub struct RunReceipt {
     pub previous_receipt_hash: Option<String>,
     /// Redacted previews; present only in `include_content` mode.
     pub content: Option<ReceiptContent>,
+    /// Project instruction files in the system prompt, outermost first, with
+    /// their digests. Empty when none were loaded.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub project_instructions: Vec<crate::execution::ProjectInstructionFile>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -1562,6 +1573,7 @@ impl<'a> TurnAudit<'a> {
                 input_tokens: u64::from(output.usage.input_tokens),
                 output_tokens: u64::from(output.usage.output_tokens),
                 cached_tokens: u64::from(output.usage.cached_tokens),
+                cache_write_tokens: u64::from(output.usage.cache_write_tokens),
                 total_tokens: u64::from(output.tokens_used),
                 llm_requests: u64::from(output.usage.llm_requests),
                 retries: u64::from(output.usage.retries),
@@ -1625,6 +1637,10 @@ impl<'a> TurnAudit<'a> {
             sequence: 0,
             previous_receipt_hash: None,
             content,
+            project_instructions: kernel
+                .project_instructions()
+                .map(|instructions| instructions.files.clone())
+                .unwrap_or_default(),
         };
         let stored = kernel.sign_and_store_receipt(self.agent_id, &mut receipt);
         if let Err(error) = &stored {

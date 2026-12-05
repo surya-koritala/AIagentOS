@@ -57,6 +57,10 @@ OPTIONS:
                                  the run with exit status 3 (see docs/HARNESS.md)
   --dry-run                      Judge changing tool calls instead of executing them;
                                  the output ends with a table of what would have happened
+  --reasoning-effort <LEVEL>     Ask the model for low, medium or high reasoning effort
+                                 where it supports a setting (default: [provider]
+                                 reasoning_effort, else the provider's own)
+  --no-project-instructions      Do not add AGENTS.md / CLAUDE.md files to the prompt
   -h, --help                     Print this help and exit
   -V, --version                  Print the exact build version and exit
 
@@ -67,9 +71,11 @@ canonical operator client for an already-running kernel.";
 /// Options `starlings` understands. Anything else beginning with `-` is a usage
 /// error: without this the argument fell through and was treated as a prompt,
 /// so a typo booted the kernel and persisted an agent row.
-const KNOWN_FLAGS: [&str; 8] = [
+const KNOWN_FLAGS: [&str; 10] = [
     "-c",
     "--conversation",
+    "--reasoning-effort",
+    "--no-project-instructions",
     "--orchestrate",
     "--dry-run",
     "-h",
@@ -91,13 +97,32 @@ fn unrecognized_flag(argv: &[String]) -> Option<&str> {
             if !KNOWN_FLAGS.contains(&argument) {
                 return Some(argument);
             }
-            if matches!(argument, "-c" | "--conversation") {
+            if matches!(argument, "-c" | "--conversation" | "--reasoning-effort") {
                 index += 1;
             }
         }
         index += 1;
     }
     None
+}
+
+/// The `--reasoning-effort` value, if given; an invalid one is a usage
+/// error.
+fn reasoning_effort_flag(argv: &[String]) -> Option<kernel::connector::ReasoningEffort> {
+    let index = argv
+        .iter()
+        .position(|argument| argument == "--reasoning-effort")?;
+    let Some(value) = argv.get(index + 1) else {
+        eprintln!("starlings: --reasoning-effort needs low, medium or high\n\n{USAGE}");
+        std::process::exit(2);
+    };
+    match value.parse() {
+        Ok(effort) => Some(effort),
+        Err(error) => {
+            eprintln!("starlings: {error}\n\n{USAGE}");
+            std::process::exit(2);
+        }
+    }
 }
 
 /// Handle slash commands. Returns true if handled.
@@ -130,6 +155,14 @@ async fn handle_slash(
             println!(
                 "\x1b[90mTokens: {} | Cost: ${:.4} | RPM: {}/{}\x1b[0m",
                 tokens, cost, stats.requests_this_minute, stats.rpm_limit
+            );
+            let cache = kernel.prompt_cache_totals();
+            println!(
+                "\x1b[90mPrompt cache: {} read, {} written of {} input tokens ({:.0}% read)\x1b[0m",
+                cache.cache_read_tokens,
+                cache.cache_write_tokens,
+                cache.input_tokens,
+                cache.hit_ratio() * 100.0
             );
             true
         }
@@ -333,6 +366,28 @@ async fn main() {
     #[cfg(feature = "browser")]
     kernel.install_browser_driver(Arc::new(resources::cdp::ChromiumDriver::new()));
     register_providers(&kernel, &config);
+    starlings_cli::providers::register_auxiliary_model(&kernel, &config);
+    // Reasoning effort for this run: the flag, else `[provider]
+    // reasoning_effort` (already the kernel default).
+    if let Some(effort) = reasoning_effort_flag(&argv) {
+        kernel.set_reasoning_effort(Some(effort)).await;
+    }
+    // Project guidance from AGENTS.md / CLAUDE.md, from the repository root
+    // down to this directory. Standard error says which files were used.
+    let instructions_enabled = config.project_instructions.enabled
+        && !argv
+            .iter()
+            .any(|argument| argument == "--no-project-instructions");
+    for line in starlings_cli::session::load_project_instructions(
+        &kernel,
+        instructions_enabled,
+        std::env::current_dir().ok().as_deref(),
+        config.project_instructions.max_bytes,
+    )
+    .await
+    {
+        eprintln!("\x1b[90m{line}\x1b[0m");
+    }
     // Desktop control likewise: the kernel only ever talks to the helper
     // process this launcher starts, and kills it to stop.
     #[cfg(feature = "desktop")]

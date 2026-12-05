@@ -718,3 +718,45 @@ async fn a_new_request_starts_a_new_plan_and_cannot_reuse_an_old_approval() {
     assert!(!rig.workspace.join("notes.txt").exists());
     assert!(!rig.kernel.run_mode(rig.agent).unwrap().approved);
 }
+
+#[tokio::test]
+async fn triage_runs_on_the_auxiliary_model_when_one_is_configured() {
+    // The main model would say "full"; the auxiliary one says "light".
+    let rig = Rig::new(note_script("full")).await;
+    let auxiliary = crate::common::register_as(
+        &rig.kernel,
+        "auxiliary",
+        "small-model",
+        false,
+        |call| match call.phase.as_str() {
+            "triage" => triage("light"),
+            other => panic!("the auxiliary model was asked for {other:?}"),
+        },
+    );
+    let config = HarnessConfig {
+        auxiliary_provider: Some("auxiliary".into()),
+        ..HarnessConfig::default()
+    };
+    let (mut orchestrator, _events) = rig.orchestrator(config).await;
+    orchestrator.handle_request("add a note").await.unwrap();
+    assert_eq!(orchestrator.state().mode, Some(Mode::Light));
+    assert_eq!(auxiliary.count("triage"), 1);
+    assert_eq!(
+        rig.recorder.count("triage"),
+        0,
+        "the main model did not triage"
+    );
+    // The auxiliary agent was offered no tools.
+    assert!(auxiliary.tools_for("triage")[0].is_empty());
+
+    // An auxiliary provider that is not registered: the main model triages.
+    let rig = Rig::new(note_script("full")).await;
+    let config = HarnessConfig {
+        auxiliary_provider: Some("missing".into()),
+        ..HarnessConfig::default()
+    };
+    let (mut orchestrator, _events) = rig.orchestrator(config).await;
+    orchestrator.handle_request("add a note").await.unwrap();
+    assert_eq!(orchestrator.state().mode, Some(Mode::Full));
+    assert_eq!(rig.recorder.count("triage"), 1);
+}

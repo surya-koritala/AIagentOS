@@ -143,6 +143,7 @@ async fn main() {
             LlmRequestOptions {
                 max_output_tokens: Some(32),
                 timeout: Some(Duration::from_secs(90)),
+                ..Default::default()
             },
             &cancellation,
         )

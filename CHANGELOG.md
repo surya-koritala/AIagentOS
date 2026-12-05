@@ -10,6 +10,11 @@ moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
 
+- CI cancels a pull request's older run when a new commit is pushed to it, so
+  stale runs stop holding runners. A pull request that changes only Markdown
+  files and images under `docs/` runs the Rust suite on Linux only and skips
+  the macOS and Windows suites, desktop, frontend, coverage, memory and
+  container jobs; pushes to main and release runs always run everything.
 - The README is rewritten as a short overview: what Starlings is, how to build
   it and point it at a model, the supported endpoints, and links to the
   detailed docs. The old system-map image, its HTML source and the governance

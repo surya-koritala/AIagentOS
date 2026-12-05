@@ -11,6 +11,13 @@ permissions:
   contents: read
   checks: write
 
+# A new push to a pull request cancels that pull request's older CI run, so
+# stale runs do not hold runners. Pushes to main and workflow_call runs get a
+# unique group and are never cancelled.
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
@@ -19,6 +26,23 @@ env:
   CARGO_INCREMENTAL: 0
 
 jobs:
+  changes:
+    name: Classify changed files
+    runs-on: ubuntu-latest
+    outputs:
+      docs_only: ${{ steps.classify.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Is this pull request documentation only?
+        id: classify
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: bash scripts/ci_docs_only.sh
+
   quality:
     name: Blocking Rust quality and contract checks
     runs-on: ubuntu-latest
@@ -129,22 +153,41 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      # A documentation-only pull request runs the suite on Linux only: the
+      # doc contracts it checks do not depend on the platform. The check is
+      # a step of this job, not a separate job, so nothing upstream can skip
+      # the platform matrix.
+      - name: Is this pull request documentation only?
+        id: classify
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: bash scripts/ci_docs_only.sh
       - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772
+        if: steps.classify.outputs.docs_only != 'true' || matrix.os == 'ubuntu-latest'
         with:
           toolchain: 1.97.1
       - uses: Swatinem/rust-cache@f0d9c3887740aee45f6153b24b3a6b815192ec16 # v2
+        if: steps.classify.outputs.docs_only != 'true' || matrix.os == 'ubuntu-latest'
         with:
           # Restore always; only main writes. Otherwise every PR job mints a
           # new ~1 GB key and evicts main's warm cache from the 10 GiB budget.
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Gemini governed history and restart fixtures
+        if: steps.classify.outputs.docs_only != 'true' || matrix.os == 'ubuntu-latest'
         run: cargo test -p integration-tests gemini_history --locked -- --nocapture
       - name: Deterministic unit and integration tests
+        if: steps.classify.outputs.docs_only != 'true' || matrix.os == 'ubuntu-latest'
         run: cargo test --workspace --exclude tauri-app --locked
 
   desktop-platforms:
     name: Desktop Rust warnings (${{ matrix.os }})
-    needs: frontend
+    needs: [changes, frontend]
+    if: needs.changes.outputs.docs_only != 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -189,6 +232,8 @@ jobs:
 
   frontend:
     name: Frontend build and vulnerability gate
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -230,6 +275,8 @@ jobs:
 
   coverage:
     name: Coverage floor
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -258,6 +305,8 @@ jobs:
 
   memory-qualification:
     name: Memory recall and scale qualification
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -281,6 +330,8 @@ jobs:
 
   container-smoke:
     name: Container startup, health, persistence, backups, and non-root
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -376,6 +427,7 @@ jobs:
     name: Required release gates
     if: always()
     needs:
+      - changes
       - quality
       - capability-governance
       - rust-platforms
@@ -390,5 +442,15 @@ jobs:
       - name: Reject any failed or skipped gate
         env:
           NEEDS_JSON: ${{ toJson(needs) }}
+          DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
         run: |
-          test "$(jq -r '[.[] | .result == "success"] | all' <<< "$NEEDS_JSON")" = "true"
+          # A documentation-only pull request may skip the desktop, frontend,
+          # coverage, memory and container gates, and nothing else.
+          if [ "$DOCS_ONLY" = true ]; then
+            skippable='["desktop-platforms","frontend","coverage","memory-qualification","container-smoke"]'
+          else
+            skippable='[]'
+          fi
+          test "$(jq -r --argjson skippable "$skippable" \
+            'to_entries | map(.value.result == "success" or (.value.result == "skipped" and (.key as $k | $skippable | index($k)))) | all' \
+            <<< "$NEEDS_JSON")" = "true"

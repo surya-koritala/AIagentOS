@@ -63,6 +63,9 @@ pub use kernel::conversation::{
     ServerRequestAnswer, ServerRequestBody, StopReason, ThreadFile, ThreadInfo, TimeoutPolicy,
     TurnItem, TurnMode, TurnState, TurnStatus, TurnUsage,
 };
+/// Installs the process-default rustls crypto provider (`ring`); call it
+/// first in a binary's `main`.
+pub use kernel::crypto::install_default_crypto_provider;
 pub use kernel::data_inventory::{DataInventoryEntry, StorageDataInventory};
 pub use kernel::init_system::{ServiceHistoryEntry, ServiceRuntimeInfo};
 pub use kernel::operator_control::{OperatorTunable, OperatorTunableAudit};
@@ -392,7 +395,7 @@ impl ConnectionProfile {
                 } => {
                     use rustls::pki_types::{pem::PemObject, CertificateDer};
 
-                    let _ = rustls::crypto::ring::default_provider().install_default();
+                    kernel::crypto::install_default_crypto_provider();
                     let mut roots = rustls::RootCertStore::empty();
                     let certificates = CertificateDer::pem_file_iter(ca_certificates)
                         .map_err(|error| {
@@ -4956,7 +4959,7 @@ mod tls_tests {
     /// through the typed client over the encrypted transport.
     #[tokio::test]
     async fn sdk_connect_tls_roundtrip() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        kernel::crypto::install_default_crypto_provider();
 
         let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
             .expect("generate self-signed cert");
@@ -5000,7 +5003,7 @@ mod tls_tests {
 
     #[tokio::test]
     async fn secure_profile_verifies_tls_and_supports_auth_refresh() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        kernel::crypto::install_default_crypto_provider();
         let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
             .expect("generate self-signed cert");
         let cert_der = cert.cert.der().clone();

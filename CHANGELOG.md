@@ -10,6 +10,17 @@ moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
 
+- rustls crypto provider is chosen deliberately: `ring`. Decision: the lock
+  file already contained only `ring` (no `aws-lc-rs`), every rustls user
+  selects it, and it builds with just a C compiler on Linux, macOS, Windows
+  and ARM, whereas `aws-lc-rs` needs CMake (and NASM on Windows). Each binary
+  (`starlings`, `starlings-server`, `starlingsctl`, `starlings-tui`,
+  `starlings-code`, the desktop app) now installs it as the process default
+  at the start of `main` through `kernel::crypto::install_default_crypto_provider`,
+  which also replaces the scattered ad-hoc installs. This keeps rustls config
+  builders, including the desktop updater's provider-less HTTP client, from
+  panicking if a dependency later enables a second provider; `deny.toml` now
+  bans `aws-lc-rs`/`aws-lc-sys` so that cannot happen silently.
 - Pre-rename environment variable names are read again as a deprecated
   fallback. The rename made `AGENTOS_*`, `AGENT_SERVER_*` and
   `AGENT_LOG_FORMAT` stop working outright, which silently dropped settings

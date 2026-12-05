@@ -378,6 +378,8 @@ fn parse_portable_file_options(
 
 #[tokio::main]
 async fn main() {
+    // TLS: select the rustls crypto provider before anything builds a config.
+    kernel::crypto::install_default_crypto_provider();
     // Keep the command state machine off the small Windows main-thread stack.
     // Offline recovery can construct a complete kernel beneath this frame.
     Box::pin(run()).await;

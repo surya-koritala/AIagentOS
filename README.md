@@ -3,8 +3,8 @@
 <p align="center"><strong>An agent runtime that governs AI agents the way an operating system governs processes.</strong></p>
 
 <p align="center">
-  <a href="https://github.com/surya-koritala/AIagentOS/actions"><img alt="CI" src="https://github.com/surya-koritala/AIagentOS/actions/workflows/ci.yml/badge.svg"></a>
-  <a href="https://github.com/surya-koritala/AIagentOS/releases"><img alt="Release" src="https://img.shields.io/github/v/release/surya-koritala/AIagentOS?display_name=tag"></a>
+  <a href="https://github.com/surya-koritala/Starlings/actions"><img alt="CI" src="https://github.com/surya-koritala/Starlings/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="https://github.com/surya-koritala/Starlings/releases"><img alt="Release" src="https://img.shields.io/github/v/release/surya-koritala/Starlings?display_name=tag"></a>
   <a href="LICENSE"><img alt="License: Apache 2.0" src="https://img.shields.io/badge/License-Apache_2.0-green.svg"></a>
 </p>
 
@@ -12,7 +12,7 @@
   <a href="docs/QUICKSTART.md">Quickstart</a> ·
   <a href="docs/README.md">Docs</a> ·
   <a href="docs/PROVIDERS.md">Providers</a> ·
-  <a href="https://github.com/surya-koritala/AIagentOS/issues/105">Roadmap</a> ·
+  <a href="https://github.com/surya-koritala/Starlings/issues/105">Roadmap</a> ·
   <a href="CHANGELOG.md">Changelog</a>
 </p>
 
@@ -28,7 +28,7 @@ llama.cpp, Ollama or vLLM, or at a hosted API.
 Build from source (Rust 1.97 or newer, a C compiler, `make` and `perl`):
 
 ```bash
-git clone https://github.com/surya-koritala/AIagentOS.git starlings && cd starlings
+git clone https://github.com/surya-koritala/Starlings.git starlings && cd starlings
 cargo install --locked --path crates/cli
 ```
 

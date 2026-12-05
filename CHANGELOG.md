@@ -14,7 +14,7 @@ moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
   it and point it at a model, the supported endpoints, and links to the
   detailed docs. The old system-map image, its HTML source and the governance
   demo GIF are removed. The changelog intro, which an automatic merge had
-  split, is restored.
+  split, is restored. Links point to the renamed `surya-koritala/Starlings` repository.
 - The package registry's rate-limit test no longer fails when a slow runner crosses a one-minute window boundary partway through its requests.
 - Recorded in `docs/LIVE_ACCEPTANCE.md` that a CPU llama.cpp run of the
   `llamacpp` preset was attempted and blocked: the network proxy refused

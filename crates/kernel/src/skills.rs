@@ -1616,6 +1616,32 @@ impl SkillStore {
         Ok(chosen.into_values().collect())
     }
 
+    /// Every skill whose scope covers `agent` (its tenant's global skills,
+    /// its current project's and its own), enabled or not, with whether the
+    /// agent sees it now (see [`visible_to_agent`](Self::visible_to_agent)).
+    pub fn applicable_to_agent(
+        &self,
+        agent: AgentId,
+    ) -> Result<(String, Vec<(SkillRecord, bool)>), SkillError> {
+        let tenant = self.agent_tenant(agent)?;
+        let project = self.store.memory_project(agent).map_err(storage)?;
+        let visible = self.visible_to_agent(agent)?;
+        let records = self
+            .list(&tenant)?
+            .into_iter()
+            .filter(|record| match &record.scope {
+                SkillScope::Global => true,
+                SkillScope::Project(key) => project.as_deref() == Some(key.as_str()),
+                SkillScope::Agent(owner) => *owner == agent,
+            })
+            .map(|record| {
+                let seen = visible.contains(&record);
+                (record, seen)
+            })
+            .collect();
+        Ok((tenant, records))
+    }
+
     fn resolve(&self, agent: AgentId, name: &str) -> Result<(String, SkillRecord), SkillError> {
         if !self.config().enabled {
             return Err(refused("skills are switched off"));

@@ -16,10 +16,11 @@ use harness::{
 };
 use kernel::agent::AgentKernel as _;
 use kernel::conversation::{
-    approval_policy_name, AgentInteraction, ApprovalOrigin, ConversationCaller, ConversationError,
-    ConversationHost, ConversationRequest, ConversationResponse, ServerRequestAnswer,
-    ServerRequestBody, StopReason, ThreadFile, ThreadInfo, TimeoutPolicy, TurnFrame, TurnItem,
-    TurnMode, TurnOpen, TurnUsage,
+    approval_policy_name, authorize_thread_access, AgentInteraction, ApprovalOrigin,
+    ConversationCaller, ConversationError, ConversationHost, ConversationRequest,
+    ConversationResponse, ServerRequestAnswer, ServerRequestBody, StopReason, ThreadAccess,
+    ThreadFile, ThreadInfo, ThreadOwnership, ThreadSkill, TimeoutPolicy, TurnFrame, TurnItem,
+    TurnMode, TurnOpen, TurnOwner, TurnUsage,
 };
 use kernel::execution::{
     AgentOutput, SteeringHandle, StreamEvent, ToolApprovalDecision, ToolGateDecision, UserQuestion,
@@ -95,6 +96,10 @@ struct ThreadMeta {
     created_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     forked_from: Option<String>,
+    /// Who started (or forked) the thread. `None` for a thread started
+    /// before owners were recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    owner: Option<TurnOwner>,
 }
 
 struct OrchestratorSlot {
@@ -106,6 +111,8 @@ struct ThreadState {
     turn: Mutex<Option<Arc<Turn>>>,
     steering: tokio::sync::Mutex<Option<SteeringHandle>>,
     orchestrator: tokio::sync::Mutex<Option<OrchestratorSlot>>,
+    /// The hub switched the agent into dry-run mode for the current turn.
+    turn_dry_run: std::sync::atomic::AtomicBool,
 }
 
 impl ThreadState {
@@ -233,6 +240,7 @@ impl ConversationHub {
                         turn: Mutex::new(None),
                         steering: tokio::sync::Mutex::new(None),
                         orchestrator: tokio::sync::Mutex::new(None),
+                        turn_dry_run: std::sync::atomic::AtomicBool::new(false),
                     })
                 })
                 .value(),
@@ -344,6 +352,7 @@ impl ConversationHub {
             title: title.unwrap_or_else(|| "Untitled thread".into()),
             created_at: now(),
             forked_from: None,
+            owner: Some(caller.owner()),
         };
         self.write_meta(&kernel, agent, &meta)?;
         self.info(&kernel, agent)
@@ -351,6 +360,7 @@ impl ConversationHub {
 
     async fn thread_fork(
         &self,
+        caller: &ConversationCaller,
         thread: AgentId,
         title: Option<String>,
     ) -> Result<ThreadInfo, ConversationError> {
@@ -383,6 +393,7 @@ impl ConversationHub {
                 title,
                 created_at: now(),
                 forked_from: Some(thread.to_string()),
+                owner: Some(caller.owner()),
             },
         )?;
         self.info(&kernel, result.child_id)
@@ -607,12 +618,21 @@ impl ConversationHub {
         &self,
         caller: &ConversationCaller,
         thread: AgentId,
-        turn_id: String,
-        input: String,
-        mode: TurnMode,
-        client: kernel::conversation::ClientCapabilities,
+        request: NewTurn,
     ) -> Result<mpsc::Receiver<TurnFrame>, ConversationError> {
+        let NewTurn {
+            turn_id,
+            input,
+            mode,
+            client,
+            dry_run,
+        } = request;
         let kernel = self.kernel()?;
+        if dry_run && mode != TurnMode::Direct {
+            return Err(ConversationError::invalid(
+                "dry_run applies to direct turns; an orchestrated turn already waits for plan approval before changing anything",
+            ));
+        }
         if self.meta(&kernel, thread)?.is_none() {
             return Err(ConversationError::not_found(
                 "no thread has been started on this agent",
@@ -651,12 +671,27 @@ impl ConversationHub {
                 .with_journal(Journal::new(&kernel, thread)),
             );
             *current = Some(Arc::clone(&turn));
+            // A turn's dry run is set and cleared under this lock, so the
+            // end of one turn cannot clear the next turn's setting. A thread
+            // already in dry-run mode (the CLI's `--dry-run`) stays in it.
+            let hub_set = state.turn_dry_run.load(std::sync::atomic::Ordering::SeqCst);
+            if hub_set && !dry_run {
+                kernel.set_dry_run(thread, false);
+            }
+            let set_now = dry_run && (hub_set || !kernel.dry_run(thread));
+            if dry_run {
+                kernel.set_dry_run(thread, true);
+            }
+            state
+                .turn_dry_run
+                .store(set_now, std::sync::atomic::Ordering::SeqCst);
             turn
         };
         let frames = turn.subscribe(None);
         turn.push(TurnItem::TurnStarted { mode });
         let hub = self.clone();
         tokio::spawn(async move {
+            let restore = (Arc::clone(&kernel), Arc::clone(&state), Arc::clone(&turn));
             let driver = TurnDriver {
                 hub,
                 kernel,
@@ -668,6 +703,22 @@ impl ConversationHub {
                 TurnMode::Direct => driver.run_direct(Some(input)).await,
                 TurnMode::Orchestrate | TurnMode::Auto => driver.run_orchestrated(input).await,
             }
+            let (kernel, state, turn) = restore;
+            {
+                let current = state
+                    .turn
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if current
+                    .as_ref()
+                    .is_some_and(|current| Arc::ptr_eq(current, &turn))
+                    && state
+                        .turn_dry_run
+                        .swap(false, std::sync::atomic::Ordering::SeqCst)
+                {
+                    kernel.set_dry_run(thread, false);
+                }
+            }
             // A driver always ends its turn; this is the backstop.
             driver.finish(
                 StopReason::Failed,
@@ -677,6 +728,181 @@ impl ConversationHub {
             );
         });
         Ok(frames)
+    }
+}
+
+fn skill_store(kernel: &AgentKernelImpl) -> kernel::skills::SkillStore {
+    kernel::skills::SkillStore::from_store(Arc::clone(&kernel.context_manager))
+}
+
+fn thread_skill(record: kernel::skills::SkillRecord, visible: bool) -> ThreadSkill {
+    ThreadSkill {
+        name: record.name,
+        version: record.version.to_string(),
+        description: record.description,
+        scope: record.scope.label(),
+        enabled: record.enabled,
+        visible,
+        trust: record.trust,
+        source: record.source,
+        signer: record.signer.label(),
+        digest: record.digest,
+    }
+}
+
+fn checkpoint_error(error: kernel::file_checkpoints::CheckpointError) -> ConversationError {
+    use kernel::file_checkpoints::CheckpointError;
+    match error {
+        CheckpointError::NotFound => ConversationError::not_found(error.to_string()),
+        CheckpointError::AgentBusy | CheckpointError::NoWorkspace => {
+            ConversationError::conflict(error.to_string())
+        }
+        CheckpointError::Invalid(_) => ConversationError::invalid(error.to_string()),
+        CheckpointError::Conversation(_) | CheckpointError::Io(_) => {
+            ConversationError::unavailable(error.to_string())
+        }
+    }
+}
+
+/// Operator operations on a thread's history, workspace and skills. The
+/// wire has authorized the caller against the thread's recorded owner
+/// before any of these runs (see [`ConversationHost::thread_owner`]); a skill
+/// shared by the whole tenant additionally needs a tenant administrator.
+impl ConversationHub {
+    fn authorize_thread(
+        &self,
+        kernel: &AgentKernelImpl,
+        caller: &ConversationCaller,
+        thread: AgentId,
+        access: ThreadAccess,
+    ) -> Result<(), ConversationError> {
+        let meta = self.meta(kernel, thread)?.ok_or_else(|| {
+            ConversationError::not_found("no thread has been started on this agent")
+        })?;
+        authorize_thread_access(meta.owner.as_ref(), caller, access)
+            .map_err(|denied| ConversationError::denied(denied.to_string()))
+    }
+
+    fn ensure_idle(&self, thread: AgentId) -> Result<(), ConversationError> {
+        if self
+            .inner
+            .threads
+            .get(&thread)
+            .and_then(|entry| entry.turn())
+            .is_some_and(|turn| !turn.is_completed())
+        {
+            return Err(ConversationError::conflict(
+                "a turn is in progress on this thread; rewind when it has ended",
+            ));
+        }
+        Ok(())
+    }
+
+    async fn checkpoints(
+        &self,
+        thread: AgentId,
+    ) -> Result<Vec<kernel::file_checkpoints::CheckpointSummary>, ConversationError> {
+        let kernel = self.kernel()?;
+        let conversation = kernel
+            .agent_conversation_id(thread)
+            .await
+            .map_err(kernel_error)?;
+        Ok(kernel.list_checkpoints(thread, Some(&conversation)))
+    }
+
+    async fn rewind(
+        &self,
+        thread: AgentId,
+        to: Option<kernel::file_checkpoints::CheckpointId>,
+        scope: kernel::file_checkpoints::RewindScope,
+        options: kernel::file_checkpoints::RewindOptions,
+    ) -> Result<kernel::file_checkpoints::RewindReport, ConversationError> {
+        let kernel = self.kernel()?;
+        self.ensure_idle(thread)?;
+        let conversation = kernel
+            .agent_conversation_id(thread)
+            .await
+            .map_err(kernel_error)?;
+        let to = match to {
+            Some(to) => to,
+            None => kernel::file_checkpoints::latest_turn_start(
+                &kernel.list_checkpoints(thread, Some(&conversation)),
+            )
+            .ok_or_else(|| ConversationError::not_found("no checkpoints in this conversation"))?,
+        };
+        kernel
+            .rewind(thread, &conversation, to, scope, options)
+            .await
+            .map_err(checkpoint_error)
+    }
+
+    async fn undo(
+        &self,
+        thread: AgentId,
+        options: kernel::file_checkpoints::RewindOptions,
+    ) -> Result<kernel::file_checkpoints::RewindReport, ConversationError> {
+        let kernel = self.kernel()?;
+        self.ensure_idle(thread)?;
+        let conversation = kernel
+            .agent_conversation_id(thread)
+            .await
+            .map_err(kernel_error)?;
+        kernel
+            .undo_last_step(thread, Some(&conversation), options)
+            .await
+            .map_err(checkpoint_error)
+    }
+
+    fn set_skill_enabled(
+        &self,
+        caller: &ConversationCaller,
+        thread: AgentId,
+        name: &str,
+        scope: Option<&str>,
+        enabled: bool,
+    ) -> Result<ThreadSkill, ConversationError> {
+        let kernel = self.kernel()?;
+        let store = skill_store(&kernel);
+        let (tenant, records) = store.applicable_to_agent(thread).map_err(kernel_error)?;
+        let mut matches: Vec<_> = records
+            .into_iter()
+            .filter(|(record, _)| {
+                record.name == name && scope.is_none_or(|scope| record.scope.label() == scope)
+            })
+            .collect();
+        let record = match matches.len() {
+            0 => {
+                return Err(ConversationError::not_found(
+                    "no skill of that name applies to this thread",
+                ))
+            }
+            1 => matches.remove(0).0,
+            _ => {
+                return Err(ConversationError::invalid(
+                    "that name exists in several scopes; give the scope",
+                ))
+            }
+        };
+        // A skill scoped to this agent belongs to the thread; a global or
+        // project skill is shared by every agent of the tenant.
+        let access = match record.scope {
+            kernel::skills::SkillScope::Agent(owner) if owner == thread => ThreadAccess::Change,
+            _ => ThreadAccess::TenantAdmin,
+        };
+        self.authorize_thread(&kernel, caller, thread, access)?;
+        let actor = caller.principal.as_ref().map_or_else(
+            || "operator".to_string(),
+            |principal| principal.user_id.clone(),
+        );
+        store
+            .set_enabled(&tenant, &actor, Some(&record.scope), name, enabled)
+            .map_err(kernel_error)?;
+        let (_, records) = store.applicable_to_agent(thread).map_err(kernel_error)?;
+        records
+            .into_iter()
+            .find(|(candidate, _)| candidate.name == name && candidate.scope == record.scope)
+            .map(|(record, visible)| thread_skill(record, visible))
+            .ok_or_else(|| ConversationError::unavailable("the skill disappeared after the change"))
     }
 }
 
@@ -702,7 +928,7 @@ impl ConversationHost for ConversationHub {
                 self.info(&kernel, thread).map(ConversationResponse::Thread)
             }
             ConversationRequest::ThreadFork { thread, title } => self
-                .thread_fork(thread, title)
+                .thread_fork(caller, thread, title)
                 .await
                 .map(ConversationResponse::Thread),
             ConversationRequest::ThreadList => {
@@ -754,6 +980,52 @@ impl ConversationHost for ConversationHub {
                 .file(thread, &name)
                 .await
                 .map(|(file, content)| ConversationResponse::File { file, content }),
+            ConversationRequest::CheckpointsList { thread } => self
+                .checkpoints(thread)
+                .await
+                .map(ConversationResponse::Checkpoints),
+            ConversationRequest::Rewind {
+                thread,
+                to,
+                scope,
+                options,
+            } => self
+                .rewind(thread, to, scope, options)
+                .await
+                .map(ConversationResponse::Rewound),
+            ConversationRequest::Undo { thread, options } => self
+                .undo(thread, options)
+                .await
+                .map(ConversationResponse::Rewound),
+            ConversationRequest::DryRunTool {
+                thread,
+                tool,
+                arguments,
+            } => {
+                let kernel = self.kernel()?;
+                let verdict = kernel.dry_run_tool_call(thread, &tool, &arguments).await;
+                Ok(ConversationResponse::DryRun(verdict.to_json()))
+            }
+            ConversationRequest::SkillsList { thread } => {
+                let kernel = self.kernel()?;
+                let (_, records) = skill_store(&kernel)
+                    .applicable_to_agent(thread)
+                    .map_err(kernel_error)?;
+                Ok(ConversationResponse::Skills(
+                    records
+                        .into_iter()
+                        .map(|(record, visible)| thread_skill(record, visible))
+                        .collect(),
+                ))
+            }
+            ConversationRequest::SkillSetEnabled {
+                thread,
+                name,
+                scope,
+                enabled,
+            } => self
+                .set_skill_enabled(caller, thread, &name, scope.as_deref(), enabled)
+                .map(ConversationResponse::Skill),
         }
     }
 
@@ -769,9 +1041,16 @@ impl ConversationHost for ConversationHub {
                 input,
                 mode,
                 client,
+                dry_run,
             } => {
-                self.start_turn(caller, thread, turn_id, input, mode, client)
-                    .await
+                let request = NewTurn {
+                    turn_id,
+                    input,
+                    mode,
+                    client,
+                    dry_run,
+                };
+                self.start_turn(caller, thread, request).await
             }
             TurnOpen::Attach {
                 thread,
@@ -779,6 +1058,28 @@ impl ConversationHost for ConversationHub {
                 after_sequence,
             } => Ok(self.turn_of(thread, &turn_id)?.subscribe(after_sequence)),
         }
+    }
+
+    fn thread_owner(&self, agent: AgentId) -> Result<ThreadOwnership, ConversationError> {
+        let kernel = self.kernel()?;
+        let Some(text) = kernel
+            .context_manager
+            .kv_get(agent, THREAD_META_KEY)
+            .map_err(kernel_error)?
+        else {
+            return Ok(ThreadOwnership::NoThread);
+        };
+        // A record that cannot be read is treated as unowned (tenant
+        // administrators only), never as no thread at all.
+        Ok(
+            match serde_json::from_str::<ThreadMeta>(&text)
+                .ok()
+                .and_then(|meta| meta.owner)
+            {
+                Some(owner) => ThreadOwnership::Owned(owner),
+                None => ThreadOwnership::Unrecorded,
+            },
+        )
     }
 }
 
@@ -1597,6 +1898,15 @@ fn describe_action(preview: &serde_json::Value) -> Option<String> {
         line.push_str(&format!(" (rule {rule})"));
     }
     Some(line)
+}
+
+/// The fields of a `TurnOpen::Start` after the thread is known.
+struct NewTurn {
+    turn_id: String,
+    input: String,
+    mode: TurnMode,
+    client: kernel::conversation::ClientCapabilities,
+    dry_run: bool,
 }
 
 #[cfg(test)]

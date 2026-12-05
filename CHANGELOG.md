@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/), and the
 project uses [Semantic Versioning](https://semver.org/). While pre-1.0, a
 **minor** bump (0.x.0) marks a shipped feature batch and a **patch** (0.x.y)
 marks fixes. Every PR adds an entry under `## [Unreleased]`; cutting a release
+
+### Fixed
+
+- The package registry's rate-limit test no longer fails when a slow runner crosses a one-minute window boundary partway through its requests.
 moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]

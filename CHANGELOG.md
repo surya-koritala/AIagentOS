@@ -12,6 +12,25 @@ moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
 
 - The operator bootstrap CLI test no longer reads the server's ready line before it is fully written, which made it connect to a partial address on Windows.
 - File rewind on Windows retries briefly when a just-deleted file or directory is still reported busy (sharing violation or "directory not empty"), instead of reporting the rewind as failed.
+- Fixed: a second runtime could delete another runtime's live managed
+  workspaces (#429). Kernels without a configured workspace root (in-memory
+  kernels, and test processes sharing `TMPDIR`) shared
+  `<temp>/starlings-workspaces`, and so did stores whose databases sit in one
+  directory or that are configured with the same `[sandbox] workspace_root`;
+  start-up reconciliation swept every workspace of that shared directory that
+  its own database did not list as live. Each kernel now has its own
+  directory in the workspace base, `<installation_id>-<digest of the
+  canonical database path>` for a persistent store (stable across restarts)
+  or `instance-<uuid>` for an in-memory kernel (removed on drop), and sweeps
+  only that. Workspaces earlier builds put directly in the base or the temp
+  root are still re-attached and reclaimed for this store's agents, and
+  otherwise never removed (docs/SANDBOX.md describes manual clean-up). The
+  live-workspace registry is per sandbox manager instead of process-wide.
+  API: `SandboxManagerImpl::default_config` takes `&self`;
+  `workspace_root()` is now the kernel's own directory and the new
+  `workspace_base()` the configured base; new `for_store`,
+  `store_root_name`, `restore_managed_sandbox` (crate) and
+  `SqliteContextManager::workspace_store_name`.
 - MCP client: tools from MCP servers declared under `[[mcp.servers]]` are
   registered as `mcp__<server>__<tool>` and called through the syscall gate.
   stdio servers start only in the Linux process sandbox (new

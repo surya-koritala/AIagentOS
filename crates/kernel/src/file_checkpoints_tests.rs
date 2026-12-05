@@ -961,7 +961,7 @@ async fn process_agent(kernel: &AgentKernelImpl) -> Option<AgentId> {
     }
     let sandbox = crate::SandboxConfig {
         isolation_level: crate::IsolationLevel::Process,
-        ..crate::sandbox::SandboxManagerImpl::default_config()
+        ..kernel.sandbox_manager.default_config()
     };
     Some(
         kernel

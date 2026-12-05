@@ -207,14 +207,41 @@ believing them.
   (a headless client) the sub-agent's turn does not pause and the kernel
   refuses the call; the step's report and the final report list the
   refusal. Unattended runs are pre-authorised only by policy configuration
-  (a tool's declared approval policy), never by plan text. Tests:
+  (a tool's declared approval policy), never by plan text alone (see the
+  next item for calls a person approves with the plan). Tests:
   `crates/harness/tests/suite/approvals.rs`,
   `crates/harness-server/tests/wire.rs`
   (`a_sub_agents_tool_approval_is_a_server_request_and_survives_a_reconnect`,
   `a_headless_orchestrated_turn_refuses_a_sub_agents_call_without_asking`).
-- Not built: a plan-bound list of exact commands approved together with the
-  plan (as `PlanGate::VerifyCommands` does for the done-contract verifier).
-  Each worker command is asked for one at a time instead.
+- **Calls approved with the plan.** A changing step may list the exact
+  calls needing a per-tool approval that it will make
+  (`PlanStep::approved_calls`: tool, exact arguments, `uses`, default 1).
+  The planner is told which tools need an approval per call and asked to
+  list those calls when it knows their arguments. They are shown in the
+  plan (`plan.md`, the approval prompt) and covered by the approval digest,
+  so approving the plan approves exactly those calls. When the agent
+  working that step makes a call that matches one exactly (same tool, same
+  canonical arguments: keys in any order, `null` and empty lists the same
+  as absent), the orchestrator answers the paused approval itself with the
+  kernel's usual exact, single-use grant, through
+  `KernelPort::answer_approval_from`, and nobody is asked. The receipt of
+  the call records `approval_source = "plan:v<version>:<digest>:<step>"`
+  (`starlingsctl receipt show` prints it), the session log has a
+  `tool_approved_by_plan` line and the `ToolApprovalDecided` event carries
+  the plan version. Everything else still goes to the `ToolApprover`: a
+  call with other arguments, a use beyond the listed count, the same call
+  from another step, from a helper the step's agent spawned, or from any
+  other agent. The listed calls are answered only while the kernel holds
+  the approval of exactly that plan version and digest; they are dropped
+  when the plan changes, the approval is revoked or the run ends, and they
+  are held in memory only, so a restart drops them (the run asks for the
+  plan again). They come only from a person's approval: a plan approved by
+  configuration (`auto_approve = always`) approves no listed call. Without
+  an approver attached, listed calls run and every other call is refused,
+  as before. No tool can list, create or resolve an approval;
+  `approve_tool_call` stays off the wire and off MCP. Tests:
+  `crates/harness/tests/suite/approvals.rs` (the `listed`/`plan` tests) and
+  `listed_calls_are_covered_by_the_approval_digest`.
 
 Tests: `tests/src/os_enforcement.rs` (`research_mode_denies_changing_tools_regardless_of_capabilities`,
 `run_mode_sits_between_namespace_and_capability`,

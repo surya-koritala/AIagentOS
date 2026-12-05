@@ -137,6 +137,11 @@ pub struct ReceiptToolCall {
     /// what the gate would have ruled.
     #[serde(default = "default_executed")]
     pub executed: bool,
+    /// Where the approval this call consumed came from when no person was
+    /// asked for this call: `plan:v<version>:<digest>:<step>` for a call an
+    /// approved plan listed. Absent for calls approved directly.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_source: Option<String>,
 }
 
 fn default_executed() -> bool {
@@ -1010,7 +1015,10 @@ pub fn summarize_receipt(receipt: &RunReceipt) -> String {
             call.duration_ms,
             call.approval_used
                 .as_deref()
-                .map(|policy| format!(" approval={policy}"))
+                .map(|policy| match &call.approval_source {
+                    Some(source) => format!(" approval={policy} from {source}"),
+                    None => format!(" approval={policy}"),
+                })
                 .unwrap_or_default(),
             call.reason
                 .as_deref()
@@ -1292,6 +1300,7 @@ impl TurnObserver for TurnTap {
                     required_capabilities,
                     approval_used,
                     executed: receipt.executed,
+                    approval_source: receipt.approval_source.clone(),
                 });
                 for change in &receipt.files_changed {
                     state

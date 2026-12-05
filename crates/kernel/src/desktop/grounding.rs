@@ -163,6 +163,167 @@ impl CoordinateFormat {
     }
 }
 
+/// One entry of the table of coordinate conventions by model
+/// (`[[desktop.grounding.coordinate_hints]]`, and the table shipped in
+/// `crates/kernel/data/grounding_hints.toml`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CoordinateHint {
+    /// Pattern over the whole model id, case-insensitive; `*` matches any
+    /// run of characters.
+    pub model: String,
+    /// The convention the model uses. `auto` means "no hint": the model is
+    /// calibrated instead.
+    pub coordinate_format: CoordinateFormat,
+    /// Why, for people reading the table.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
+}
+
+impl CoordinateHint {
+    /// Whether this entry's pattern matches `model`.
+    pub fn matches(&self, model: &str) -> bool {
+        glob_matches(
+            &self.model.to_ascii_lowercase(),
+            &model.to_ascii_lowercase(),
+        )
+    }
+}
+
+/// `*`-only glob over whole strings.
+fn glob_matches(pattern: &str, text: &str) -> bool {
+    let parts: Vec<&str> = pattern.split('*').collect();
+    if parts.len() == 1 {
+        return pattern == text;
+    }
+    let (first, last) = (parts[0], parts[parts.len() - 1]);
+    if !text.starts_with(first) || !text[first.len()..].ends_with(last) {
+        return false;
+    }
+    if text.len() < first.len() + last.len() {
+        return false;
+    }
+    let mut rest = &text[first.len()..text.len() - last.len()];
+    for middle in &parts[1..parts.len() - 1] {
+        match rest.find(middle) {
+            Some(at) => rest = &rest[at + middle.len()..],
+            None => return false,
+        }
+    }
+    true
+}
+
+/// The hint table shipped with the kernel, as TOML.
+pub const SHIPPED_COORDINATE_HINTS: &str = include_str!("../../data/grounding_hints.toml");
+
+/// The shipped hint table, parsed. Empty if it does not parse (a unit test
+/// keeps it parseable).
+pub fn shipped_coordinate_hints() -> Vec<CoordinateHint> {
+    #[derive(Deserialize)]
+    struct Table {
+        #[serde(default)]
+        hint: Vec<CoordinateHint>,
+    }
+    toml::from_str::<Table>(SHIPPED_COORDINATE_HINTS)
+        .map(|table| table.hint)
+        .unwrap_or_default()
+}
+
+/// The convention the hint tables give for `model`: the operator's entries
+/// first, then the shipped ones. `None` when no entry matches, or the first
+/// match says `auto`.
+pub fn hinted_format(
+    model: &str,
+    configured: &[CoordinateHint],
+    shipped: &[CoordinateHint],
+) -> Option<CoordinateFormat> {
+    configured
+        .iter()
+        .chain(shipped)
+        .find(|hint| hint.matches(model))
+        .map(|hint| hint.coordinate_format)
+        .filter(|format| *format != CoordinateFormat::Auto)
+}
+
+/// The reference image used to calibrate a model with no hint: a white
+/// `CALIBRATION_SIZE` image with one black square at `CALIBRATION_SQUARE`
+/// (x, y, w, h in pixels). The square is placed so that its pixel and
+/// 0-1000 grid coordinates both fit the image but point at different
+/// places, which is exactly the case `auto` cannot tell apart from values.
+pub const CALIBRATION_SIZE: (u32, u32) = (640, 400);
+/// The square of the calibration image.
+pub const CALIBRATION_SQUARE: (u32, u32, u32, u32) = (160, 60, 80, 80);
+/// What the calibration request asks the model to locate.
+pub const CALIBRATION_INSTRUCTION: &str = "the black square";
+/// How far (in pixels) a calibration answer's centre may be from the
+/// square's centre under the convention it is read in.
+const CALIBRATION_TOLERANCE: f64 = 40.0;
+
+/// The calibration image as PNG.
+pub fn calibration_png() -> Result<Vec<u8>, String> {
+    let (width, height) = CALIBRATION_SIZE;
+    let (left, top, side_x, side_y) = CALIBRATION_SQUARE;
+    let mut pixels = vec![255u8; (width * height) as usize];
+    for y in top..top + side_y {
+        for x in left..left + side_x {
+            pixels[(y * width + x) as usize] = 0;
+        }
+    }
+    let mut encoded = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut encoded, width, height);
+        encoder.set_color(png::ColorType::Grayscale);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder
+            .write_header()
+            .map_err(|error| format!("calibration image: {error}"))?;
+        writer
+            .write_image_data(&pixels)
+            .map_err(|error| format!("calibration image: {error}"))?;
+    }
+    Ok(encoded)
+}
+
+/// Read a calibration reply: the convention under which the first
+/// candidate's centre lands on the reference square, if exactly one does.
+/// The reply's stated `units` are not trusted (models label grid values
+/// "pixels"); the geometry decides.
+pub fn calibrate(reply: &RawReply) -> Option<CoordinateFormat> {
+    let candidate = reply.candidates.first()?;
+    let (width, height) = (f64::from(CALIBRATION_SIZE.0), f64::from(CALIBRATION_SIZE.1));
+    let (left, top, side_x, side_y) = CALIBRATION_SQUARE;
+    let truth = (
+        f64::from(left) + f64::from(side_x) / 2.0,
+        f64::from(top) + f64::from(side_y) / 2.0,
+    );
+    let centre = (
+        candidate.x + candidate.w / 2.0,
+        candidate.y + candidate.h / 2.0,
+    );
+    if !centre.0.is_finite() || !centre.1.is_finite() {
+        return None;
+    }
+    let fits: Vec<CoordinateFormat> = [
+        (CoordinateFormat::Pixels, 1.0, 1.0),
+        (
+            CoordinateFormat::Normalized1000,
+            width / 1000.0,
+            height / 1000.0,
+        ),
+        (CoordinateFormat::Normalized1, width, height),
+    ]
+    .into_iter()
+    .filter(|(_, scale_x, scale_y)| {
+        let (x, y) = (centre.0 * scale_x, centre.1 * scale_y);
+        ((x - truth.0).powi(2) + (y - truth.1).powi(2)).sqrt() <= CALIBRATION_TOLERANCE
+    })
+    .map(|(format, _, _)| format)
+    .collect();
+    match fits.as_slice() {
+        [format] => Some(*format),
+        _ => None,
+    }
+}
+
 /// The system prompt of a grounding request.
 pub const GROUNDING_SYSTEM_PROMPT: &str = "You locate user-interface elements in a screenshot. \
 Reply with one JSON object and nothing else: \
@@ -425,6 +586,14 @@ pub struct ModelGrounder {
     audit: Arc<dyn ObservabilityEngine>,
     provider: ProviderId,
     format: CoordinateFormat,
+    /// The grounding model's id, when configured (`[desktop.grounding]
+    /// model`); otherwise the provider's own model is asked for its id.
+    model: Option<String>,
+    /// The operator's hints, checked before the shipped table.
+    hints: Vec<CoordinateHint>,
+    shipped: Vec<CoordinateHint>,
+    /// The convention found for each model id, and how it was found.
+    resolved: Mutex<std::collections::HashMap<String, (CoordinateFormat, &'static str)>>,
 }
 
 impl ModelGrounder {
@@ -445,7 +614,24 @@ impl ModelGrounder {
             audit,
             provider,
             format: CoordinateFormat::Auto,
+            model: None,
+            hints: Vec::new(),
+            shipped: shipped_coordinate_hints(),
+            resolved: Mutex::new(std::collections::HashMap::new()),
         }
+    }
+
+    /// The grounding model's id, used to look up its coordinate convention.
+    pub fn with_model(mut self, model: Option<String>) -> Self {
+        self.model = model.filter(|model| !model.trim().is_empty());
+        self
+    }
+
+    /// Operator hints (`[[desktop.grounding.coordinate_hints]]`), checked
+    /// before the shipped table.
+    pub fn with_coordinate_hints(mut self, hints: Vec<CoordinateHint>) -> Self {
+        self.hints = hints;
+        self
     }
 
     /// Ask for, and read replies in, `format` (default
@@ -462,39 +648,48 @@ const GROUNDING_MAX_OUTPUT_TOKENS: u32 = 512;
 /// estimate: providers bill images by tiles or patches, not bytes.
 const IMAGE_TOKEN_ESTIMATE: u32 = 1_500;
 
-#[async_trait::async_trait]
-impl Grounder for ModelGrounder {
-    async fn locate(
-        &self,
-        agent: AgentId,
-        screenshot: &Screenshot<'_>,
-        instruction: &str,
-    ) -> Result<Vec<Candidate>, String> {
-        let vision = self
+/// One grounding request's reply and what it cost.
+struct Asked {
+    content: String,
+    served_by: String,
+    model_id: String,
+    attempts: u32,
+    tokens: u32,
+}
+
+impl ModelGrounder {
+    /// The model's id and whether it reports vision.
+    async fn model(&self) -> Result<String, String> {
+        let info = self
             .connector
-            .model_info(&self.provider, "")
+            .model_info(&self.provider, self.model.as_deref().unwrap_or(""))
             .await
             .ok_or_else(|| {
                 format!(
                     "grounding provider '{}' is not registered",
                     crate::browser::outline::bounded_label(&self.provider, 60)
                 )
-            })?
-            .capabilities
-            .vision;
-        if !vision {
+            })?;
+        if !info.capabilities.vision {
             return Err(format!(
                 "grounding provider '{}' does not report vision; set its capability override or choose a vision model",
                 crate::browser::outline::bounded_label(&self.provider, 60)
             ));
         }
-        let image = self.attachments.put(agent, "image/png", screenshot.png)?;
-        let mut user = StandardMessage::user(grounding_prompt(
-            screenshot.width,
-            screenshot.height,
-            self.format,
-            instruction,
-        ));
+        Ok(self.model.clone().unwrap_or(info.id))
+    }
+
+    /// Send one grounding request with `png`, charged to `agent`'s durable
+    /// provider quota exactly as a turn is.
+    async fn ask(
+        &self,
+        agent: AgentId,
+        png: &[u8],
+        prompt: String,
+        instruction: &str,
+    ) -> Result<Asked, String> {
+        let image = self.attachments.put(agent, "image/png", png)?;
+        let mut user = StandardMessage::user(prompt);
         user.attachments.push(image);
         let messages = vec![StandardMessage::system(GROUNDING_SYSTEM_PROMPT), user];
         let prompt_tokens = u32::try_from((GROUNDING_SYSTEM_PROMPT.len() + instruction.len()) / 3)
@@ -502,8 +697,7 @@ impl Grounder for ModelGrounder {
             .saturating_add(IMAGE_TOKEN_ESTIMATE);
         let estimate = u64::from(prompt_tokens.saturating_add(GROUNDING_MAX_OUTPUT_TOKENS));
 
-        // Charge the agent's durable provider quota exactly as a turn does:
-        // reserve against its cgroup hierarchy, mark the reservation
+        // Reserve against the agent's cgroup hierarchy, mark the reservation
         // invoked under the gate's membership lock, reconcile afterwards.
         let cancellation = tokio_util::sync::CancellationToken::new();
         let snapshot = self
@@ -565,9 +759,119 @@ impl Grounder for ModelGrounder {
             prompt_tokens.saturating_add(outcome.response.tokens_used)
         };
         let _ = guard.reconcile(u64::from(tokens));
-        let converted = parse_raw_candidates(&outcome.response.content)
-            .and_then(|raw| to_pixels(&raw, screenshot.width, screenshot.height, self.format));
+        Ok(Asked {
+            content: outcome.response.content,
+            served_by: outcome.served_by.to_string(),
+            model_id: outcome.model_id.to_string(),
+            attempts: outcome.attempts as u32,
+            tokens,
+        })
+    }
+
+    fn audit(&self, agent: AgentId, asked: &Asked, what: &str) {
+        self.audit.log_action(
+            agent,
+            AgentAction {
+                id: uuid::Uuid::new_v4(),
+                action_type: "desktop_grounding".into(),
+                description: format!(
+                    "vision grounding call provider={} model={} tokens={} attempts={} {what}",
+                    asked.served_by, asked.model_id, asked.tokens, asked.attempts
+                ),
+                resources_accessed: vec![asked.served_by.clone()],
+                reasoning: None,
+                plan_context: None,
+                timestamp: chrono::Utc::now(),
+            },
+        );
+    }
+
+    /// The convention to ask `model` for, and how it was chosen: the
+    /// configured `coordinate_format`; else a hint (operator's, then
+    /// shipped); else one calibration request about a reference image,
+    /// remembered per model; else `auto` from the reply's values.
+    async fn convention(
+        &self,
+        agent: AgentId,
+        model: &str,
+    ) -> Result<(CoordinateFormat, &'static str), String> {
+        if self.format != CoordinateFormat::Auto {
+            return Ok((self.format, "configured"));
+        }
+        if let Some(format) = hinted_format(model, &self.hints, &self.shipped) {
+            return Ok((format, "hint"));
+        }
+        if let Some(known) = self
+            .resolved
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(model)
+            .copied()
+        {
+            return Ok(known);
+        }
+        let png = calibration_png()?;
+        let (width, height) = CALIBRATION_SIZE;
+        let asked = self
+            .ask(
+                agent,
+                &png,
+                grounding_prompt(
+                    width,
+                    height,
+                    CoordinateFormat::Auto,
+                    CALIBRATION_INSTRUCTION,
+                ),
+                CALIBRATION_INSTRUCTION,
+            )
+            .await?;
+        let found = parse_raw_candidates(&asked.content)
+            .ok()
+            .and_then(|reply| calibrate(&reply));
+        let known = match found {
+            Some(format) => (format, "calibrated"),
+            // Inconclusive: read replies by their values, as before.
+            None => (CoordinateFormat::Auto, "uncalibrated"),
+        };
+        self.audit(
+            agent,
+            &asked,
+            &format!("calibration={} ({})", known.0.name(), known.1),
+        );
+        self.resolved
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(model.to_string(), known);
+        Ok(known)
+    }
+}
+
+#[async_trait::async_trait]
+impl Grounder for ModelGrounder {
+    async fn locate(
+        &self,
+        agent: AgentId,
+        screenshot: &Screenshot<'_>,
+        instruction: &str,
+    ) -> Result<Vec<Candidate>, String> {
+        let model = self.model().await?;
+        let (format, chosen) = self.convention(agent, &model).await?;
+        let asked = self
+            .ask(
+                agent,
+                screenshot.png,
+                grounding_prompt(screenshot.width, screenshot.height, format, instruction),
+                instruction,
+            )
+            .await?;
+        let converted = parse_raw_candidates(&asked.content)
+            .and_then(|raw| to_pixels(&raw, screenshot.width, screenshot.height, format));
         let coordinates = match &converted {
+            // A convention chosen by hint or calibration is applied like a
+            // configured one; say which.
+            Ok((_, interpretation)) if format != CoordinateFormat::Auto => {
+                format!("{} ({chosen})", interpretation.format.name())
+            }
             Ok((_, interpretation)) => format!(
                 "{} ({})",
                 interpretation.format.name(),
@@ -575,21 +879,7 @@ impl Grounder for ModelGrounder {
             ),
             Err(_) => "unusable".to_string(),
         };
-        self.audit.log_action(
-            agent,
-            AgentAction {
-                id: uuid::Uuid::new_v4(),
-                action_type: "desktop_grounding".into(),
-                description: format!(
-                    "vision grounding call provider={} model={} tokens={tokens} attempts={} coordinates={coordinates}",
-                    outcome.served_by, outcome.model_id, outcome.attempts
-                ),
-                resources_accessed: vec![outcome.served_by.clone()],
-                reasoning: None,
-                plan_context: None,
-                timestamp: chrono::Utc::now(),
-            },
-        );
+        self.audit(agent, &asked, &format!("coordinates={coordinates}"));
         converted.map(|(candidates, _)| candidates)
     }
 }
@@ -597,6 +887,99 @@ impl Grounder for ModelGrounder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_shipped_hint_table_parses_and_operator_hints_come_first() {
+        let shipped = shipped_coordinate_hints();
+        assert!(!shipped.is_empty(), "{SHIPPED_COORDINATE_HINTS}");
+        assert_eq!(
+            hinted_format("qwen/qwen3-vl-8b-instruct", &[], &shipped),
+            Some(CoordinateFormat::Normalized1000)
+        );
+        assert_eq!(
+            hinted_format("Qwen/Qwen3-VL-235B-A22B-Instruct", &[], &shipped),
+            Some(CoordinateFormat::Normalized1000)
+        );
+        assert_eq!(hinted_format("ui-vision", &[], &shipped), None);
+        let operator = vec![
+            CoordinateHint {
+                model: "ui-*".into(),
+                coordinate_format: CoordinateFormat::Normalized1,
+                note: String::new(),
+            },
+            // "auto" switches a shipped hint off: the model is calibrated.
+            CoordinateHint {
+                model: "qwen/qwen3-vl-8b*".into(),
+                coordinate_format: CoordinateFormat::Auto,
+                note: String::new(),
+            },
+        ];
+        assert_eq!(
+            hinted_format("ui-vision", &operator, &shipped),
+            Some(CoordinateFormat::Normalized1)
+        );
+        assert_eq!(
+            hinted_format("qwen/qwen3-vl-8b-instruct", &operator, &shipped),
+            None
+        );
+        // Settings spell the table the same way.
+        let settings: crate::desktop::GroundingSettings = toml::from_str(
+            "coordinate_hints = [{ model = \"my-grounder*\", coordinate_format = \"normalized_1000\" }]",
+        )
+        .unwrap();
+        assert_eq!(settings.coordinate_hints[0].model, "my-grounder*");
+    }
+
+    #[test]
+    fn patterns_match_whole_ids() {
+        assert!(glob_matches("*qwen3-vl*", "qwen/qwen3-vl-8b"));
+        assert!(glob_matches("abc", "abc"));
+        assert!(!glob_matches("abc", "abcd"));
+        assert!(glob_matches("a*c*e", "abcde"));
+        assert!(!glob_matches("a*c*e", "abde"));
+        assert!(!glob_matches("a*a", "a"));
+        assert!(glob_matches("*", ""));
+    }
+
+    #[test]
+    fn the_calibration_image_has_the_square_where_it_says() {
+        let png = calibration_png().unwrap();
+        let decoder = png::Decoder::new(std::io::Cursor::new(png));
+        let mut reader = decoder.read_info().unwrap();
+        let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+        let info = reader.next_frame(&mut pixels).unwrap();
+        assert_eq!((info.width, info.height), CALIBRATION_SIZE);
+        let at = |x: u32, y: u32| pixels[(y * info.width + x) as usize];
+        let (left, top, w, h) = CALIBRATION_SQUARE;
+        assert_eq!(at(left + w / 2, top + h / 2), 0);
+        assert_eq!(at(left - 1, top), 255);
+        assert_eq!(at(left + w, top + h), 255);
+    }
+
+    #[test]
+    fn calibration_reads_the_convention_from_the_geometry_not_the_label() {
+        // Square: 160,60 80x80 in 640x400, centre 200,100.
+        let answer = |units: &str, b: [f64; 4]| raw(Some(units), &[b]);
+        assert_eq!(
+            calibrate(&answer("pixels", [162.0, 58.0, 78.0, 84.0])),
+            Some(CoordinateFormat::Pixels)
+        );
+        // Grid values labelled "pixels", as Qwen3-VL sends them.
+        assert_eq!(
+            calibrate(&answer("pixels", [250.0, 150.0, 125.0, 200.0])),
+            Some(CoordinateFormat::Normalized1000)
+        );
+        assert_eq!(
+            calibrate(&answer("normalized_1", [0.25, 0.15, 0.125, 0.2])),
+            Some(CoordinateFormat::Normalized1)
+        );
+        // Nowhere near the square under any convention, or no answer.
+        assert_eq!(
+            calibrate(&answer("pixels", [500.0, 300.0, 40.0, 40.0])),
+            None
+        );
+        assert_eq!(calibrate(&RawReply::default()), None);
+    }
 
     #[test]
     fn strict_json_is_required() {

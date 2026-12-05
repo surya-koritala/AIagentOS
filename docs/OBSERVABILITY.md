@@ -252,7 +252,7 @@ from before a rotation with that file.
 | `parent_receipt_id` | The clone parent's in-flight or latest receipt |
 | `provider_id`, `model_id`, `tool_call_tier` | Provider, model and tool-call tier used |
 | `started_at`, `ended_at` | RFC 3339 times |
-| `tool_calls[]` | In order: `name`, `call_id`, `arguments_digest`, `result_digest`, `decision`, `reason`, `duration_ms`, `required_capabilities`, `approval_used`, `executed` (`false` for a dry-run call that was evaluated but not run; absent in older receipts means `true`) |
+| `tool_calls[]` | In order: `name`, `call_id`, `arguments_digest`, `result_digest`, `decision`, `reason`, `duration_ms`, `required_capabilities`, `approval_used`, `executed` (`false` for a dry-run call that was evaluated but not run; absent in older receipts means `true`), and `approval_source` when the approval was not asked of a person for this call (`plan:v<version>:<digest>:<step>` for a call an approved plan listed; absent otherwise) |
 | `policy_version` | Digest of the MAC policy and capability set in force |
 | `stop` | `reason` (`final_answer`, `step_budget`, `tool_call_budget`, `wall_time_budget`, `cost_budget`, `paused`, `error`, `cancelled`), `summary_produced`, `detail` |
 | `usage` | Input/output/cached/total tokens, LLM requests, retries, tool calls, malformed tool calls, `estimated_cost_micro_usd` |

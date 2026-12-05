@@ -35,6 +35,30 @@ moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
   `ReceiptKeyBackend` trait lets a KMS sign without exposing its key. Every
   signing key used is recorded, so receipts signed before a rotation still
   verify.
+- Plan-approved calls: a changing plan step may list the exact calls needing
+  a per-tool approval that it will make (`calls`: tool, exact arguments,
+  `uses`). They are shown in the plan and the approval prompt and covered by
+  the approval digest. When the agent working that step makes exactly such a
+  call, the orchestrator answers the paused approval from the user's plan
+  approval with the kernel's exact single-use grant; the receipt records
+  `approval_source = "plan:v<version>:<digest>:<step>"` and the session log
+  `tool_approved_by_plan`. Any other call still asks the user. A plan
+  approved by configuration approves no listed call; a plan change, a
+  revocation or a restart drops them. The planner is told which tools ask
+  for every call and the plan reply schema has a `calls` field.
+- Dry runs: a simulated changing call now says the turn is a rehearsal and
+  the change counts as done (`"status": "rehearsed"`) instead of `"note":
+  "not executed"`, which models read as a failure and retried with other
+  tools (live acceptance fault 9). A repeat of a rehearsed change is marked
+  `already_rehearsed`, the verdict table has one row per change with the
+  repeats counted, and after two repeats the turn ends with a summary.
+- `ui_locate` with `coordinate_format = "auto"` picks the convention per
+  grounding model: operator hints
+  (`[[desktop.grounding.coordinate_hints]]`), then a hint table shipped as
+  data (`crates/kernel/data/grounding_hints.toml`: Qwen3-VL
+  `normalized_1000`, Claude `pixels`), then one calibration request per
+  model against a reference image of known geometry, and only then the
+  reply's values. Qwen3-VL no longer needs `coordinate_format` set by hand.
 
 - wasmtime 49.0.7 → 51.0.1 for RUSTSEC-2026-0633 to 0643 and 0646 to 0648
   (published 2026-12-04; the 49 line has no patched release). It pulls in

@@ -2270,7 +2270,9 @@ impl AgentKernelImpl {
                     self.observability.clone(),
                     provider,
                 )
-                .with_coordinate_format(settings.grounding.coordinate_format),
+                .with_coordinate_format(settings.grounding.coordinate_format)
+                .with_model(settings.grounding.model.clone())
+                .with_coordinate_hints(settings.grounding.coordinate_hints.clone()),
             ));
         }
         self.desktop.configure(settings);

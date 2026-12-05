@@ -305,6 +305,13 @@ fn default_security_catalog(
 }
 
 pub fn classify_tool(tool_name: &str) -> ToolAction {
+    // Tools discovered from MCP servers are registered at run time and are
+    // never in the built-in catalog. Every such tool is classified as
+    // process execution, the most conservative label: the live gate path
+    // still enforces each tool's complete validated declaration.
+    if tool_name.starts_with(crate::mcp::MCP_TOOL_PREFIX) {
+        return ToolAction::EXEC;
+    }
     default_security_catalog()
         .get(tool_name)
         .map_or(ToolAction::EXEC, |security| ToolAction {

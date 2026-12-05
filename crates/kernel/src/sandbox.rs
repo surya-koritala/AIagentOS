@@ -2879,11 +2879,17 @@ fn copy_workspace_tree(
 
 /// A 0700 directory under the system temporary directory, removed on drop.
 #[cfg(target_os = "linux")]
-struct PrivateDirectory(PathBuf);
+pub(crate) struct PrivateDirectory(PathBuf);
 
 #[cfg(target_os = "linux")]
 impl PrivateDirectory {
-    fn create() -> std::io::Result<Self> {
+    /// The directory's path.
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+
+    /// Create a fresh `0700` directory under the temporary directory.
+    pub(crate) fn create() -> std::io::Result<Self> {
         use std::os::unix::fs::DirBuilderExt;
         let path =
             std::env::temp_dir().join(format!("starlings-proxy-{}", uuid::Uuid::new_v4().simple()));

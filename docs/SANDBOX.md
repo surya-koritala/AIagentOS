@@ -23,12 +23,16 @@ missing, the command is refused.
 With the default `Filesystem` isolation no command runs on any platform; only
 the workspace-confined file tools and allow-listed HTTP work.
 
-**Not covered.** MCP servers are **not** launched inside this
-confinement. Outbound MCP server launch (`McpServer::connect`) is disabled
-altogether and stays disabled: an MCP server is a long-lived process with a
-bidirectional stdio session, which the one-shot launcher here does not provide.
-Operator hooks ([HOOKS.md](HOOKS.md)) do run in the
-Linux process sandbox, with the workspace read-only and no network. Browser automation is not confined by this
+**MCP servers.** A stdio MCP server configured under `[[mcp.servers]]` is
+started only in this sandbox (as a long-lived service: `process_sandbox::spawn_service`),
+with a private state directory at `/workspace` and network only through its
+own egress allow-list. Where the sandbox is unavailable it is not started;
+there is no unconfined fallback. See [MCP.md](MCP.md).
+
+**Hooks.** Operator hooks ([HOOKS.md](HOOKS.md)) run in the Linux process
+sandbox, with the workspace read-only and no network.
+
+**Not covered.** Browser automation is not confined by this
 sandbox either.
 
 ## Selecting process isolation

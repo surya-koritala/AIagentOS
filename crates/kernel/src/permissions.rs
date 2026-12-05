@@ -397,6 +397,27 @@ impl PermissionManager {
                 });
         }
 
+        // MCP: `standard` and `elevated` may call MCP tools; `read-only` may
+        // call only the ones the operator chose to trust as read-only. The
+        // syscall gate still applies each tool's capability, MAC and
+        // approval declaration whatever the profile.
+        for (profile, operations) in [
+            ("read-only", &["call_read_only"][..]),
+            ("standard", crate::mcp::MCP_OPERATIONS),
+            ("elevated", crate::mcp::MCP_OPERATIONS),
+        ] {
+            self.profiles
+                .get_mut(profile)
+                .expect("predefined profile")
+                .rules
+                .push(PermissionRule {
+                    resource_type: ResourceType::Mcp,
+                    operations: operations.iter().map(|op| (*op).to_string()).collect(),
+                    targets: None,
+                    decision: AccessDecision::Allowed,
+                });
+        }
+
         // Full-access: everything allowed, no approval needed
         self.profiles.insert(
             "full-access".to_string(),

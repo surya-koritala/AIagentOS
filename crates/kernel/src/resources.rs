@@ -39,6 +39,9 @@ pub enum ResourceType {
     Ipc,
     /// Agent-owned persistent facts and key/value data.
     Memory,
+    /// Tools served by an external MCP server that the kernel's `mcp`
+    /// subsystem runs in its own sandbox or reaches through its egress policy.
+    Mcp,
 }
 
 /// A request from an agent to access a resource.
@@ -64,7 +67,15 @@ pub(crate) enum ProviderTargetSpec {
     Argument(&'static str),
     /// The provider target is fixed or injected by the kernel.
     Constant(&'static str),
+    /// The provider target is a per-tool constant starting with this prefix.
+    /// The registry copies the binding's constant into the request's
+    /// [`BOUND_TARGET_PARAMETER`]; the caller's arguments cannot set it.
+    Bound(&'static str),
 }
+
+/// Request parameter carrying a [`ProviderTargetSpec::Bound`] target. The
+/// caller's own arguments travel under `arguments`.
+pub(crate) const BOUND_TARGET_PARAMETER: &str = "target";
 
 /// Return the authoritative provider target for every supported operation.
 /// Tool declaration validation and broker permission checks share this table.
@@ -100,6 +111,9 @@ pub(crate) fn provider_target_spec(
             // Desktop operations act on the one seat; which application,
             // window and element is bound into the request by the kernel.
             Some(ProviderTargetSpec::Constant("desktop:seat"))
+        }
+        (ResourceType::Mcp, operation) if crate::mcp::MCP_OPERATIONS.contains(&operation) => {
+            Some(ProviderTargetSpec::Bound(crate::mcp::MCP_TARGET_PREFIX))
         }
         (ResourceType::Application, "launch") => Some(ProviderTargetSpec::Argument("command")),
         (ResourceType::Application, "install" | "uninstall") => {
@@ -161,6 +175,20 @@ pub(crate) fn provider_target(
                 ))
             }),
         Some(ProviderTargetSpec::Constant(target)) => Ok(target.to_string()),
+        Some(ProviderTargetSpec::Bound(prefix)) => parameters
+            .get(BOUND_TARGET_PARAMETER)
+            .and_then(serde_json::Value::as_str)
+            .filter(|target| {
+                target
+                    .strip_prefix(prefix)
+                    .is_some_and(|rest| !rest.trim().is_empty())
+            })
+            .map(str::to_string)
+            .ok_or_else(|| {
+                ResourceError::OperationFailed(format!(
+                    "invalid or missing bound provider target '{BOUND_TARGET_PARAMETER}'"
+                ))
+            }),
         None => Err(ResourceError::UnsupportedOperation {
             resource: format!("{resource_type:?}"),
             operation: operation.to_string(),
@@ -810,6 +838,7 @@ impl ResourceBrokerImpl {
             (ResourceType::Application, 8),
             (ResourceType::Browser, 16),
             (ResourceType::Desktop, 4),
+            (ResourceType::Mcp, 16),
             (ResourceType::Peripheral, 8),
             (ResourceType::Network, 64),
             (ResourceType::Ipc, 256),
@@ -882,6 +911,9 @@ impl ResourceBrokerImpl {
             ResourceType::Peripheral => Ok(SandboxAction::PeripheralAccess(target)),
             ResourceType::Ipc => Ok(SandboxAction::Ipc),
             ResourceType::Memory => Ok(SandboxAction::AgentData),
+            // Never reached: MCP requests are confined by the MCP subsystem
+            // (see `enforce_sandbox`), not by a sandbox action.
+            ResourceType::Mcp => Ok(SandboxAction::ProcessExec(target)),
         }
     }
 
@@ -925,6 +957,16 @@ impl ResourceBrokerImpl {
                 "path".into(),
                 serde_json::Value::String(resolved.to_string()),
             );
+            let isolation = manager
+                .isolation_level(actual)
+                .map_err(|_| ResourceError::OperationFailed("Sandbox denied".into()))?;
+            Ok(Some((actual, isolation)))
+        } else if request.resource_type == ResourceType::Mcp {
+            // An MCP server never runs in the agent's sandbox. It is confined
+            // by the MCP subsystem: its own bubblewrap sandbox with a private
+            // state directory and the server's egress allow-list (stdio), or
+            // the server's egress allow-list (HTTP), behind the gate's
+            // capability, MAC and approval stages.
             let isolation = manager
                 .isolation_level(actual)
                 .map_err(|_| ResourceError::OperationFailed("Sandbox denied".into()))?;

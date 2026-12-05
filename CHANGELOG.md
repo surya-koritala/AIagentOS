@@ -26,6 +26,25 @@ moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
   that failed with a context-pressure policy error: earlier turns' memory,
   skill and rule blocks were pinned and accumulated until the pinned state
   alone exceeded the budget. See `docs/CONTEXT_PRESSURE.md`.
+- MCP client: tools from MCP servers declared under `[[mcp.servers]]` are
+  registered as `mcp__<server>__<tool>` and called through the syscall gate.
+  stdio servers start only in the Linux process sandbox (new
+  `process_sandbox::spawn_service`), with a private state directory, an
+  environment allow-list and network only through their own egress
+  allow-list; without bubblewrap (and on macOS and Windows) they are not
+  started. Streamable HTTP servers are reached only through their egress
+  allow-list, with a bearer token read from an environment variable and kept
+  in memory. Declarations are derived by the kernel: new
+  `ResourceType::Mcp`, `exec` + `CAP_EXEC` + approval (`user` by default)
+  for stdio tools, `net` + approval for HTTP tools, read-only only for a
+  `readOnlyHint` tool on a server with `trust_read_only_hints`. MAC resource
+  `mcp:<server>/<tool>`; `classify_tool` labels `mcp__` names `exec`;
+  results carry `"trust": "untrusted_mcp_content"`. Crashed servers restart
+  on the next call up to `max_restarts`; `notifications/tools/list_changed`
+  refreshes the tools; shutdown stops the servers. `starlings` and
+  `starlings-server` connect the servers at start. New
+  `starlings-mcp-fake-server` test server. See `docs/MCP.md`. Replaces the
+  previous disabled `McpServer::connect` client.
 - CI cancels a pull request's older run when a new commit is pushed to it, so
   stale runs stop holding runners. A pull request that changes only Markdown
   files and images under `docs/` runs the Rust suite on Linux only and skips

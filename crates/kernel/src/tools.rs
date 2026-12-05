@@ -83,6 +83,10 @@ impl SecurityAction {
             ),
             ResourceType::Ipc => self == Self::Ipc,
             ResourceType::Memory => matches!(self, Self::Read | Self::Write),
+            // MCP tools run in the server's own sandbox (Execute), are
+            // reached over the egress policy (Network), or are marked
+            // read-only by a server hint the operator chose to trust (Read).
+            ResourceType::Mcp => matches!(self, Self::Read | Self::Execute | Self::Network),
             // Peripheral tools can read device state, write device state, or
             // access a protected credential/device. Their provider still
             // supplies the concrete operation and sandbox classification.
@@ -155,6 +159,9 @@ impl SecurityAction {
                 | "ask_parent"
                 | "spawn_agent",
             ) => Some(Self::Ipc),
+            (ResourceType::Mcp, "call") => Some(Self::Execute),
+            (ResourceType::Mcp, "call_read_only") => Some(Self::Read),
+            (ResourceType::Mcp, "remote_call" | "remote_read_only") => Some(Self::Network),
             (ResourceType::Peripheral, "capture_image" | "record_audio") => Some(Self::Read),
             (ResourceType::Peripheral, "play_audio" | "print") => Some(Self::Write),
             (ResourceType::Peripheral, "credential" | "credential_access" | "read_credential") => {
@@ -410,6 +417,7 @@ impl ToolBinding {
             }
             (ResourceType::Browser, operation) => crate::browser::is_read_only_operation(operation),
             (ResourceType::Desktop, operation) => crate::desktop::is_read_only_operation(operation),
+            (ResourceType::Mcp, operation) => crate::mcp::is_read_only_operation(operation),
             _ => self.security.is_read_only(),
         }
     }
@@ -803,6 +811,11 @@ impl ToolRegistry {
             (None, ProviderTargetSpec::Constant(expected), ResourceExtractor::Constant(actual)) => {
                 actual == expected
             }
+            (None, ProviderTargetSpec::Bound(prefix), ResourceExtractor::Constant(actual)) => {
+                actual
+                    .strip_prefix(prefix)
+                    .is_some_and(|rest| !rest.trim().is_empty())
+            }
             _ => false,
         };
         if !extractor_matches_target {
@@ -813,6 +826,7 @@ impl ToolRegistry {
                         format!("required string argument '{argument}'")
                     }
                     ProviderTargetSpec::Constant(target) => format!("constant '{target}'"),
+                    ProviderTargetSpec::Bound(prefix) => format!("a constant beginning '{prefix}'"),
                 },
             };
             return Err(ToolRegistrationError::ProviderTargetMismatch {
@@ -1687,6 +1701,8 @@ impl ToolRegistry {
             crate::resources::ProviderTargetSpec::Constant(target) => {
                 ResourceExtractor::Constant(target.into())
             }
+            // Per-tool bound targets (MCP) are never VFS data bindings.
+            crate::resources::ProviderTargetSpec::Bound(_) => return None,
         };
         if binding.security.resource_extractor != expected {
             return None;
@@ -2052,6 +2068,18 @@ impl ToolRegistry {
                     .and_then(|v| v.as_str())
                     .unwrap_or(""),
             }),
+            // The MCP target is the binding's own constant; the caller's
+            // arguments are nested so they can never supply it.
+            (ResourceType::Mcp, _) => {
+                let ResourceExtractor::Constant(target) = &binding_security.resource_extractor
+                else {
+                    return None;
+                };
+                serde_json::json!({
+                    crate::resources::BOUND_TARGET_PARAMETER: target,
+                    "arguments": tool_call.arguments.clone(),
+                })
+            }
             (ResourceType::Ipc, "delegation_status" | "complete_delegation") => serde_json::json!({
                 "from": agent_id.to_string(),
                 "task_id": tool_call.arguments.get("task_id").and_then(|v| v.as_str()).unwrap_or(""),
@@ -2314,6 +2342,10 @@ mod tests {
             Some(ProviderTargetSpec::Constant(resource)) => (
                 serde_json::json!({"type": "object", "properties": {}}),
                 ToolSecurity::constant(action, resource),
+            ),
+            Some(ProviderTargetSpec::Bound(prefix)) => (
+                serde_json::json!({"type": "object", "properties": {}}),
+                ToolSecurity::constant(action, &format!("{prefix}fixture/tool")),
             ),
             None => (
                 serde_json::json!({
@@ -2704,7 +2736,7 @@ mod tests {
                     mismatched.security.resource_extractor =
                         ResourceExtractor::Constant("benign:constant".into());
                 }
-                ProviderTargetSpec::Constant(_) => {
+                ProviderTargetSpec::Constant(_) | ProviderTargetSpec::Bound(_) => {
                     mismatched.security.resource_extractor =
                         ResourceExtractor::Constant("wrong:constant".into());
                 }

@@ -3547,6 +3547,9 @@ impl AgentExecutor {
                 "tool" if message.content.contains(crate::web::UNTRUSTED_WEB_CONTENT) => {
                     taint = Some(crate::context::MemorySource::ToolResult { tool: "web".into() });
                 }
+                "tool" if message.content.contains(crate::mcp::UNTRUSTED_MCP_CONTENT) => {
+                    taint = Some(crate::context::MemorySource::ToolResult { tool: "mcp".into() });
+                }
                 "tool"
                     if message
                         .content
@@ -3614,6 +3617,7 @@ fn carries_untrusted_marker(data: &serde_json::Value) -> bool {
                 crate::web::UNTRUSTED_WEB_CONTENT
                     | crate::skills::UNVERIFIED_SKILL_TRUST
                     | crate::desktop::UNTRUSTED_SCREEN_CONTENT
+                    | crate::mcp::UNTRUSTED_MCP_CONTENT
                     | UNTRUSTED_CONTEXT_CONTENT,
             )
         )
@@ -3652,6 +3656,7 @@ mod tests {
         for marker in [
             crate::web::UNTRUSTED_WEB_CONTENT,
             crate::desktop::UNTRUSTED_SCREEN_CONTENT,
+            crate::mcp::UNTRUSTED_MCP_CONTENT,
         ] {
             assert!(super::carries_untrusted_marker(
                 &serde_json::json!({"outline": "- push button \"OK\"", "trust": marker})

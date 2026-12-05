@@ -431,7 +431,7 @@ app, and `starlings-server` construct from config and then explicitly call
   through normal tenant admission; its unsigned TOML loader remains a
   trusted-local compatibility path. `marketplace.rs` and `agent_hub.rs` are
   non-public experiments and are not used by the v1 supply chain.
-- **MCP** — client (`mcp.rs`) and gate-enforced server (`mcp_server.rs`).
+- **MCP** — client (`mcp/`: servers run in the process sandbox, tools mounted as `mcp__<server>__<tool>`, see [MCP.md](MCP.md)) and gate-enforced server (`mcp_server.rs`).
   Discovered client tools are prevalidated and published all-or-nothing; an
   invalid/conflicting entry or late publication failure leaves the prior
   registry intact.

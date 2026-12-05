@@ -1158,6 +1158,7 @@ pub struct AgentKernelImpl {
     pub tool_registry: Arc<ToolRegistry>,
     browser: Arc<crate::browser::BrowserManager>,
     desktop: Arc<crate::desktop::DesktopManager>,
+    mcp: Arc<crate::mcp::McpManager>,
     attachments: Arc<crate::vision::AttachmentStore>,
     pub tool_vfs: crate::vfs::ToolVfs,
     /// Signed, tenant-scoped package supply chain backed by the same durable
@@ -1598,6 +1599,7 @@ impl AgentKernelImpl {
             .set_search_url(web_search_url);
         kernel.configure_browser(config.browser.clone());
         kernel.configure_desktop(config.desktop.clone());
+        kernel.configure_mcp(config.mcp.clone())?;
         Ok(kernel)
     }
 
@@ -1801,6 +1803,22 @@ impl AgentKernelImpl {
                 }
             }));
         }
+        // MCP client: servers start only when an entry point calls
+        // `connect_mcp_servers`; until then no MCP tool is registered.
+        let mcp = crate::mcp::McpManager::new(
+            tool_registry.clone(),
+            syscall_gate.clone(),
+            sandbox_manager.clone(),
+            context_manager
+                .database_directory()
+                .map(|directory| directory.join("mcp"))
+                .unwrap_or_else(|| {
+                    std::env::temp_dir().join(format!("starlings-mcp-{}", uuid::Uuid::new_v4()))
+                }),
+        );
+        resource_broker
+            .register_provider(Box::new(crate::mcp::McpResourceProvider::new(mcp.clone())))
+            .expect("built-in MCP provider registration must be unique");
         // Composite filesystem tools (grep/glob/apply_patch) ask the gate's
         // MAC engine about every file they touch below the authorized root.
         resource_broker.set_path_policy(syscall_gate.clone());
@@ -1826,6 +1844,7 @@ impl AgentKernelImpl {
             tool_registry,
             browser,
             desktop,
+            mcp,
             attachments,
             tool_vfs: crate::vfs::ToolVfs::default(),
             package_registry,
@@ -2199,6 +2218,27 @@ impl AgentKernelImpl {
         self.browser.configure(settings);
         self.tool_registry
             .set_offer_browser_tools(self.browser.availability().is_ok());
+    }
+
+    /// The kernel's MCP client subsystem.
+    pub fn mcp(&self) -> &Arc<crate::mcp::McpManager> {
+        &self.mcp
+    }
+
+    /// Install the MCP servers of `[mcp]`. Nothing starts until
+    /// [`connect_mcp_servers`](Self::connect_mcp_servers).
+    pub fn configure_mcp(&self, config: crate::mcp::McpConfig) -> Result<(), KernelError> {
+        self.mcp
+            .configure(config, |group| self.namespaces_for_group(Some(group)).1)
+            .map_err(|error| KernelError::Policy(format!("invalid [mcp] configuration: {error}")))
+    }
+
+    /// Start every configured MCP server (stdio servers inside the process
+    /// sandbox only) and register their tools as `mcp__<server>__<tool>`.
+    /// A server that cannot start is reported in its status, not as an
+    /// error; its tools are simply absent.
+    pub async fn connect_mcp_servers(&self) -> Vec<crate::mcp::McpServerStatus> {
+        self.mcp.connect_all().await
     }
 
     /// The kernel's desktop subsystem.
@@ -6487,6 +6527,8 @@ impl AgentKernelImpl {
         self.browser.shutdown().await;
         // Kill the desktop helper: nothing acts on the desktop after this.
         self.desktop.shutdown().await;
+        // Stop every MCP server and remove its tools.
+        self.mcp.shutdown().await;
 
         let mut stopped = Vec::new();
         let mut failures = Vec::new();

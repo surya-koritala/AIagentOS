@@ -235,6 +235,36 @@ about US$0.09.
   reference image consistently; it has been tested with mock replies only.
   The hint table is what makes Qwen3-VL work without configuration.
 
+## MCP client (2026-12-05)
+
+Branch `claude/harness-mcp-client`, debug build of `starlings`, OpenRouter,
+`[sandbox]` left at its default. One `[[mcp.servers]]` entry: the in-repo
+`starlings-mcp-fake-server` over stdio, `trust_read_only_hints = true`.
+bubblewrap was usable in the test container, so the server ran in the
+process sandbox (its state directory was `<data_dir>/mcp/fake`).
+Transcripts are under `accept-results/mcp/` in the test machine's home
+directory. Live spend: about US$0.003.
+
+- `qwen/qwen3.5-9b`, `starlings -c`, "call mcp__fake__echo with text
+  'starlings-mcp-live-42'": the model called the tool (read-only hint
+  trusted, no approval) and reported the echoed text and the
+  `untrusted_mcp_content` label. Worked.
+- Same model, `-c`, "call mcp__fake__probe": refused by the kernel with
+  "requires User approval (EACCES)" (headless, nobody to ask); the model
+  reported the refusal. Worked as designed.
+- Same model, REPL through a pseudo-terminal, "call mcp__fake__write_note
+  with name 'live.txt'": the model called `add_tool`, `echo` and `probe`
+  instead; `add_tool` was asked for and approved and ran. Not the requested
+  tool: a model fault, not counted as a pass for `write_note`.
+- `anthropic/claude-haiku-5.5`, same REPL prompt: one approval prompt for
+  `mcp__fake__write_note {"name":"live.txt",...}`, approved; the tool
+  answered "stored 20 bytes" and `live.txt` appeared in the server's state
+  directory, not in the agent workspace. Worked.
+
+Not run live: the HTTP transport (wiremock only), a crash and restart, a
+tool-list change picked up by a later call (both covered by tests with the
+sandboxed fake server), a third-party MCP server.
+
 ## Not run
 
 - macOS, Windows and Wayland: not available. Desktop control was run in an

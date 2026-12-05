@@ -30,6 +30,12 @@ moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
   that failed with a context-pressure policy error: earlier turns' memory,
   skill and rule blocks were pinned and accumulated until the pinned state
   alone exceeded the budget. See `docs/CONTEXT_PRESSURE.md`.
+- Wire and MCP server frames are written in one write: a JSON frame and its
+  newline used to go out as two writes, which on a socket could become two
+  segments and stall request/reply round trips behind Nagle's algorithm and
+  delayed ACKs. `wire_io::write_frame` writes a terminated frame at once.
+  Ported from the closed #427.
+
 - **Security fix:** thread and turn operations now belong to the thread's
   owner. Before, any user of a tenant (and, for the read operations, any
   read-only credential) could resume, attach to, read the files of, fork,

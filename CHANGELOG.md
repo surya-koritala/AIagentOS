@@ -31,6 +31,11 @@ moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
   `revoke_approval_rule`, the CLI prompt `[y]es once / [s]ession rule / [n]o`
   with an editable prefix, and `s` in the TUI. No tool or wire operation can
   create a rule.
+- The workspace VFS disconnect test retries removing its temporary root on
+  Windows, where the drained write worker can still hold a file in it for a
+  moment after the kernel is dropped.
+- The operator bootstrap CLI test no longer reads the server's ready line before it is fully written, which made it connect to a partial address on Windows.
+- File rewind on Windows retries briefly when a just-deleted file or directory is still reported busy (sharing violation or "directory not empty"), instead of reporting the rewind as failed.
 - A sub-agent's private workspace is created in its own kernel's workspace
   root, so start-up reconciliation of that store owns and removes it.
 - Private sub-agent workspaces (`crates/kernel/src/overlay.rs`): a

@@ -15,6 +15,8 @@ moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
   files and images under `docs/` runs the Rust suite on Linux only and skips
   the macOS and Windows suites, desktop, frontend, coverage, memory and
   container jobs; pushes to main and release runs always run everything.
+- CI's Linux and macOS jobs run on Namespace runners instead of GitHub's
+  hosted runners; Windows jobs stay on GitHub. Job names are unchanged.
 - The README is rewritten as a short overview: what Starlings is, how to build
   it and point it at a model, the supported endpoints, and links to the
   detailed docs. The old system-map image, its HTML source and the governance

@@ -374,15 +374,17 @@ A thread is a conversation with one agent, and `thread_id` is the agent's id.
 | `thread_start {agent_id?, title?, provider?, profile?}` | `thread` | Without `agent_id` a new agent is created in the caller's tenant. |
 | `thread_resume {thread_id}` | `thread` | The thread, its current turn and its pending server requests. |
 | `thread_fork {thread_id, title?}` | `thread` | A new agent that starts with a copy of the conversation. |
-| `thread_list` | `threads` | Threads visible to the caller. |
+| `thread_list` | `threads` | Threads the caller may read (see [Authorization](#authorization)). |
 | `thread_files_list {thread_id}` / `thread_files_read {thread_id, name}` | `thread_files` / `thread_file` | The orchestrator's session documents (`brief.md`, `plan.md`, ...). |
 
 ### Operator operations on a thread
 
 These reach kernel features that are operator actions, not tools: no model
-can call them. Each is authorized twice: by the wire's role and tenant fence
-(at least the `user` role, the thread's agent in the caller's tenant), then by
-`conversation::authorize_thread_access` against the thread's recorded owner.
+can call them. Like every operation on an existing thread they are authorized
+by the wire's role and tenant fence and then by the thread-ownership fence
+(see [Authorization](#authorization)); enabling a shared skill additionally
+needs a tenant administrator, which the host checks once it knows the
+skill's scope.
 
 | Operation | Reply | Notes |
 |---|---|---|
@@ -421,8 +423,8 @@ addressable at all. The tests:
 `checkpoints_are_listed_rewound_and_redone_over_the_wire` in
 `crates/harness-server/tests/wire.rs`.
 
-Ownership is recorded from this change on; it does not yet restrict the
-older thread and turn operations above, which keep the tenant-level fence.
+The same rule now covers every thread and turn operation; see
+[Authorization](#authorization).
 
 ### Turns
 
@@ -546,6 +548,66 @@ approval through its tools
 (`only_the_turn_owner_or_a_tenant_admin_may_approve_a_tool_call`,
 `a_tenant_credential_cannot_answer_a_turn_the_operator_started`,
 `an_agent_cannot_approve_its_own_call`).
+
+### Authorization
+
+Inside a tenant, a thread belongs to the user who started (or forked) it.
+The kernel's wire enforces this in one place, `authorize` in
+`crates/kernel/src/syscall_server.rs`, before any operation is routed to the
+conversation host, so the SDK, `starlings-tui`, the desktop app and raw JSON
+clients all get the same answer. It asks the host who owns the thread
+(`ConversationHost::thread_owner`, which reads the record the hub writes at
+`thread_start` / `thread_fork`) and applies
+`conversation::authorize_thread_access`:
+
+- the tenant fence always applies first: another tenant's thread is not
+  addressable (`authorization_denied`, identical to an absent id);
+- the trusted system caller (open loopback server, shared-secret operator,
+  and every in-process surface: the CLI, `starlings acp`) may do anything;
+- a tenant principal needs at least the `user` role and must be the thread's
+  owner or an administrator of its tenant. A read-only credential is refused
+  every thread operation: it cannot start a thread, so it owns none;
+- a thread the system operator started is reached by the system operator
+  only;
+- a thread with no recorded owner (one started before owners were recorded,
+  that is by any server before this change, or whose record cannot be read)
+  is reached by its tenant's administrators and the system operator only.
+  Owners were not recorded before, so an existing database does hold such
+  threads; there is no operation to assign an owner to one.
+
+The same fence applies to every agent operation (`send_message`,
+`list_receipts`, workspace and memory operations, ...) whose agent is a
+thread, with read access for read-only operations and change access for the
+rest, so the older agent operations are not a way around it. An agent with
+no thread keeps the tenant fence alone.
+
+| Operation | Before this change | Now | Access |
+|---|---|---|---|
+| `thread_start` without `agent_id` | tenant `user` | unchanged: creates an agent; the caller becomes the owner | creation |
+| `thread_start` with `agent_id` of an agent with no thread | tenant `user` | unchanged: the caller becomes the owner | creation |
+| `thread_start` with `agent_id` of an existing thread (idempotent attach, returns the thread) | tenant `user` | owner, tenant admin, system | read |
+| `thread_resume` | tenant, any role | owner, tenant admin, system | read |
+| `thread_fork` | tenant `user` | owner, tenant admin, system; the fork belongs to whoever forked | read |
+| `thread_list` | every thread of the tenant | only the threads the caller may read | read (filter) |
+| `turn_start` | tenant `user` | owner, tenant admin, system | change |
+| `turn_attach` | tenant, any role | owner, tenant admin, system | read |
+| `turn_steer` | tenant `user` | owner, tenant admin, system | change |
+| `turn_interrupt` | tenant `user` | owner, tenant admin, system | change |
+| `turn_status` | tenant, any role | owner, tenant admin, system | read |
+| `thread_files_list` / `thread_files_read` | tenant, any role | owner, tenant admin, system | read |
+| `thread_checkpoints_list`, `thread_dry_run_tool`, `thread_skills_list` | owner, tenant admin, system (in the host) | same, enforced by the wire | read |
+| `thread_rewind` / `thread_undo` | owner, tenant admin, system (in the host) | same, enforced by the wire | read with `preview`, otherwise change |
+| `thread_skill_set` | owner (agent-scoped skill) or tenant admin (shared skill), system | same; the shared-skill check stays in the host | change, plus tenant admin for a shared skill |
+| `server_request_answer` | `authorize_answer` (turn owner, tenant admin, system) | unchanged: `authorize_answer` stays the only decider | — |
+| agent operations on a thread's agent | tenant fence (role per operation) | owner, tenant admin, system | read for read-only operations, otherwise change |
+
+`approve_tool_call` stays off the wire and off MCP. The MCP server exposes
+tools only and no conversation operation. The tests are
+`every_thread_and_turn_operation_belongs_to_the_thread_owner` and
+`a_thread_with_no_recorded_owner_is_for_administrators_only` in
+`crates/harness-server/tests/wire.rs`, and `tests/src/thread_authz.rs`, which
+drives the wire with a stub host and proves each refusal happens before the
+host is reached.
 
 ### SDK
 

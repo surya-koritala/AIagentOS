@@ -10,6 +10,20 @@ moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
 
+- **Security fix:** thread and turn operations now belong to the thread's
+  owner. Before, any user of a tenant (and, for the read operations, any
+  read-only credential) could resume, attach to, read the files of, fork,
+  start turns on, steer or interrupt another user's thread, and see it in
+  `thread_list`. The kernel's wire now checks every operation on an existing
+  thread or turn, and every agent operation on a thread's agent, against the
+  thread's recorded owner before routing it (owner, an administrator of its
+  tenant, or the system operator; the tenant fence as before), and
+  `thread_list` shows only the threads the caller may read. A thread with no
+  recorded owner (started before owners were recorded) is reachable by
+  tenant administrators and the system operator only. Answers stay decided
+  by `conversation::authorize_answer`. New required method
+  `ConversationHost::thread_owner`. See "Authorization" in
+  `docs/PROTOCOL.md`.
 - Headless JSON event stream: `starlings -c ... --output json` (and pipe
   mode) writes newline-delimited JSON to standard output, schema
   `starlings.headless.v1`: every typed turn item as the conversation protocol

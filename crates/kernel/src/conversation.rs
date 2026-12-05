@@ -816,6 +816,39 @@ pub fn authorize_thread_access(
     Ok(())
 }
 
+/// What the conversation host has recorded about who owns an agent's
+/// thread, for the kernel's ownership fence (see
+/// [`ConversationHost::thread_owner`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ThreadOwnership {
+    /// No thread has been started on the agent. Operations on the agent are
+    /// fenced by its tenant only.
+    NoThread,
+    /// A thread whose owner was not recorded: one started before owners
+    /// were recorded, or whose record cannot be read. Only the trusted
+    /// system caller and a tenant administrator may reach it.
+    Unrecorded,
+    /// The identity that started (or forked) the thread.
+    Owned(TurnOwner),
+}
+
+impl ThreadOwnership {
+    /// Whether `caller` may perform an operation of kind `access` on the
+    /// agent: always for an agent with no thread, otherwise
+    /// [`authorize_thread_access`] against the recorded owner.
+    pub fn authorize(
+        &self,
+        caller: &ConversationCaller,
+        access: ThreadAccess,
+    ) -> Result<(), AnswerDenied> {
+        match self {
+            Self::NoThread => Ok(()),
+            Self::Unrecorded => authorize_thread_access(None, caller, access),
+            Self::Owned(owner) => authorize_thread_access(Some(owner), caller, access),
+        }
+    }
+}
+
 /// One skill as a thread sees it (`thread_skills_list`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThreadSkill {
@@ -1152,7 +1185,10 @@ pub enum TurnOpen {
 #[async_trait::async_trait]
 pub trait ConversationHost: Send + Sync {
     /// Serve one non-streaming operation. The wire has already checked the
-    /// caller's role and its ownership of the thread's agent.
+    /// caller's role, its tenant's ownership of the thread's agent and, for
+    /// an existing thread, the caller's ownership of the thread (see
+    /// [`thread_owner`](Self::thread_owner)). Answers are decided here by
+    /// [`authorize_answer`].
     async fn request(
         &self,
         caller: &ConversationCaller,
@@ -1167,6 +1203,15 @@ pub trait ConversationHost: Send + Sync {
         caller: &ConversationCaller,
         open: TurnOpen,
     ) -> Result<tokio::sync::mpsc::Receiver<TurnFrame>, ConversationError>;
+
+    /// Who owns the thread of `agent`. The wire calls this before it routes
+    /// any operation on an existing thread or turn (and any agent operation
+    /// on a thread's agent) to the host, and refuses the call unless
+    /// [`ThreadOwnership::authorize`] allows it, so every surface inherits
+    /// the same ownership rule. A record that exists but cannot be read
+    /// must be reported as [`ThreadOwnership::Unrecorded`], never as
+    /// [`ThreadOwnership::NoThread`].
+    fn thread_owner(&self, agent: AgentId) -> Result<ThreadOwnership, ConversationError>;
 }
 
 /// What a surface attached to an agent can answer. See

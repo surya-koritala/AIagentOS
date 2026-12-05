@@ -10,6 +10,17 @@ moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
 
+- `web_search` providers: a `[web_search]` config table chooses `searxng`,
+  `brave` (Brave Search API), `tavily` or `exa`, with an `endpoint` override,
+  `api_key_env` (the name of the environment variable holding the key, read at
+  call time and never stored, logged or returned), `max_results` and
+  `timeout_secs`. No provider is the default. `web_search_url` still works as
+  the shorthand for `searxng`; setting both, or an invalid table, fails at
+  boot. Requests with an operator key go only to the configured host, after the
+  agent's sandbox admits it, and in confined sandboxes with the sandbox's
+  public-address and pinned-DNS rules; redirects are not followed. Results keep
+  the `{title, url, snippet}` shape, are bounded and marked untrusted. See
+  `docs/TOOLS.md`.
 - Plan-approved calls: a changing plan step may list the exact calls needing
   a per-tool approval that it will make (`calls`: tool, exact arguments,
   `uses`). They are shown in the plan and the approval prompt and covered by

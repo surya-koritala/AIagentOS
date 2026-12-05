@@ -10,6 +10,9 @@ moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
 
+- The workspace VFS disconnect test retries removing its temporary root on
+  Windows, where the drained write worker can still hold a file in it for a
+  moment after the kernel is dropped.
 - The operator bootstrap CLI test no longer reads the server's ready line before it is fully written, which made it connect to a partial address on Windows.
 - File rewind on Windows retries briefly when a just-deleted file or directory is still reported busy (sharing violation or "directory not empty"), instead of reporting the rewind as failed.
 - Fixed: a second runtime could delete another runtime's live managed

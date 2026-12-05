@@ -10,6 +10,14 @@ moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
 
+- Applied the still-useful Dependabot bumps that touch neither workflows nor
+  the Dockerfile: `futures` 0.3.34, `serde` 1.0.229, `async-trait` 0.1.92,
+  and in the desktop UI `svelte` 5.60.2, `@playwright/test` 1.65.2 and
+  `@axe-core/playwright` 4.14.1 (newest within the proposed ranges).
+  Decision: `rusqlite` (main already has 0.43) and `vite` (lock already at
+  8.4.1) were already newer than proposed; `@tauri-apps/api` moved with the
+  updater change above; workflow action pins and Dockerfile base images are
+  left to their own pull requests.
 - Desktop updater: `tauri-plugin-updater` 2.10.1 → 2.14.1, with `tauri`
   2.11.5 → 2.13.0 (which 2.13+ of the plugin requires) and `@tauri-apps/api`
   2.11.1 → 2.13.0 to keep the front-end API on the same minor as the runtime.

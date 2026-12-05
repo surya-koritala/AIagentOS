@@ -11,8 +11,9 @@ permissions:
   contents: read
   checks: write
 
-# Linux and macOS jobs run on Namespace runners (namespace.so), which the
-# repository has connected; Windows stays on GitHub's hosted runner.
+# Most Linux jobs and the macOS jobs run on Namespace runners (namespace.so).
+# The Linux Rust test and coverage jobs and all Windows jobs stay on GitHub's
+# hosted runners (see the comments on those jobs).
 #
 # A new push to a pull request cancels that pull request's older CI run, so
 # stale runs do not hold runners. Pushes to main and workflow_call runs get a
@@ -153,9 +154,11 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-    # The matrix keeps GitHub's runner names as its labels; Linux and macOS
-    # jobs run on Namespace machines, Windows on GitHub's hosted runner.
-    runs-on: ${{ matrix.os == 'ubuntu-latest' && 'nscloud-ubuntu-24.04-amd64-4x16' || matrix.os == 'macos-latest' && 'nscloud-macos-sequoia-arm64-6x14' || matrix.os }}
+    # The matrix keeps GitHub's runner names as its labels. macOS runs on a
+    # Namespace machine. Linux stays on GitHub's runner: Namespace's Linux VMs
+    # refuse pivot_root, so bubblewrap cannot start there and the process
+    # sandbox tests would lose their real evidence. Windows stays on GitHub.
+    runs-on: ${{ matrix.os == 'macos-latest' && 'nscloud-macos-sequoia-arm64-6x14' || matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -182,8 +185,8 @@ jobs:
           # Restore always; only main writes. Otherwise every PR job mints a
           # new ~1 GB key and evicts main's warm cache from the 10 GiB budget.
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      # The process sandbox tests need bubblewrap. GitHub's Ubuntu image ships
-      # it; Namespace's does not, so install it explicitly.
+      # The process sandbox tests need bubblewrap; install it explicitly rather
+      # than rely on the runner image.
       - name: Install Linux sandbox prerequisites
         if: matrix.os == 'ubuntu-latest'
         run: sudo apt-get update && sudo apt-get install -y bubblewrap
@@ -308,7 +311,9 @@ jobs:
     name: Coverage floor
     needs: changes
     if: needs.changes.outputs.docs_only != 'true'
-    runs-on: nscloud-ubuntu-24.04-amd64-4x16
+    # GitHub's runner: coverage includes the bubblewrap sandbox tests, which
+    # cannot run on Namespace's Linux VMs (pivot_root is refused).
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772

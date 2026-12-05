@@ -227,6 +227,13 @@ fn thread_calls(thread: &str) -> Vec<(&'static str, Syscall)> {
             },
         ),
         (
+            "thread_compact",
+            Syscall::ThreadCompact {
+                thread_id: id(),
+                focus: None,
+            },
+        ),
+        (
             "turn_steer",
             Syscall::TurnSteer {
                 thread_id: id(),

@@ -1112,7 +1112,7 @@ mod tests {
         server.abort();
         let _ = server.await;
         drop(kernel);
-        root.close().unwrap();
+        crate::test_support::remove_temp_dir(root);
     }
 
     #[tokio::test]
@@ -1186,6 +1186,6 @@ mod tests {
         server.abort();
         let _ = server.await;
         drop(kernel);
-        root.close().unwrap();
+        crate::test_support::remove_temp_dir(root);
     }
 }

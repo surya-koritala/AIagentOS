@@ -1379,6 +1379,15 @@ pub struct BudgetConfig {
     /// fixed message without the extra call.
     #[serde(default = "default_summarize_on_budget_stop")]
     pub summarize_on_budget_stop: bool,
+    /// Model-written compaction. When a turn would exceed
+    /// `max_context_tokens`, the oldest messages are spilled losslessly as
+    /// before and the agent's provider then summarises the spilled span into
+    /// a summary of at most this many tokens (the kernel's conservative
+    /// estimate, about one per byte) that replaces the spill reference. The
+    /// call is charged to the agent. `0` keeps compaction lossless-only. See
+    /// `docs/CONTEXT_PRESSURE.md`.
+    #[serde(default = "default_compaction_summary_max_tokens")]
+    pub compaction_summary_max_tokens: u32,
     /// Maximum tool calls that may execute concurrently for one agent's
     /// cgroup. This is independent from the cumulative per-turn limit above;
     /// `0` means unlimited.
@@ -1469,6 +1478,7 @@ impl Default for BudgetConfig {
             max_turn_seconds: 0,
             max_malformed_tool_calls: default_max_malformed_tool_calls(),
             summarize_on_budget_stop: true,
+            compaction_summary_max_tokens: default_compaction_summary_max_tokens(),
             max_concurrent_tool_calls: 0,
             max_context_tokens: default_max_context_tokens(),
             tenant_max_context_tokens: default_tenant_max_context_tokens(),
@@ -1720,6 +1730,10 @@ fn default_mac_rules() -> Vec<crate::mac::PolicyRule> {
 
 fn default_summarize_on_budget_stop() -> bool {
     true
+}
+
+fn default_compaction_summary_max_tokens() -> u32 {
+    2_048
 }
 
 fn default_max_steps() -> u32 {

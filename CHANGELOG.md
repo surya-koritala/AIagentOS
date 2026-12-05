@@ -14,6 +14,22 @@ moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
 
+- Model-written context compaction. When a turn would exceed
+  `max_context_tokens`, the oldest messages are still spilled losslessly,
+  and the agent's provider then summarises the spilled span into a bounded
+  summary that replaces the spill reference (`[budgets]
+  compaction_summary_max_tokens`, default 2048; `0` keeps the lossless spill
+  only). The summary names the spill keys, keeps untrusted spans fenced and
+  labelled `untrusted_context_content`, is charged to the agent, and its
+  prompt and output are kept in an audit record and listed under
+  `compactions` in the run receipt; its output ceiling is twice the summary
+  size; a failed, empty or oversized summary keeps the reference. Manual compaction: wire operation `thread_compact {thread_id,
+  focus?}` (SDK `ThreadClient::compact`; like every thread operation it needs the thread's owner, a tenant administrator or the system operator) and `/compact [focus]` in the CLI
+  REPL; turn item `context_compacted`. The `kv_get` tool reads the agent's
+  own spills page by page, so it can recall exact text. Fixes long sessions
+  that failed with a context-pressure policy error: earlier turns' memory,
+  skill and rule blocks were pinned and accumulated until the pinned state
+  alone exceeded the budget. See `docs/CONTEXT_PRESSURE.md`.
 - Wire and MCP server frames are written in one write: a JSON frame and its
   newline used to go out as two writes, which on a socket could become two
   segments and stall request/reply round trips behind Nagle's algorithm and

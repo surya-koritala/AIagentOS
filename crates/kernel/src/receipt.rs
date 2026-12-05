@@ -288,12 +288,72 @@ pub struct RunReceipt {
     pub sequence: u64,
     /// Hash of the agent's previous receipt; `None` for the first.
     pub previous_receipt_hash: Option<String>,
+    /// Context compactions during the run, in order. Absent when there were
+    /// none, so receipts without one are unchanged.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub compactions: Vec<ReceiptCompaction>,
     /// Redacted previews; present only in `include_content` mode.
     pub content: Option<ReceiptContent>,
     /// Project instruction files in the system prompt, outermost first, with
     /// their digests. Empty when none were loaded.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub project_instructions: Vec<crate::execution::ProjectInstructionFile>,
+}
+
+/// One context compaction of a run (see `docs/CONTEXT_PRESSURE.md`). The full
+/// summarizer prompt and output are in the audit record named by
+/// `audit_key`, in the agent's context spill.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReceiptCompaction {
+    /// `summarized`, `fallback` or `nothing`.
+    pub outcome: String,
+    /// Whether a person asked for it.
+    pub manual: bool,
+    /// The spill this compaction wrote.
+    pub spill_key: Option<String>,
+    /// Messages moved out of the prompt.
+    pub messages: u64,
+    /// Whether the spilled span held untrusted content.
+    pub untrusted: bool,
+    /// Model that wrote the summary.
+    pub model_id: Option<String>,
+    /// Prompt tokens of the summary call.
+    pub input_tokens: u64,
+    /// Completion tokens of the summary call.
+    pub output_tokens: u64,
+    /// `sha256:<hex>` of the summarizer prompt.
+    pub prompt_digest: Option<String>,
+    /// `sha256:<hex>` of the summary placed in the prompt.
+    pub summary_digest: Option<String>,
+    /// Spill key of the audit record with the full prompt and output.
+    pub audit_key: Option<String>,
+    /// Why the summary was not used.
+    pub fallback_reason: Option<String>,
+}
+
+impl From<&crate::execution::CompactionReport> for ReceiptCompaction {
+    fn from(report: &crate::execution::CompactionReport) -> Self {
+        Self {
+            outcome: match report.outcome {
+                crate::execution::CompactionOutcome::Summarized => "summarized",
+                crate::execution::CompactionOutcome::Fallback => "fallback",
+                crate::execution::CompactionOutcome::Nothing => "nothing",
+            }
+            .into(),
+            manual: report.manual,
+            spill_key: report.spill_key.clone(),
+            messages: report.messages as u64,
+            untrusted: report.untrusted,
+            model_id: report.model_id.clone(),
+            input_tokens: report.input_tokens,
+            output_tokens: report.output_tokens,
+            prompt_digest: report.prompt_digest.clone(),
+            summary_digest: report.summary_digest.clone(),
+            audit_key: report.audit_key.clone(),
+            fallback_reason: report.fallback_reason.as_deref().map(scrub_reason),
+        }
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -1201,6 +1261,7 @@ struct TapState {
     tool_call_tier: Option<crate::connector::ToolCallTier>,
     provider_id: Option<String>,
     model_id: Option<String>,
+    compactions: Vec<ReceiptCompaction>,
 }
 
 /// The kernel's internal event tap for one turn. It observes the executor
@@ -1324,6 +1385,11 @@ impl TurnObserver for TurnTap {
                             after_digest: change.after_digest.clone(),
                         });
                 }
+            }
+            StreamEvent::ContextCompacted(report) => {
+                self.lock()
+                    .compactions
+                    .push(ReceiptCompaction::from(report));
             }
             StreamEvent::Paused { .. } => self.lock().stop = Some(TurnStop::Paused),
             _ => {}
@@ -1503,6 +1569,7 @@ impl<'a> TurnAudit<'a> {
         }
         let kernel = self.kernel;
         kernel.turn_audit.active.remove(&self.agent_id);
+        let compactions = std::mem::take(&mut self.tap.lock().compactions);
         let (tool_calls, tool_content, files_changed, observed_stop, tier, provider_id, model_id) = {
             let mut state = self.tap.lock();
             (
@@ -1636,6 +1703,7 @@ impl<'a> TurnAudit<'a> {
             .to_string(),
             sequence: 0,
             previous_receipt_hash: None,
+            compactions,
             content,
             project_instructions: kernel
                 .project_instructions()

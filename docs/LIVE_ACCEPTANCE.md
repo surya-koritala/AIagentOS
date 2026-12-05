@@ -302,3 +302,33 @@ Spend: OpenRouter `total_usage` went from US$0.7857 before P1 to US$0.8291
 after P5, about US$0.043 in all (the account is shared, so this is an upper
 bound). Transcripts and the usage log are in
 `/home/user/accept-results/prompt/`.
+
+## 2026-12-05: context compaction
+
+Branch `claude/harness-compaction`. Model `qwen/qwen3.5-9b` on OpenRouter,
+debug `starlings` CLI, `[budgets] max_context_tokens = 24000`,
+`compaction_summary_max_tokens = 1024`. Each turn was a separate
+`starlings --conversation <ID> -c` run (so history was restored from the
+database every turn); `/compact` was driven through a pseudo-terminal. Two
+sessions, each asking for about eight 700-word essays after an early fact.
+Spend for the whole pass (both sessions, the probes below and one
+misconfigured first attempt): US$0.018 by the OpenRouter credit counter.
+
+| # | What | Outcome |
+|---|---|---|
+| 1 | Session 1: one-line fact (codename, deploy window), then 8 essays | Passed. Seven automatic compactions, all `summarized` (140–237 output tokens each); no turn failed. The fact was recalled exactly, but from the original short user message, which the pager kept (it evicts the largest old messages first), not from a summary. |
+| 2 | Session 2: the fact inside a 2.9 KB first message of meeting notes, then 6 essays | Passed. The notes message was spilled and summarised; the summary read "Fact to remember: staging database password rotation ticket is OPS-58213, owned by Priya Raman", and the model answered the question from it exactly, with no tool call. |
+| 3 | Session 2, same run | Two of five automatic summaries fell back (`the model returned an empty summary`): the model spent the whole 4096-token output allowance reasoning. The lossless reference stayed in place and the turns completed. Fixed on this branch: the summary call's output ceiling is now twice the summary size, so a runaway costs at most 2048 tokens here. The two automatic summaries after the fix (three more essay turns) succeeded; that is too few to show the fix changes the failure rate. |
+| 4 | `/compact` on session 1 | Passed: 14 messages summarised; the summary kept the codename and deploy window and listed the eight earlier spill keys. |
+| 5 | `/compact keep the meeting notes and ticket numbers` on session 2 | Fell back (empty summary again); 16 messages kept in one spill, its key printed. Asked the question next, the model called `memory_query`, found nothing and said it did not know. Told that the notes were in the spill named in its prompt, it called `kv_get` and answered OPS-58213 / Priya Raman exactly. |
+| 6 | First attempt, `max_context_tokens = 14000` | Refused clearly: `pinned system/tool state requires 2083 tokens plus 12343 tool-definition tokens but the active budget is 14000`. The default tool set alone is about 12 K tokens, so a budget near it cannot work; not a compaction fault. |
+
+Findings, not fixed: a small reasoning model sometimes returns no summary
+(three of sixteen calls here); compaction then keeps the lossless
+reference, but the model does not page it back with `kv_get` unless told
+to. A non-reasoning summariser (the auxiliary model setting, once it
+exists) would avoid the first; the second is a prompt-following limit of
+the model.
+
+Results: `/home/user/accept-results/compact/` (turn transcripts, receipts
+summary, latest summary audit record).

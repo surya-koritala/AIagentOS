@@ -119,6 +119,10 @@ pub fn surface_capabilities() -> starlings_sdk::parity::SurfaceCapabilities {
     )
     .with(Feature::DryRun, Support::Supported)
     .with(
+        Feature::Compaction,
+        Support::Partial("automatic compaction on every turn and `/compact [focus]` in the interactive REPL; there is no headless flag"),
+    )
+    .with(
         Feature::ComputerControlVisibility,
         Support::Partial("in a build with the `browser` feature and `[browser] enabled`, browser tool calls are shown as tool-call lines; the action class, snapshots and screenshots are not shown"),
     )
@@ -167,6 +171,10 @@ pub fn acp_surface_capabilities() -> starlings_sdk::parity::SurfaceCapabilities 
     .with_unbuilt(UnbuiltReasons::NOT_CALLED_YET)
     .with(Feature::Rewind, Support::Supported)
     .with(Feature::DryRun, Support::Supported)
+    .with(
+        Feature::Compaction,
+        Support::Partial("automatic compaction applies to its turns; `starlings acp` has no `/compact` command, so there is no compacting by hand"),
+    )
     .with(
         Feature::ComputerControlVisibility,
         Support::Partial("in a build with the `browser` feature and `[browser] enabled`, browser tool calls are sent as tool calls of kind `other`; the action class, snapshots and screenshots are not sent"),

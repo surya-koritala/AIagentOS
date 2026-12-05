@@ -185,6 +185,7 @@ fn sample_receipt(sequence: u64, previous: Option<String>) -> RunReceipt {
         mode: RECEIPT_MODE_NORMAL.to_string(),
         sequence,
         previous_receipt_hash: previous,
+        compactions: Vec::new(),
         content: None,
         project_instructions: Vec::new(),
     }

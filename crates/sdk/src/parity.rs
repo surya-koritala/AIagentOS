@@ -38,11 +38,14 @@ pub enum Feature {
     ComputerControlVisibility,
     /// Skills can be listed and invoked.
     Skills,
+    /// Long conversations are compacted (a model-written summary over the
+    /// lossless spill), and a person can compact on request.
+    Compaction,
 }
 
 impl Feature {
     /// Every feature, in the order the matrix lists them.
-    pub const ALL: [Feature; 13] = [
+    pub const ALL: [Feature; 14] = [
         Feature::Streaming,
         Feature::Interrupt,
         Feature::Steering,
@@ -56,6 +59,7 @@ impl Feature {
         Feature::DryRun,
         Feature::ComputerControlVisibility,
         Feature::Skills,
+        Feature::Compaction,
     ];
 
     /// The row label.
@@ -74,6 +78,7 @@ impl Feature {
             Feature::DryRun => "Dry-run",
             Feature::ComputerControlVisibility => "Computer/browser control visibility",
             Feature::Skills => "Skills",
+            Feature::Compaction => "Context compaction",
         }
     }
 
@@ -89,6 +94,7 @@ impl Feature {
                 | Feature::DryRun
                 | Feature::ComputerControlVisibility
                 | Feature::Skills
+                | Feature::Compaction
         )
     }
 }
@@ -264,6 +270,7 @@ pub fn surface_capabilities() -> SurfaceCapabilities {
     .with_unbuilt(UnbuiltReasons::NOT_CALLED_YET)
     .with(Feature::Rewind, Support::Supported)
     .with(Feature::DryRun, Support::Supported)
+    .with(Feature::Compaction, Support::Supported)
     .with(Feature::Skills, Support::Partial(SKILLS_OVER_THE_WIRE))
 }
 

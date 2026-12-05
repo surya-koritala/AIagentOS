@@ -10,6 +10,11 @@ moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
 
+- Reloading a skill into a workspace on Windows no longer fails with a
+  sharing violation (OS error 32). The fresh copy is written beside the old
+  one and swapped in by rename, renames retry briefly while a scanner or
+  indexer holds a file, and a copy that could not be removed is cleaned up
+  on the next load.
 - wasmtime 49.0.7 → 51.0.1 for RUSTSEC-2026-0633 to 0643 and 0646 to 0648
   (published 2026-12-04; the 49 line has no patched release). It pulls in
   zstd 0.14 and the matching cranelift, wasm-encoder and wit crates. Only the

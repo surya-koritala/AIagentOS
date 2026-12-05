@@ -443,6 +443,9 @@ pub struct PreparedToolExecution {
     /// Side-effect classification of the bound operation, taken from the same
     /// registry snapshot as the request. The gate's run-mode stage uses it.
     pub read_only: bool,
+    /// Set after admission when a session approval rule, not an exact grant,
+    /// approved the call: the rule's id.
+    pub approval_rule: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1431,6 +1434,7 @@ impl ToolRegistry {
             request,
             approval_contract_digest,
             read_only,
+            approval_rule: None,
         })
     }
 
@@ -1493,7 +1497,8 @@ impl ToolRegistry {
     {
         let (mut prepared, request_identity) =
             self.prepare_gated_call(gate, agent_id, name, arguments, binding_id)?;
-        let (_, guard, proof) = gate
+        let rule_subject = self.approval_rule_subject(name, &prepared);
+        let (_, guard, proof, approval_rule) = gate
             .authorize_and_acquire_tool_call_declared_contract(
                 agent_id,
                 name,
@@ -1505,11 +1510,13 @@ impl ToolRegistry {
                     track_peripheral_activity: prepared.request.resource_type
                         == ResourceType::Peripheral,
                     read_only: prepared.read_only,
+                    rule_subject: rule_subject.as_ref(),
                 },
             )
             .await
             .map_err(ToolAuthorizationError::Denied)?;
         prepared.request.gate_admission = Some(proof);
+        prepared.approval_rule = approval_rule;
         Ok((prepared, guard))
     }
 
@@ -1556,6 +1563,102 @@ impl ToolRegistry {
         Ok((prepared, request_identity))
     }
 
+    /// The call as the gate's session approval rules see it, or `None` when
+    /// the tool needs no approval. Computed from the prepared request, so
+    /// paths are normalized and the browser and desktop assessments have
+    /// already raised the approval level where they apply.
+    pub(crate) fn approval_rule_subject(
+        &self,
+        name: &str,
+        prepared: &PreparedToolExecution,
+    ) -> Option<crate::syscall_gate::RuleSubject> {
+        use crate::syscall_gate::{RuleSubject, SubjectShape};
+        let security = &prepared.authorization.security;
+        if security.approval_policy == ApprovalPolicy::None {
+            return None;
+        }
+        let request = &prepared.request;
+        let parameters = &request.parameters;
+        let binding = {
+            let identity = serde_json::json!({
+                "tool": name,
+                "security": security,
+                "resource_type": &request.resource_type,
+                "operation": &request.operation,
+            });
+            crate::resources::opaque_identity(identity.to_string().as_bytes())
+        };
+        // Tools whose every call needs a person: administrator approval,
+        // destructive or credential/package actions, element-classified
+        // browser and desktop actions, peripherals and memory confirmation.
+        let always_ask = security.approval_policy != ApprovalPolicy::User
+            || matches!(
+                security.action,
+                SecurityAction::Delete
+                    | SecurityAction::CredentialAccess
+                    | SecurityAction::PackageInstall
+                    | SecurityAction::BrowserAutomation
+                    | SecurityAction::DesktopAutomation
+            )
+            || matches!(
+                request.resource_type,
+                ResourceType::Browser | ResourceType::Desktop | ResourceType::Peripheral
+            )
+            || (request.resource_type == ResourceType::Memory && request.operation == "confirm");
+        let extracted = |argument: &str| {
+            security.resource_extractor == ResourceExtractor::Argument(argument.to_string())
+        };
+        let mut eligible = !always_ask;
+        let shape = if request.resource_type == ResourceType::Application
+            && request.operation == "launch"
+            && extracted("command")
+        {
+            // A call that asks for a sandbox escalation needs its own grant.
+            if parameters
+                .get("escalation")
+                .is_some_and(|value| !value.is_null())
+            {
+                eligible = false;
+            }
+            let mut argv = Vec::new();
+            match parameters
+                .get("command")
+                .and_then(serde_json::Value::as_str)
+            {
+                Some(command) => argv.push(command.to_string()),
+                None => eligible = false,
+            }
+            match parameters.get("args") {
+                None | Some(serde_json::Value::Null) => {}
+                Some(serde_json::Value::Array(args)) => {
+                    for arg in args {
+                        match arg.as_str() {
+                            Some(arg) => argv.push(arg.to_string()),
+                            None => eligible = false,
+                        }
+                    }
+                }
+                Some(_) => eligible = false,
+            }
+            SubjectShape::Command(argv)
+        } else if request.resource_type == ResourceType::Filesystem && extracted("path") {
+            match parameters.get("path").and_then(serde_json::Value::as_str) {
+                Some(path) => SubjectShape::Path(path.to_string()),
+                None => {
+                    eligible = false;
+                    SubjectShape::Other
+                }
+            }
+        } else {
+            SubjectShape::Other
+        };
+        Some(RuleSubject {
+            binding,
+            eligible,
+            shape,
+        })
+    }
+
     /// Decide what the gate would do with a tool call without executing it.
     ///
     /// The call is prepared by the same code as
@@ -1590,6 +1693,7 @@ impl ToolRegistry {
             }
         };
         let security = &prepared.authorization.security;
+        let rule_subject = self.approval_rule_subject(name, &prepared);
         let denial = gate
             .dry_run_tool_call_declared_contract(
                 agent_id,
@@ -1597,6 +1701,7 @@ impl ToolRegistry {
                 &prepared.authorization.resource,
                 security,
                 &prepared.approval_contract_digest,
+                rule_subject.as_ref(),
             )
             .await
             .err();

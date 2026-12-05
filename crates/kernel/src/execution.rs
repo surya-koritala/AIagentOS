@@ -303,6 +303,9 @@ struct ToolOutcome {
     /// The admitted call failed with this error (see
     /// [`ToolCallReceipt::failure`]).
     failure: Option<String>,
+    /// Where the approval came from when the gate admitted the call on a
+    /// session rule: `session_rule:<id>`.
+    approval_source: Option<String>,
 }
 
 impl ToolOutcome {
@@ -314,6 +317,7 @@ impl ToolOutcome {
             files_changed: Vec::new(),
             dry_run: None,
             failure: None,
+            approval_source: None,
         }
     }
 }
@@ -2290,6 +2294,7 @@ impl AgentExecutor {
                 files_changed,
                 dry_run,
                 failure,
+                approval_source,
             } = match self
                 .execute_tool_or_ask(tool_call, turn.tool_calls_made)
                 .await
@@ -2335,7 +2340,8 @@ impl AgentExecutor {
                     files_changed,
                     failure,
                     approval_source: if executed {
-                        self.approval_sources.get(&tool_call.id).cloned()
+                        approval_source
+                            .or_else(|| self.approval_sources.get(&tool_call.id).cloned())
                     } else {
                         None
                     },
@@ -3081,6 +3087,7 @@ impl AgentExecutor {
                     would: verdict.would,
                 }),
                 failure: None,
+                approval_source: None,
             });
         }
 
@@ -3157,6 +3164,7 @@ impl AgentExecutor {
                     files_changed: Vec::new(),
                     dry_run: None,
                     failure: None,
+                    approval_source: None,
                 });
             }
         }
@@ -3177,6 +3185,10 @@ impl AgentExecutor {
             && prepared_tool.request.operation == "skill_load";
         let network_tool =
             prepared_tool.request.resource_type == crate::resources::ResourceType::Network;
+        let approval_source = prepared_tool
+            .approval_rule
+            .as_ref()
+            .map(|rule| format!("{}{rule}", crate::syscall_gate::SESSION_RULE_SOURCE_PREFIX));
         let response = crate::file_checkpoints::with_step_scope(
             scope.clone(),
             self.resource_broker.execute(prepared_tool.request),
@@ -3220,6 +3232,7 @@ impl AgentExecutor {
             files_changed: scope.take_changes(),
             dry_run: None,
             failure,
+            approval_source,
         })
     }
 

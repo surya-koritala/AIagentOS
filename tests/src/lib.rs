@@ -149,3 +149,6 @@ mod surface_parity;
 
 #[cfg(test)]
 mod skills;
+
+#[cfg(test)]
+mod approval_rules;

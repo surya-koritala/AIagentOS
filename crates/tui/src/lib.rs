@@ -234,4 +234,8 @@ pub fn surface_capabilities() -> starlings_sdk::parity::SurfaceCapabilities {
         Feature::Skills,
         Support::Partial(starlings_sdk::parity::SKILLS_AS_TOOL_CALLS),
     )
+    .with(
+        Feature::SessionApprovalRules,
+        Support::Partial("`s` at an approval prompt installs the rule the server suggests; the prefix cannot be edited and rules are not listed in the TUI"),
+    )
 }

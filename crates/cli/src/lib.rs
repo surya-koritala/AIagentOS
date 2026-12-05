@@ -126,6 +126,10 @@ pub fn surface_capabilities() -> starlings_sdk::parity::SurfaceCapabilities {
         Feature::Skills,
         Support::Partial(starlings_sdk::parity::SKILLS_AS_TOOL_CALLS),
     )
+    .with(
+        Feature::SessionApprovalRules,
+        Support::Partial("the approval prompt offers `[s]ession rule` with an editable prefix; listing and revoking rules is a wire operation the REPL does not expose"),
+    )
 }
 
 /// What the ACP agent (`starlings acp`) can do, for the parity matrix

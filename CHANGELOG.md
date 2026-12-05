@@ -10,6 +10,26 @@ moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
 
+- Session approval rules: a `tool_approval` request for the thread's own
+  call may be answered `approve_session` ("allow for this session") instead
+  of allow-once. The kernel holds a rule for that thread only: tool name
+  plus an argv-token prefix (`run_command`; a rule for `git status` does not
+  cover `git statusx`, `git status; rm -rf /` or `git push`, and shell
+  interpreters get exact rules only), a workspace-relative path prefix (file
+  tools) or the exact arguments. The gate's approval stage consults rules
+  after exact grants; declaration, namespace, run mode, skill scope,
+  capability, MAC and cgroup admission still apply. Administrator-level,
+  delete, credential, package, browser, desktop, peripheral and
+  `memory_confirm` calls, sandbox escalations and sub-agents' calls are
+  never rule-approvable. Receipts record
+  `approval_source = "session_rule:<id>"`. Rules end on revocation, TTL,
+  thread end and restart; they are recorded in a new `approval_rules` table
+  (schema version 15) for audit and erased with their agent or tenant. New
+  wire operations `approval_rules_list` / `approval_rule_revoke` (protocol
+  2), SDK `ThreadClient::approve_for_session`, `approval_rules`,
+  `revoke_approval_rule`, the CLI prompt `[y]es once / [s]ession rule / [n]o`
+  with an editable prefix, and `s` in the TUI. No tool or wire operation can
+  create a rule.
 - Plan-approved calls: a changing plan step may list the exact calls needing
   a per-tool approval that it will make (`calls`: tool, exact arguments,
   `uses`). They are shown in the plan and the approval prompt and covered by

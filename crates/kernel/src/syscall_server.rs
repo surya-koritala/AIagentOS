@@ -1115,6 +1115,16 @@ pub enum Syscall {
         thread_id: String,
         name: String,
     },
+    /// List a thread's live session approval rules. Rules are created only
+    /// by answering a `tool_approval` request with `approve_session`.
+    ApprovalRulesList {
+        thread_id: String,
+    },
+    /// Revoke one session approval rule of a thread, effective at once.
+    ApprovalRuleRevoke {
+        thread_id: String,
+        rule_id: String,
+    },
 }
 
 /// A short, serializable view of an agent.
@@ -1695,6 +1705,16 @@ pub enum SyscallReply {
     /// Number of agent-owned facts whose embeddings were rebuilt.
     MemoryReindexed {
         count: usize,
+    },
+    /// A thread's live session approval rules (reply to
+    /// [`Syscall::ApprovalRulesList`]).
+    ApprovalRules {
+        rules: Vec<crate::syscall_gate::ApprovalRule>,
+    },
+    /// Whether the thread held the revoked rule (reply to
+    /// [`Syscall::ApprovalRuleRevoke`]).
+    ApprovalRuleRevoked {
+        revoked: bool,
     },
     /// Result of a [`Syscall::MemoryConsolidate`] action: a consolidation
     /// report, a list of proposals, an applied change, or pass summaries.
@@ -2387,6 +2407,18 @@ fn syscall_policy(call: &Syscall) -> (AccessLevel, &'static str, Option<&str>) {
         Syscall::ThreadFilesRead { thread_id, .. } => {
             (AccessLevel::ReadOnly, "thread.files.read", Some(thread_id))
         }
+        // Session approval rules are policy over the thread's tool calls:
+        // listing and revoking them needs the right to write the thread.
+        Syscall::ApprovalRulesList { thread_id } => (
+            AccessLevel::User,
+            "thread.approval_rules.list",
+            Some(thread_id),
+        ),
+        Syscall::ApprovalRuleRevoke { thread_id, .. } => (
+            AccessLevel::User,
+            "thread.approval_rules.revoke",
+            Some(thread_id),
+        ),
     }
 }
 
@@ -2784,7 +2816,9 @@ fn mutable_agent_target(call: &Syscall) -> Option<&str> {
         | Syscall::TurnStart { thread_id, .. }
         | Syscall::TurnSteer { thread_id, .. }
         | Syscall::TurnInterrupt { thread_id, .. }
-        | Syscall::ServerRequestAnswer { thread_id, .. } => Some(thread_id),
+        | Syscall::ServerRequestAnswer { thread_id, .. }
+        | Syscall::ApprovalRulesList { thread_id }
+        | Syscall::ApprovalRuleRevoke { thread_id, .. } => Some(thread_id),
         _ => None,
     }
 }
@@ -4310,6 +4344,27 @@ async fn dispatch_scoped_inner_with_fence(
             match memory_consolidate_syscall(kernel, &agent_id, request).await {
                 Ok(result) => SyscallReply::MemoryConsolidation { result },
                 Err(message) => SyscallReply::Error { message },
+            }
+        }
+        Syscall::ApprovalRulesList { thread_id } => match uuid::Uuid::parse_str(&thread_id) {
+            Ok(thread) => SyscallReply::ApprovalRules {
+                rules: kernel.approval_rules(thread),
+            },
+            Err(_) => SyscallReply::Error {
+                message: format!("invalid thread id: {thread_id}"),
+            },
+        },
+        Syscall::ApprovalRuleRevoke { thread_id, rule_id } => {
+            match uuid::Uuid::parse_str(&thread_id) {
+                Ok(thread) => match kernel.revoke_approval_rule(thread, &rule_id) {
+                    Ok(revoked) => SyscallReply::ApprovalRuleRevoked { revoked },
+                    Err(error) => SyscallReply::Error {
+                        message: format!("approval rule revoke failed: {error}"),
+                    },
+                },
+                Err(_) => SyscallReply::Error {
+                    message: format!("invalid thread id: {thread_id}"),
+                },
             }
         }
         Syscall::MemoryReindex { agent_id } => {
@@ -8245,6 +8300,8 @@ impl SyscallServer {
                                 | Syscall::ServerRequestAnswer { .. }
                                 | Syscall::ThreadFilesList { .. }
                                 | Syscall::ThreadFilesRead { .. }
+                                | Syscall::ApprovalRulesList { .. }
+                                | Syscall::ApprovalRuleRevoke { .. }
                         ) =>
                 {
                     SyscallReply::Error {
@@ -11472,6 +11529,13 @@ memory = ["remember this"]
             Syscall::TurnStatus {
                 thread_id: id.clone(),
             },
+            Syscall::ApprovalRulesList {
+                thread_id: id.clone(),
+            },
+            Syscall::ApprovalRuleRevoke {
+                thread_id: id.clone(),
+                rule_id: "rule".into(),
+            },
             Syscall::ServerRequestAnswer {
                 thread_id: id.clone(),
                 request_id: "request".into(),
@@ -12309,7 +12373,7 @@ memory = ["remember this"]
                     .to_string()
             })
             .collect::<std::collections::HashSet<_>>();
-        assert_eq!(calls.len(), 144);
+        assert_eq!(calls.len(), 146);
         assert_eq!(fixture_tags, schema_tags);
     }
 

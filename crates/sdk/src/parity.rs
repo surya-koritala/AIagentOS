@@ -38,11 +38,14 @@ pub enum Feature {
     ComputerControlVisibility,
     /// Skills can be listed and invoked.
     Skills,
+    /// A tool approval can be answered "allow for this session" with a
+    /// narrow rule, and the thread's rules listed and revoked.
+    SessionApprovalRules,
 }
 
 impl Feature {
     /// Every feature, in the order the matrix lists them.
-    pub const ALL: [Feature; 13] = [
+    pub const ALL: [Feature; 14] = [
         Feature::Streaming,
         Feature::Interrupt,
         Feature::Steering,
@@ -56,6 +59,7 @@ impl Feature {
         Feature::DryRun,
         Feature::ComputerControlVisibility,
         Feature::Skills,
+        Feature::SessionApprovalRules,
     ];
 
     /// The row label.
@@ -74,6 +78,7 @@ impl Feature {
             Feature::DryRun => "Dry-run",
             Feature::ComputerControlVisibility => "Computer/browser control visibility",
             Feature::Skills => "Skills",
+            Feature::SessionApprovalRules => "Session approval rules",
         }
     }
 
@@ -89,6 +94,7 @@ impl Feature {
                 | Feature::DryRun
                 | Feature::ComputerControlVisibility
                 | Feature::Skills
+                | Feature::SessionApprovalRules
         )
     }
 }
@@ -167,6 +173,10 @@ impl SurfaceCapabilities {
                 Support::Pending(reasons.computer_control),
             )
             .with(Feature::Skills, Support::Pending(reasons.skills))
+            .with(
+                Feature::SessionApprovalRules,
+                Support::Pending(SESSION_RULES_NOT_BUILT),
+            )
     }
 
     /// How the surface supports `feature`, if declared.
@@ -234,6 +244,9 @@ impl UnbuiltReasons {
     };
 }
 
+/// Why a surface does not offer session approval rules yet.
+pub const SESSION_RULES_NOT_BUILT: &str = "the kernel and the wire support session approval rules (`approve_session`, `approval_rules_list`, `approval_rule_revoke`), but this surface offers only allow-once";
+
 /// The note for a surface whose turns run on the kernel path, where an agent
 /// that can see an enabled skill is offered the `skill` tools.
 pub const SKILLS_AS_TOOL_CALLS: &str = "the model loads enabled skills through the `skill` and `skill_read` tools and the calls are shown like any tool call; listing, installing and enabling are `starlingsctl skill` commands; not exercised through this surface's own tests";
@@ -258,6 +271,7 @@ pub fn surface_capabilities() -> SurfaceCapabilities {
     .with(Feature::MemoryCommands, Support::Supported)
     .with(Feature::Receipts, Support::Supported)
     .with_unbuilt(UnbuiltReasons::WAITING_ON_PROTOCOL)
+    .with(Feature::SessionApprovalRules, Support::Supported)
     .with(Feature::Skills, Support::Partial(SKILLS_AS_TOOL_CALLS))
 }
 

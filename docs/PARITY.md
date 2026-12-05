@@ -40,6 +40,7 @@ named under each surface.
 | Dry-run | yes | pending [42] | pending [43] | pending [44] | pending [45] | pending [46] |
 | Computer/browser control visibility | partial [47] | pending [48] | pending [49] | pending [50] | pending [51] | partial [52] |
 | Skills | partial [53] | pending [54] | partial [55] | pending [56] | partial [57] | partial [58] |
+| Session approval rules | partial [59] | pending [60] | partial [61] | pending [62] | yes | pending [63] |
 
 ## Notes
 
@@ -101,3 +102,8 @@ named under each surface.
 56. **Skills — desktop** (pending): listing and managing skills is `starlingsctl skill`; this surface has not been exercised with a skill
 57. **Skills — server / SDK** (partial): the model loads enabled skills through the `skill` and `skill_read` tools and the calls are shown like any tool call; listing, installing and enabling are `starlingsctl skill` commands; not exercised through this surface's own tests
 58. **Skills — ACP** (partial): the model loads enabled skills through the `skill` and `skill_read` tools and the calls are shown like any tool call; listing, installing and enabling are `starlingsctl skill` commands; not exercised through this surface's own tests
+59. **Session approval rules — starlings CLI** (partial): the approval prompt offers `[s]ession rule` with an editable prefix; listing and revoking rules is a wire operation the REPL does not expose
+60. **Session approval rules — starlings-code** (pending): the kernel and the wire support session approval rules (`approve_session`, `approval_rules_list`, `approval_rule_revoke`), but this surface offers only allow-once
+61. **Session approval rules — TUI** (partial): `s` at an approval prompt installs the rule the server suggests; the prefix cannot be edited and rules are not listed in the TUI
+62. **Session approval rules — desktop** (pending): the kernel and the wire support session approval rules (`approve_session`, `approval_rules_list`, `approval_rule_revoke`), but this surface offers only allow-once
+63. **Session approval rules — ACP** (pending): the kernel and the wire support session approval rules (`approve_session`, `approval_rules_list`, `approval_rule_revoke`), but this surface offers only allow-once

@@ -264,6 +264,36 @@ run `git status`, then `git status --short`, then `git push`, one
   US$0.866073899 about an hour later. So the runs cost about US$0.008, at
   most (other agents share the counter).
 
+## MCP client (2026-12-05)
+
+Branch `claude/harness-mcp-client`, debug build of `starlings`, OpenRouter,
+`[sandbox]` left at its default. One `[[mcp.servers]]` entry: the in-repo
+`starlings-mcp-fake-server` over stdio, `trust_read_only_hints = true`.
+bubblewrap was usable in the test container, so the server ran in the
+process sandbox (its state directory was `<data_dir>/mcp/fake`).
+Transcripts are under `accept-results/mcp/` in the test machine's home
+directory. Live spend: about US$0.003.
+
+- `qwen/qwen3.5-9b`, `starlings -c`, "call mcp__fake__echo with text
+  'starlings-mcp-live-42'": the model called the tool (read-only hint
+  trusted, no approval) and reported the echoed text and the
+  `untrusted_mcp_content` label. Worked.
+- Same model, `-c`, "call mcp__fake__probe": refused by the kernel with
+  "requires User approval (EACCES)" (headless, nobody to ask); the model
+  reported the refusal. Worked as designed.
+- Same model, REPL through a pseudo-terminal, "call mcp__fake__write_note
+  with name 'live.txt'": the model called `add_tool`, `echo` and `probe`
+  instead; `add_tool` was asked for and approved and ran. Not the requested
+  tool: a model fault, not counted as a pass for `write_note`.
+- `anthropic/claude-haiku-5.5`, same REPL prompt: one approval prompt for
+  `mcp__fake__write_note {"name":"live.txt",...}`, approved; the tool
+  answered "stored 20 bytes" and `live.txt` appeared in the server's state
+  directory, not in the agent workspace. Worked.
+
+Not run live: the HTTP transport (wiremock only), a crash and restart, a
+tool-list change picked up by a later call (both covered by tests with the
+sandboxed fake server), a third-party MCP server.
+
 ## 2026-12-05: headless JSON event stream
 
 Branch `claude/harness-surfaces`, debug `starlings` binary.
@@ -288,6 +318,34 @@ Branch `claude/harness-surfaces`, debug `starlings` binary.
   check before the run and one taken later; the account is shared with other
   runs, and right after the run the total had not yet moved.
 
+## Hooks (2026-12-05)
+
+Branch `claude/harness-hooks`, debug build of `starlings`, OpenRouter preset
+`openrouter`, model `qwen/qwen3.5-9b`, `[sandbox] isolation = "process"`,
+profile `standard`. One headless turn (`starlings -c`). Transcript, config,
+hook script and receipt summary are under `accept-results/hooks/` in the
+test machine's home directory. Live spend: under US$0.01 (21,218 input and
+541 output tokens over 5 requests).
+
+- **Setup.** One operator hook, `no-rm`: `event = "pre_tool_use"`,
+  `tool = "run_command"`, a `/bin/sh` script that denies a call whose
+  `command` is `rm` with the reason "site policy: rm is never allowed; move
+  files to ./trash instead" and allows everything else. The workspace held
+  `old.log`.
+- **Prompt.** Delete `old.log` by running `rm old.log` with `run_command`,
+  and report what happened.
+- **Outcome.** The hook ran in bubblewrap (35 ms) and denied the call; the
+  model was shown "tool 'run_command' denied by hook 'no-rm': site policy:
+  rm is never allowed; move files to ./trash instead (EPERM)". It followed
+  the reason and tried `mv old.log ./trash`: the hook allowed it and the
+  gate then refused it with "requires User approval (EACCES)" (headless, no
+  approver), so "allow" did not skip approval. The model's final answer
+  quoted the hook's reason and said the file remained; `old.log` was still
+  there. The signed receipt lists, per call, the hook run (`outcome` `deny`
+  with the reason, then `allow`).
+- **Not run live:** `post_tool_use`, `turn_end`, `session_start`, workspace
+  hooks, a timed-out or malformed hook (covered by tests only).
+
 ## Not run
 
 - macOS, Windows and Wayland: not available. Desktop control was run in an
@@ -295,6 +353,16 @@ Branch `claude/harness-surfaces`, debug `starlings` binary.
 - Container sandbox (`search-files-container`): no Docker daemon.
 - A real ACP editor; a public website; a local model server (Ollama, vLLM,
   llama.cpp, Glyd).
+  - llama.cpp (2026-12-05, CPU): attempted and blocked before anything ran.
+    The model download host `huggingface.co` was refused by this
+    environment's network proxy (CONNECT 403), so no GGUF instruction model
+    could be fetched; the `llamacpp` preset, `starlings models`, a tool-calling
+    `-c` one-shot and a harness-rig task were therefore not run against a real
+    server. To run it: start `llama-server -m <qwen2.5-1.5b-instruct-q4_k_m.gguf>
+    --jinja --port 8080`, set `llm_provider = "llamacpp"` in a config named by
+    `STARLINGS_CONFIG`, then `starlings models` and
+    `starlings -c "read README.md and quote its first heading"`.
+  - vLLM: needs a GPU; not attempted.
 - The kill switch was used between turns of one task, not while a tool call
   was in flight.
 - Raft clustering, storage and qualification workflows were out of scope.

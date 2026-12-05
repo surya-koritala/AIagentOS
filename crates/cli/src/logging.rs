@@ -73,7 +73,7 @@ fn log_format() -> Option<String> {
         .ok()
         .filter(|s| !s.is_empty())
         .or_else(|| {
-            std::env::var("STARLINGS_LOG_FORMAT")
+            kernel::config::legacy_env::var("STARLINGS_LOG_FORMAT")
                 .ok()
                 .filter(|s| !s.is_empty())
         });

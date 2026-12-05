@@ -13,6 +13,15 @@
 # for the enforcement / non-LLM syscalls.
 set -eu
 
+# The pre-rename AGENTOS_SERVER_PORT is still read, with a warning.
+if [ -n "${AGENTOS_SERVER_PORT+x}" ]; then
+    if [ -n "${STARLINGS_SERVER_PORT+x}" ]; then
+        echo "warning: AGENTOS_SERVER_PORT is ignored because STARLINGS_SERVER_PORT is set; remove AGENTOS_SERVER_PORT" >&2
+    else
+        echo "warning: AGENTOS_SERVER_PORT is deprecated; rename it to STARLINGS_SERVER_PORT" >&2
+        STARLINGS_SERVER_PORT=$AGENTOS_SERVER_PORT
+    fi
+fi
 PORT="${STARLINGS_SERVER_PORT:-7777}"
 SERVICE="starlings-server"
 

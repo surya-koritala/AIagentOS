@@ -4,7 +4,6 @@ use coding_agent::types::*;
 use coding_agent::workflow::{register_test_tool, run_job, ProcessRunner};
 use coding_agent::{hash, Error};
 use kernel::config::{Config, TokenPricing};
-use kernel::sandbox::SandboxManagerImpl;
 use kernel::tools::{ApprovalPolicy, SecurityAction, ToolBinding, ToolSecurity};
 use kernel::{AgentConfig, AgentKernelImpl, IsolationLevel, Priority};
 use serde::{Deserialize, Serialize};
@@ -304,7 +303,7 @@ async fn execute(args: Vec<String>) -> Result<(), Error> {
         }
         journal
     } else {
-        let mut sandbox = SandboxManagerImpl::default_config();
+        let mut sandbox = kernel.sandbox_manager.default_config();
         sandbox.isolation_level = IsolationLevel::Container;
         sandbox.container_image = Some(locator.image.clone());
         sandbox.max_memory_bytes = Some(1024 * 1024 * 1024);
@@ -342,7 +341,7 @@ async fn execute(args: Vec<String>) -> Result<(), Error> {
             } else {
                 let repo = std::fs::canonicalize(required(&values, "--repo")?)
                     .map_err(|_| Error::Contract("repository directory unavailable".into()))?;
-                let mut sandbox = SandboxManagerImpl::default_config();
+                let mut sandbox = kernel.sandbox_manager.default_config();
                 sandbox.workspace_dir = repo;
                 sandbox.isolation_level = IsolationLevel::Trusted;
                 let mut config = agent_config("read-only repository import");
@@ -438,6 +437,8 @@ async fn execute(args: Vec<String>) -> Result<(), Error> {
 
 #[tokio::main]
 async fn main() {
+    // TLS: select the rustls crypto provider before anything builds a config.
+    kernel::crypto::install_default_crypto_provider();
     match execute(std::env::args().skip(1).collect()).await {
         Ok(()) | Err(Error::Paused) => {}
         Err(error) => {

@@ -79,6 +79,8 @@ impl TlsMaterial {
 
 #[tokio::main]
 async fn main() {
+    // TLS: select the rustls crypto provider before anything builds a config.
+    kernel::crypto::install_default_crypto_provider();
     let argv: Vec<String> = std::env::args().collect();
     if argv.len() == 2 && matches!(argv[1].as_str(), "--version" | "-V") {
         println!("starlings-server {}", env!("CARGO_PKG_VERSION"));
@@ -91,17 +93,17 @@ async fn main() {
         .get(1)
         .cloned()
         .unwrap_or_else(|| "127.0.0.1:7777".to_string());
-    let unix_path = std::env::var("STARLINGS_SERVER_UNIX").ok();
-    let token = std::env::var("STARLINGS_SERVER_TOKEN")
+    let unix_path = kernel::config::legacy_env::var("STARLINGS_SERVER_UNIX").ok();
+    let token = kernel::config::legacy_env::var("STARLINGS_SERVER_TOKEN")
         .ok()
         .filter(|t| !t.is_empty());
     // TLS is enabled only when both cert and key paths are provided. A partial
     // configuration is an error; silently falling back to plaintext is unsafe.
     let tls = match (
-        std::env::var("STARLINGS_SERVER_TLS_CERT")
+        kernel::config::legacy_env::var("STARLINGS_SERVER_TLS_CERT")
             .ok()
             .filter(|s| !s.is_empty()),
-        std::env::var("STARLINGS_SERVER_TLS_KEY")
+        kernel::config::legacy_env::var("STARLINGS_SERVER_TLS_KEY")
             .ok()
             .filter(|s| !s.is_empty()),
     ) {
@@ -114,20 +116,21 @@ async fn main() {
             std::process::exit(1);
         }
     };
-    let allow_insecure_remote = std::env::var("STARLINGS_SERVER_ALLOW_INSECURE_REMOTE")
-        .ok()
-        .is_some_and(|value| matches!(value.as_str(), "1" | "true" | "yes"));
-    let tls_client_ca = std::env::var("STARLINGS_SERVER_TLS_CLIENT_CA")
-        .ok()
-        .filter(|value| !value.is_empty());
-    let tls_client_crl = std::env::var("STARLINGS_SERVER_TLS_CLIENT_CRL")
+    let allow_insecure_remote =
+        kernel::config::legacy_env::var("STARLINGS_SERVER_ALLOW_INSECURE_REMOTE")
+            .ok()
+            .is_some_and(|value| matches!(value.as_str(), "1" | "true" | "yes"));
+    let tls_client_ca = kernel::config::legacy_env::var("STARLINGS_SERVER_TLS_CLIENT_CA")
         .ok()
         .filter(|value| !value.is_empty());
-    let tls_reload_trigger = std::env::var("STARLINGS_SERVER_TLS_RELOAD_TRIGGER")
+    let tls_client_crl = kernel::config::legacy_env::var("STARLINGS_SERVER_TLS_CLIENT_CRL")
+        .ok()
+        .filter(|value| !value.is_empty());
+    let tls_reload_trigger = kernel::config::legacy_env::var("STARLINGS_SERVER_TLS_RELOAD_TRIGGER")
         .ok()
         .filter(|value| !value.is_empty());
     let tls_reload_interval = match parse_tls_reload_interval(
-        std::env::var("STARLINGS_SERVER_TLS_RELOAD_INTERVAL_SECONDS")
+        kernel::config::legacy_env::var("STARLINGS_SERVER_TLS_RELOAD_INTERVAL_SECONDS")
             .ok()
             .as_deref(),
         tls_reload_trigger.is_some(),
@@ -181,7 +184,7 @@ async fn main() {
         }
     }
 
-    let explicit_config = std::env::var_os("STARLINGS_SERVER_CONFIG")
+    let explicit_config = kernel::config::legacy_env::var_os("STARLINGS_SERVER_CONFIG")
         .filter(|path| !path.is_empty())
         .map(std::path::PathBuf::from);
     if explicit_config
@@ -299,6 +302,16 @@ async fn main() {
     }
     // Background scheduler observer. Durable fixed-epoch quota needs no timer.
     let _runtime = kernel.start_runtime();
+    // MCP servers from `[mcp]`: stdio servers start only in the process
+    // sandbox. One that cannot start is reported and its tools are absent.
+    for status in kernel.connect_mcp_servers().await {
+        if let Some(error) = &status.last_error {
+            eprintln!(
+                "starlings-server: MCP server '{}' unavailable: {error}",
+                status.name
+            );
+        }
+    }
 
     // The conversation layer (`thread_*`, `turn_*`, server requests) is
     // served by a user-space host: it runs each thread's turns, including
@@ -324,7 +337,7 @@ async fn main() {
     // Optional Prometheus scrape endpoint. Only started when explicitly
     // configured, so the default deployment opens no extra port. Shares the
     // same kernel Arc, so the exposition is always live.
-    if let Some(metrics_addr) = std::env::var("STARLINGS_SERVER_METRICS_ADDR")
+    if let Some(metrics_addr) = kernel::config::legacy_env::var("STARLINGS_SERVER_METRICS_ADDR")
         .ok()
         .filter(|s| !s.is_empty())
     {

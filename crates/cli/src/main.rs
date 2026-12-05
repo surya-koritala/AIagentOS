@@ -295,6 +295,8 @@ async fn handle_rewind(input: &str, agent: kernel::AgentId, kernel: &AgentKernel
 
 #[tokio::main]
 async fn main() {
+    // TLS: select the rustls crypto provider before anything builds a config.
+    kernel::crypto::install_default_crypto_provider();
     // Offline subcommands that don't need a kernel/DB are dispatched before any
     // initialization. `starlings policy …` validates/dry-runs a declarative policy
     // document (the SELinux checkpolicy/sesearch analogue) — see docs/POLICY.md.
@@ -379,6 +381,16 @@ async fn main() {
     // `current_agent`. Fixed-epoch provider/cgroup quotas are durable and need
     // no background reset task. Held for the process lifetime.
     let _runtime = kernel.start_runtime();
+    // MCP servers from `[mcp]`: stdio servers start only in the process
+    // sandbox. One that cannot start is reported and its tools are absent.
+    for status in kernel.connect_mcp_servers().await {
+        if let Some(error) = &status.last_error {
+            eprintln!(
+                "starlings: MCP server '{}' unavailable: {error}",
+                status.name
+            );
+        }
+    }
     // Browser control is compiled in only with the `browser` feature; without
     // it the kernel answers "browser unavailable" and offers no browser tools.
     #[cfg(feature = "browser")]

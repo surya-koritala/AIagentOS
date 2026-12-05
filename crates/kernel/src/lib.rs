@@ -20,6 +20,7 @@ pub mod connector;
 pub mod context;
 pub mod context_paging;
 pub mod conversation;
+pub mod crypto;
 pub mod custom_tools;
 pub mod data_inventory;
 pub mod database;
@@ -29,6 +30,7 @@ pub mod editing;
 pub mod execution;
 pub mod file_checkpoints;
 pub mod function_calling;
+pub mod hooks;
 pub mod indexer;
 pub mod init_system;
 pub mod ipc;
@@ -46,6 +48,7 @@ pub mod namespaces;
 pub mod netfilter;
 pub mod observability;
 pub mod operator_control;
+pub mod overlay;
 pub mod package;
 pub mod permissions;
 pub mod planning;
@@ -1207,6 +1210,7 @@ pub struct AgentKernelImpl {
     pub tool_registry: Arc<ToolRegistry>,
     browser: Arc<crate::browser::BrowserManager>,
     desktop: Arc<crate::desktop::DesktopManager>,
+    mcp: Arc<crate::mcp::McpManager>,
     attachments: Arc<crate::vision::AttachmentStore>,
     pub tool_vfs: crate::vfs::ToolVfs,
     /// Signed, tenant-scoped package supply chain backed by the same durable
@@ -1328,6 +1332,8 @@ pub struct AgentKernelImpl {
     pending_user_questions: DashMap<AgentId, PendingUserQuestion>,
     /// Agents with a supervising orchestrator attached (see `supervisor.rs`).
     supervised_agents: dashmap::DashSet<AgentId>,
+    /// Private workspaces of sub-agents spawned with `private_workspace`.
+    workspace_forks: dashmap::DashMap<AgentId, crate::overlay::WorkspaceFork>,
     /// What the surface attached to each agent can answer (see
     /// `conversation.rs`). Absent means headless.
     agent_interaction: DashMap<AgentId, crate::conversation::AgentInteraction>,
@@ -1546,6 +1552,13 @@ impl AgentKernelImpl {
         config.storage_encryption.validate().map_err(|error| {
             KernelError::Policy(format!("invalid storage-encryption configuration: {error}"))
         })?;
+        crate::web::resolve_search_config(
+            config.web_search.as_ref(),
+            config.web_search_url.as_deref(),
+        )
+        .map_err(|error| {
+            KernelError::Policy(format!("invalid web search configuration: {error}"))
+        })?;
         Ok(())
     }
 
@@ -1562,7 +1575,13 @@ impl AgentKernelImpl {
         storage_lease: crate::storage::StorageLease,
     ) -> Result<Self, KernelError> {
         set_max_browse_chars(config.max_browse_chars);
-        let web_search_url = config.web_search_url.clone();
+        let web_search = crate::web::resolve_search_config(
+            config.web_search.as_ref(),
+            config.web_search_url.as_deref(),
+        )
+        .map_err(|error| {
+            KernelError::Policy(format!("invalid web search configuration: {error}"))
+        })?;
         let db_path = crate::storage::resolve_database_path(&config.data_dir);
         let embedding = config
             .embeddings
@@ -1649,6 +1668,7 @@ impl AgentKernelImpl {
             .set_workspace_root(&config.sandbox.workspace_root_for(&config.data_dir))
             .map_err(KernelError::Sandbox)?;
         kernel.turn_audit.configure(config);
+        kernel.configure_hooks(&config.hooks, config.allow_workspace_hooks)?;
         if let Some(path) = &config.receipts.signing_key_path {
             let signer = crate::receipt::ReceiptSigner::load_from_file(path)
                 .map_err(|error| KernelError::Policy(error.to_string()))?;
@@ -1679,18 +1699,37 @@ impl AgentKernelImpl {
         // restart restores the full registry (and re-arms enforcement).
         kernel.rehydrate_agents_blocking();
         kernel.restore_service_runtime_from_store()?;
-        kernel
-            .resource_broker
-            .web_config()
-            .set_search_url(web_search_url);
+        kernel.resource_broker.web_config().set_search(web_search);
         kernel.configure_browser(config.browser.clone());
         kernel.configure_desktop(config.desktop.clone());
+        kernel.configure_mcp(config.mcp.clone())?;
         kernel.set_prompt_caching(config.provider.prompt_caching);
         *kernel
             .reasoning_effort
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = config.provider.reasoning_effort;
         Ok(kernel)
+    }
+
+    /// Install operator hooks (see [`crate::hooks`]): validated here, run in
+    /// the native process sandbox, audited to the observability log. An
+    /// empty list with workspace hooks disabled removes every hook.
+    pub fn configure_hooks(
+        &self,
+        hooks: &[crate::hooks::HookSpec],
+        allow_workspace_hooks: bool,
+    ) -> Result<(), KernelError> {
+        let manager = crate::hooks::HookManager::new(
+            hooks,
+            allow_workspace_hooks,
+            Arc::new(crate::hooks::SandboxHookRunner::new(
+                self.sandbox_manager.clone(),
+            )),
+        )
+        .map_err(|error| KernelError::Policy(format!("invalid hooks configuration: {error}")))?
+        .with_audit_sink(self.observability.clone());
+        self.tool_registry.set_hook_manager(Some(Arc::new(manager)));
+        Ok(())
     }
 
     /// Build a kernel around a provided context manager + budget/MAC config.
@@ -1763,7 +1802,18 @@ impl AgentKernelImpl {
         )?);
         let (event_tx, _) = broadcast::channel(256);
         let permission_manager = Arc::new(PermissionManager::new());
-        let sandbox_manager = Arc::new(SandboxManagerImpl::new());
+        // Each store reconciles only its own managed-workspace directory,
+        // named after the store identity. In-memory stores get a
+        // per-instance directory that is removed with the kernel.
+        let sandbox_manager = Arc::new(
+            match context_manager
+                .workspace_store_name()
+                .map_err(KernelError::Context)?
+            {
+                Some(name) => SandboxManagerImpl::with_store_name(name, false),
+                None => SandboxManagerImpl::new(),
+            },
+        );
         let resource_broker = Arc::new(ResourceBrokerImpl::new(
             permission_manager.clone(),
             sandbox_manager.clone(),
@@ -1893,6 +1943,22 @@ impl AgentKernelImpl {
                 }
             }));
         }
+        // MCP client: servers start only when an entry point calls
+        // `connect_mcp_servers`; until then no MCP tool is registered.
+        let mcp = crate::mcp::McpManager::new(
+            tool_registry.clone(),
+            syscall_gate.clone(),
+            sandbox_manager.clone(),
+            context_manager
+                .database_directory()
+                .map(|directory| directory.join("mcp"))
+                .unwrap_or_else(|| {
+                    std::env::temp_dir().join(format!("starlings-mcp-{}", uuid::Uuid::new_v4()))
+                }),
+        );
+        resource_broker
+            .register_provider(Box::new(crate::mcp::McpResourceProvider::new(mcp.clone())))
+            .expect("built-in MCP provider registration must be unique");
         // Composite filesystem tools (grep/glob/apply_patch) ask the gate's
         // MAC engine about every file they touch below the authorized root.
         resource_broker.set_path_policy(syscall_gate.clone());
@@ -1918,6 +1984,7 @@ impl AgentKernelImpl {
             tool_registry,
             browser,
             desktop,
+            mcp,
             attachments,
             tool_vfs: crate::vfs::ToolVfs::default(),
             package_registry,
@@ -1979,6 +2046,7 @@ impl AgentKernelImpl {
             user_interactive: std::sync::atomic::AtomicBool::new(false),
             pending_user_questions: DashMap::new(),
             supervised_agents: dashmap::DashSet::new(),
+            workspace_forks: dashmap::DashMap::new(),
             agent_interaction: DashMap::new(),
             conversation_host: std::sync::OnceLock::new(),
             lifecycle_counters: crate::metrics::LifecycleCounters::default(),
@@ -2297,6 +2365,27 @@ impl AgentKernelImpl {
         self.browser.configure(settings);
         self.tool_registry
             .set_offer_browser_tools(self.browser.availability().is_ok());
+    }
+
+    /// The kernel's MCP client subsystem.
+    pub fn mcp(&self) -> &Arc<crate::mcp::McpManager> {
+        &self.mcp
+    }
+
+    /// Install the MCP servers of `[mcp]`. Nothing starts until
+    /// [`connect_mcp_servers`](Self::connect_mcp_servers).
+    pub fn configure_mcp(&self, config: crate::mcp::McpConfig) -> Result<(), KernelError> {
+        self.mcp
+            .configure(config, |group| self.namespaces_for_group(Some(group)).1)
+            .map_err(|error| KernelError::Policy(format!("invalid [mcp] configuration: {error}")))
+    }
+
+    /// Start every configured MCP server (stdio servers inside the process
+    /// sandbox only) and register their tools as `mcp__<server>__<tool>`.
+    /// A server that cannot start is reported in its status, not as an
+    /// error; its tools are simply absent.
+    pub async fn connect_mcp_servers(&self) -> Vec<crate::mcp::McpServerStatus> {
+        self.mcp.connect_all().await
     }
 
     /// The kernel's desktop subsystem.
@@ -3012,8 +3101,8 @@ impl AgentKernelImpl {
         self.sandbox_manager
             .reconcile_managed_workspaces(&active_managed_workspaces)
             .map_err(KernelError::Sandbox)?;
-        // Workspaces recorded under the legacy shared root are not swept, so
-        // reclaim the ones whose agents are no longer live explicitly.
+        // Workspaces recorded under a previous (possibly shared) root are not
+        // swept, so reclaim the ones whose agents are no longer live explicitly.
         let retired_managed_workspaces = persisted
             .iter()
             .filter_map(|record| record.sandbox_config_json.as_deref())
@@ -3039,7 +3128,7 @@ impl AgentKernelImpl {
                 .sandbox_config_json
                 .as_deref()
                 .and_then(|s| serde_json::from_str::<SandboxConfig>(s).ok())
-                .unwrap_or_else(SandboxManagerImpl::default_config);
+                .unwrap_or_else(|| self.sandbox_manager.default_config());
             let config = AgentConfig {
                 name: p.name.clone(),
                 task: p.task.clone(),
@@ -3108,7 +3197,7 @@ impl AgentKernelImpl {
             };
             let sandbox_result = if self.sandbox_manager.is_managed_workspace(&sandbox_config) {
                 self.sandbox_manager
-                    .create_managed_sandbox(p.id, &sandbox_config)
+                    .restore_managed_sandbox(p.id, &sandbox_config)
             } else {
                 self.sandbox_manager.create_sandbox(p.id, &sandbox_config)
             };
@@ -6880,6 +6969,8 @@ impl AgentKernelImpl {
         self.browser.shutdown().await;
         // Kill the desktop helper: nothing acts on the desktop after this.
         self.desktop.shutdown().await;
+        // Stop every MCP server and remove its tools.
+        self.mcp.shutdown().await;
 
         let mut stopped = Vec::new();
         let mut failures = Vec::new();

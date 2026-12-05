@@ -73,8 +73,14 @@ docs/          # This doc + spec, roadmap, runbook, package format
 ```
 
 **Rust-only.** No Python/TS/Go runtimes, SDKs, or bindings anywhere in the
-product. TLS is `rustls` (ring provider, no C toolchain). Embeddings are
-pure-Rust and deterministic. Persistence is bundled `rusqlite`.
+product. Wire, cluster and updater TLS is `rustls` with the `ring` crypto
+provider, installed as the process default by every binary's `main`
+(`kernel::crypto::install_default_crypto_provider`); `ring` needs only a C
+compiler on Linux, macOS, Windows and ARM, while `aws-lc-rs` would also need
+CMake (and NASM on Windows), so `deny.toml` bans it. Outbound HTTP to model
+providers goes through `reqwest` 0.12 with its default platform TLS
+(OpenSSL on Linux, SChannel on Windows, Security.framework on macOS).
+Embeddings are pure-Rust and deterministic. Persistence is bundled `rusqlite`.
 
 ---
 
@@ -127,6 +133,8 @@ which CI verifies against every public kernel module.
 | `tools`; experimental `tool_descriptors`, `mount_table` | Governed named tools; VFS prototypes are outside v1 | `syscall-vfs` |
 | `ipc`, `delegation` | Inter-agent messaging + delegation | `agent-lifecycle` |
 | `mac`, `permissions`, `namespaces`, `auth`, `policy` | SELinux-style MAC, capabilities, isolation, tenancy | `tenant-authorization`, `tool-governance` |
+| `overlay` | Overlay mount in a private mount namespace: a write-capable sub-agent's private copy of the workspace, read back as a patch ([HARNESS.md](HARNESS.md#sub-agents)) | `tool-governance` |
+| `hooks` | LSM / audit hooks in the syscall path, decided in user space like `seccomp` user notification ([HOOKS.md](HOOKS.md)) | `tool-governance` |
 | `sandbox`, `docker_sandbox`, `process_sandbox`, `seccomp`, `netfilter`, `resources` | Process/container/resource isolation | `sandbox-isolation` |
 | `cgroups`, `budget`, `rate_limit`, `metrics` | Resource control and accounting | `resource-accounting` |
 | `syscall_gate`, `custom_tools` | Tool enforcement chokepoint | `tool-governance` |
@@ -431,7 +439,7 @@ app, and `starlings-server` construct from config and then explicitly call
   through normal tenant admission; its unsigned TOML loader remains a
   trusted-local compatibility path. `marketplace.rs` and `agent_hub.rs` are
   non-public experiments and are not used by the v1 supply chain.
-- **MCP** — client (`mcp.rs`) and gate-enforced server (`mcp_server.rs`).
+- **MCP** — client (`mcp/`: servers run in the process sandbox, tools mounted as `mcp__<server>__<tool>`, see [MCP.md](MCP.md)) and gate-enforced server (`mcp_server.rs`).
   Discovered client tools are prevalidated and published all-or-nothing; an
   invalid/conflicting entry or late publication failure leaves the prior
   registry intact.

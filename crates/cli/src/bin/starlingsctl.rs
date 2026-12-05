@@ -379,6 +379,8 @@ fn parse_portable_file_options(
 
 #[tokio::main]
 async fn main() {
+    // TLS: select the rustls crypto provider before anything builds a config.
+    kernel::crypto::install_default_crypto_provider();
     // Keep the command state machine off the small Windows main-thread stack.
     // Offline recovery can construct a complete kernel beneath this frame.
     Box::pin(run()).await;
@@ -402,7 +404,7 @@ async fn run() {
 
     let mut args = argv.into_iter().skip(1).peekable();
     let mut address_override = None;
-    let mut token = std::env::var("STARLINGS_SERVER_TOKEN").ok();
+    let mut token = kernel::config::legacy_env::var("STARLINGS_SERVER_TOKEN").ok();
     let mut tenant_override = None;
 
     while matches!(

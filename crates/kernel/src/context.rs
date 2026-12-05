@@ -1404,6 +1404,36 @@ impl SqliteContextManager {
         )
     }
 
+    /// Name of this store's own managed-workspace directory, derived from
+    /// its immutable identity: `storage_meta.installation_id` plus a digest
+    /// of the canonical database path (see
+    /// [`SandboxManagerImpl::store_root_name`](crate::sandbox::SandboxManagerImpl::store_root_name)).
+    /// The same database at the same path always yields the same name.
+    /// `None` for an in-memory database, which has no durable identity.
+    pub fn workspace_store_name(&self) -> Result<Option<String>, ContextError> {
+        let connection = self.conn.lock().map_err(|error| {
+            ContextError::StorageError(format!("lock database for store identity: {error}"))
+        })?;
+        let Some(database_path) = connection.path().filter(|path| !path.is_empty()) else {
+            return Ok(None);
+        };
+        let canonical = std::fs::canonicalize(database_path).map_err(|error| {
+            ContextError::StorageError(format!(
+                "canonicalize database path {database_path} for store identity: {error}"
+            ))
+        })?;
+        let installation_id = crate::schema::read_storage_metadata(&connection)?.installation_id;
+        if uuid::Uuid::parse_str(&installation_id).is_err() {
+            return Err(ContextError::StorageError(
+                "schema metadata installation_id is not a UUID".into(),
+            ));
+        }
+        Ok(Some(crate::sandbox::SandboxManagerImpl::store_root_name(
+            &installation_id,
+            &canonical,
+        )))
+    }
+
     /// Create an in-memory context manager (for testing).
     pub fn in_memory() -> Result<Self, ContextError> {
         let mut conn =

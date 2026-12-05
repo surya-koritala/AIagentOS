@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::ProviderId;
 
+pub mod legacy_env;
+
 /// Per-token-class pricing in USD per 1,000 tokens.
 ///
 /// `cached_input_usd_per_1k_tokens` applies only to the cached subset of
@@ -1136,13 +1138,19 @@ pub struct Config {
     /// Max characters to return from browse_url (default 16000).
     #[serde(default = "default_max_browse_chars")]
     pub max_browse_chars: usize,
-    /// Search endpoint for the `web_search` tool: any SearXNG-compatible JSON
-    /// API (`GET <url>?q=<query>&format=json`), or a URL template containing
-    /// `{query}`. Unset (the default) leaves `web_search` unconfigured; no
-    /// search vendor is built in. The endpoint's host must also be in the
-    /// agent's sandbox network allowlist.
+    /// Older shorthand for `[web_search] provider = "searxng"`: any
+    /// SearXNG-compatible JSON API (`GET <url>?q=<query>&format=json`), or a
+    /// URL template containing `{query}`. Still honoured; setting it together
+    /// with `[web_search]` is a boot error. The endpoint's host must also be
+    /// in the agent's sandbox network allowlist.
     #[serde(default)]
     pub web_search_url: Option<String>,
+    /// Search provider for the `web_search` tool (`[web_search]` table:
+    /// `provider`, `endpoint`, `api_key_env`, `max_results`, `timeout_secs`).
+    /// Unset (the default) leaves `web_search` unconfigured; no provider is
+    /// the default. See `docs/TOOLS.md`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_search: Option<crate::web::WebSearchSettings>,
     /// Browser use (`browser_*` tools): off unless enabled here, with the
     /// executable path and the domain policy. See `docs/COMPUTER_CONTROL.md`.
     #[serde(default)]
@@ -1152,6 +1160,11 @@ pub struct Config {
     /// provider. See `docs/COMPUTER_CONTROL.md`.
     #[serde(default)]
     pub desktop: crate::desktop::DesktopSettings,
+    /// MCP servers whose tools agents may call (`[mcp]`, `[[mcp.servers]]`).
+    /// stdio servers run only in the Linux process sandbox. See
+    /// `docs/MCP.md`.
+    #[serde(default)]
+    pub mcp: crate::mcp::McpConfig,
     /// Permission profile assigned to agents created by the CLI. Drives both
     /// the syscall-gate capability set (`caps_for_profile`) and the resource
     /// broker's MAC-style access rules. Defaults to "standard" (read/write/
@@ -1225,6 +1238,16 @@ pub struct Config {
     /// See `docs/SANDBOX.md`.
     #[serde(default)]
     pub sandbox: crate::process_sandbox::ProcessSandboxSettings,
+    /// Operator hooks (`[[hooks]]`): programs run in the process sandbox
+    /// before and after tool calls, at turn end and at session start. See
+    /// `docs/HOOKS.md`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hooks: Vec<crate::hooks::HookSpec>,
+    /// Also run hooks declared by the agent's workspace in
+    /// `.starlings/hooks.toml`. Off by default: a repository is untrusted
+    /// content.
+    #[serde(default)]
+    pub allow_workspace_hooks: bool,
     /// Settings for the user-space orchestrator (the `harness` crate). The
     /// kernel only carries them; it enforces the approval boundary whatever
     /// they say. See `docs/HARNESS.md`.
@@ -1585,8 +1608,10 @@ impl Default for Config {
             azure_api_version: None,
             max_browse_chars: default_max_browse_chars(),
             web_search_url: None,
+            web_search: None,
             browser: crate::browser::BrowserSettings::default(),
             desktop: crate::desktop::DesktopSettings::default(),
+            mcp: crate::mcp::McpConfig::default(),
             permission_profile: default_permission_profile(),
             budgets: BudgetConfig::default(),
             memory: crate::context::MemoryConfig::default(),
@@ -1601,6 +1626,8 @@ impl Default for Config {
             storage_encryption: StorageEncryptionConfig::default(),
             cluster_raft: ClusterRaftConfig::default(),
             sandbox: crate::process_sandbox::ProcessSandboxSettings::default(),
+            hooks: Vec::new(),
+            allow_workspace_hooks: false,
             orchestrator: OrchestratorSettings::default(),
             models: ModelsSettings::default(),
             project_instructions: ProjectInstructionSettings::default(),

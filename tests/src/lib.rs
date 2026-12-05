@@ -10,6 +10,9 @@ mod agent_lifecycle_props;
 mod lifecycle_coordinator;
 
 #[cfg(test)]
+mod managed_workspace_roots;
+
+#[cfg(test)]
 mod durable_checkpoints;
 
 #[cfg(test)]
@@ -89,6 +92,12 @@ mod os_enforcement;
 
 #[cfg(test)]
 mod browser_control;
+
+#[cfg(test)]
+mod hooks;
+
+#[cfg(test)]
+mod subagent_workspaces;
 
 #[cfg(test)]
 mod browser_action_props;

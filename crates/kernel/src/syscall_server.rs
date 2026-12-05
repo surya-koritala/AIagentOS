@@ -7741,7 +7741,7 @@ pub fn server_config_from_pem(
     // Ensure a process-wide crypto provider is installed (idempotent — a second
     // install returns an error we ignore). Lets callers build a config without
     // naming the rustls crypto provider themselves.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::crypto::install_default_crypto_provider();
     let certs = CertificateDer::pem_slice_iter(cert_pem)
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))?;
@@ -7806,7 +7806,7 @@ fn server_config_from_pem_with_client_ca_and_optional_crls(
         pem::PemObject, CertificateDer, CertificateRevocationListDer, PrivateKeyDer,
     };
 
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::crypto::install_default_crypto_provider();
     let certs = CertificateDer::pem_slice_iter(cert_pem)
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))?;
@@ -11510,7 +11510,7 @@ memory = ["remember this"]
     async fn tls_roundtrip_create_and_list() {
         // Install the ring crypto provider for the process (idempotent across
         // tests — a second install is a no-op error we ignore).
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        crate::crypto::install_default_crypto_provider();
 
         let (server_config, roots) = self_signed_tls();
 
@@ -11559,7 +11559,7 @@ memory = ["remember this"]
 
     #[tokio::test]
     async fn tls_composes_with_auth_token() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        crate::crypto::install_default_crypto_provider();
         let (server_config, roots) = self_signed_tls();
 
         let kernel = Arc::new(AgentKernelImpl::new().expect("kernel new"));
@@ -11600,7 +11600,7 @@ memory = ["remember this"]
 
     #[tokio::test]
     async fn live_tls_reload_rotates_certificates_revokes_old_clients_and_drains_sessions() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        crate::crypto::install_default_crypto_provider();
         let (server_one, client_one, fingerprint_one) = mutual_tls_generation();
         let (server_two, client_two, fingerprint_two) = mutual_tls_generation();
 
@@ -13795,7 +13795,7 @@ profile = "standard"
 
     #[tokio::test]
     async fn tls_tenant_credentials_enforce_owner_role_and_system_boundaries() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        crate::crypto::install_default_crypto_provider();
         let (server_config, roots) = self_signed_tls();
         let kernel = Arc::new(AgentKernelImpl::new().expect("kernel new"));
         let tenant_a = kernel.create_tenant("tls-a").await.unwrap();

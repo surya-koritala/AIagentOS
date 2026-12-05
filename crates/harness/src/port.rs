@@ -1033,6 +1033,7 @@ impl KernelPort for InProcessKernel {
                     task: spec.task,
                     read_only: spec.read_only,
                     drop_capabilities: Vec::new(),
+                    private_workspace: false,
                 },
             )
             .await

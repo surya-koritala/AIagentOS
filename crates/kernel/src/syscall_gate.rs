@@ -87,6 +87,14 @@ pub enum GateDenial {
     /// them ([`SyscallGate::restrict_to_skill_tools`]). The restriction ends
     /// with the turn; capabilities do not lift it.
     OutsideSkillDeclaration { tool: String, skills: Vec<String> },
+    /// An operator `pre_tool_use` hook denied the call, or failed (hooks
+    /// fail closed). Evaluated after the MAC stage and before approval; see
+    /// [`crate::hooks`]. A hook can only deny.
+    HookDenied {
+        tool: String,
+        hook: String,
+        reason: String,
+    },
 }
 
 impl GateDenial {
@@ -127,6 +135,9 @@ impl GateDenial {
             GateDenial::OutsideSkillDeclaration { tool, skills } => format!(
                 "tool '{tool}' changes state and is not declared by the skill(s) loaded in this turn ({}); until the turn ends only read-only tools and the tools those skills declared are admitted (EPERM)",
                 skills.join(", ")
+            ),
+            GateDenial::HookDenied { tool, hook, reason } => format!(
+                "tool '{tool}' denied by hook '{hook}': {reason} (EPERM)"
             ),
         }
     }
@@ -308,6 +319,13 @@ fn default_security_catalog(
 }
 
 pub fn classify_tool(tool_name: &str) -> ToolAction {
+    // Tools discovered from MCP servers are registered at run time and are
+    // never in the built-in catalog. Every such tool is classified as
+    // process execution, the most conservative label: the live gate path
+    // still enforces each tool's complete validated declaration.
+    if tool_name.starts_with(crate::mcp::MCP_TOOL_PREFIX) {
+        return ToolAction::EXEC;
+    }
     default_security_catalog()
         .get(tool_name)
         .map_or(ToolAction::EXEC, |security| ToolAction {
@@ -2157,6 +2175,13 @@ impl SyscallGate {
         .map(|_| ())
     }
 
+    /// Count a `pre_tool_use` hook denial with the security-module (MAC)
+    /// denials. The hook manager writes the audit record itself.
+    pub(crate) fn record_hook_denial(&self, kid: uuid::Uuid, denial: &GateDenial) {
+        self.denied_mac.fetch_add(1, Ordering::Relaxed);
+        self.record_agent_denial(kid, denial);
+    }
+
     /// Compatibility no-op. Provider usage is reserved/reconciled by the
     /// durable rate limiter; tool argument length must never burn that quota.
     pub fn record_tool_usage(&self, _kid: uuid::Uuid, _actual_tokens: u64) {}
@@ -2285,7 +2310,7 @@ impl SyscallGate {
                 GateDenial::MissingCapability(_) => {
                     stats.denied_capability = stats.denied_capability.saturating_add(1);
                 }
-                GateDenial::MacDeny { .. } => {
+                GateDenial::MacDeny { .. } | GateDenial::HookDenied { .. } => {
                     stats.denied_mac = stats.denied_mac.saturating_add(1);
                 }
                 GateDenial::ApprovalRequired { .. }

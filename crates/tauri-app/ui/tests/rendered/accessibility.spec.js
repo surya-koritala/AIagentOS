@@ -420,7 +420,7 @@ test('tunable controls freeze revisions, bound updates, and require exact rollba
   await page.getByRole('button', { name: 'Agent status' }).click();
 
   await expect(page.getByRole('heading', { name: 'Operator tunables' })).toBeVisible();
-  await page.getByRole('button', { name: 'Set kernel.max_agents' }).click();
+  await page.getByRole('button', { name: 'Set value: kernel.max_agents' }).click();
   const setControl = page.getByRole('group', { name: 'Set kernel.max_agents' });
   await expect(setControl).toContainText('revision 3');
   await expect(setControl).toContainText('another operator changes the revision first');

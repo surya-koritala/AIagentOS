@@ -210,6 +210,10 @@ pub struct ToolCallReceipt {
     /// asked of a person for this call (an approved plan that listed it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval_source: Option<String>,
+    /// Operator hooks that ran for this call, in order (see
+    /// [`crate::hooks`]). Empty when none matched.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hooks: Vec<crate::hooks::HookRun>,
 }
 
 fn default_true() -> bool {
@@ -306,6 +310,8 @@ struct ToolOutcome {
     /// Where the approval came from when the gate admitted the call on a
     /// session rule: `session_rule:<id>`.
     approval_source: Option<String>,
+    /// Hook runs for this call (see [`crate::hooks`]).
+    hook_runs: Vec<crate::hooks::HookRun>,
 }
 
 impl ToolOutcome {
@@ -318,6 +324,7 @@ impl ToolOutcome {
             dry_run: None,
             failure: None,
             approval_source: None,
+            hook_runs: Vec::new(),
         }
     }
 }
@@ -405,6 +412,9 @@ pub trait TurnObserver: Send + Sync {
     fn on_provider_call_finished(&self, _call: &ProviderCallObservation<'_>) {}
     /// The loop decided how the turn ends.
     fn on_stop(&self, _stop: TurnStop) {}
+    /// A turn-level hook (`session_start`, `turn_end`) ran. Tool-level hook
+    /// runs arrive in [`ToolCallReceipt::hooks`].
+    fn on_hook_run(&self, _run: &crate::hooks::HookRun) {}
 }
 
 /// Why a steering message was not queued.
@@ -2006,11 +2016,17 @@ impl AgentExecutor {
     /// [`GenerationCheckpoint`] for the honest note on token-level vs
     /// turn-boundary granularity across local and hosted backends.
     pub async fn run_resumable(&mut self, user_message: &str) -> Result<TurnResult, KernelError> {
+        // A conversation without a user message yet is starting a session.
+        if !self.messages.iter().any(|message| message.role == "user") {
+            self.run_turn_hooks(crate::hooks::HookEvent::SessionStart, serde_json::json!({}))
+                .await;
+        }
         self.prepare_turn(user_message).await;
         let result = self
             .drive_loop(user_message.to_string(), 0, 0, UsageTelemetry::default())
             .await;
         self.end_skill_scope(&result);
+        self.run_turn_end_hooks(&result).await;
         result
     }
 
@@ -2102,6 +2118,7 @@ impl AgentExecutor {
             )
             .await;
         self.end_skill_scope(&result);
+        self.run_turn_end_hooks(&result).await;
         result
     }
 
@@ -2433,6 +2450,7 @@ impl AgentExecutor {
                         files_changed: Vec::new(),
                         failure: None,
                         approval_source: None,
+                        hooks: Vec::new(),
                     },
                 })
                 .await;
@@ -2487,6 +2505,7 @@ impl AgentExecutor {
                 dry_run,
                 failure,
                 approval_source,
+                hook_runs,
             } = match self
                 .execute_tool_or_ask(tool_call, turn.tool_calls_made)
                 .await
@@ -2537,6 +2556,7 @@ impl AgentExecutor {
                     } else {
                         None
                     },
+                    hooks: hook_runs,
                 },
             })
             .await;
@@ -3237,10 +3257,95 @@ impl AgentExecutor {
                 reason,
             )));
         }
-        match self.execute_tool_step(tool_call, step_index).await {
-            Ok(outcome) => ToolExecution::Done(Box::new(outcome)),
+        // Hook runs of this call (pre_tool_use inside the gate path,
+        // post_tool_use below) are collected for its receipt.
+        let scope = crate::hooks::HookScope::new(
+            Some(self.conversation_id.clone()),
+            Some(tool_call.id.clone()),
+        );
+        let step = scope
+            .enter(self.execute_tool_step(tool_call, step_index))
+            .await;
+        match step {
+            Ok(mut outcome) => {
+                if outcome.executed && outcome.dry_run.is_none() {
+                    scope
+                        .enter(self.run_post_tool_hooks(tool_call, &mut outcome))
+                        .await;
+                }
+                outcome.hook_runs = scope.take_runs();
+                ToolExecution::Done(Box::new(outcome))
+            }
             Err(policy) => ToolExecution::NeedsApproval(policy),
         }
+    }
+
+    /// Run the `post_tool_use` hooks of an executed call and append their
+    /// notes, marked as hook output, to its result.
+    async fn run_post_tool_hooks(
+        &self,
+        tool_call: &crate::connector::ToolCall,
+        outcome: &mut ToolOutcome,
+    ) {
+        let Some(hooks) = self.tool_registry.hook_manager() else {
+            return;
+        };
+        let shown = serde_json::from_str(&self.tool_registry.display_arguments(
+            self.agent_id,
+            &tool_call.name,
+            &tool_call.arguments,
+        ))
+        .unwrap_or(serde_json::Value::Null);
+        let context = crate::hooks::HookContext::new(
+            self.agent_id,
+            self.syscall_gate.pid_of(self.agent_id).unwrap_or(0),
+        );
+        let notes = hooks
+            .post_tool_use(
+                &context,
+                &tool_call.name,
+                &shown,
+                &outcome.result,
+                outcome.failure.as_deref(),
+            )
+            .await;
+        for note in notes {
+            outcome.result.push_str(&note.render());
+        }
+    }
+
+    /// Run the hooks of a turn-level event and report each run to the turn
+    /// observer (the run receipt).
+    async fn run_turn_hooks(&self, event: crate::hooks::HookEvent, details: serde_json::Value) {
+        let Some(hooks) = self.tool_registry.hook_manager() else {
+            return;
+        };
+        let context = crate::hooks::HookContext {
+            agent_id: self.agent_id,
+            pid: self.syscall_gate.pid_of(self.agent_id).unwrap_or(0),
+            thread_id: Some(self.conversation_id.clone()),
+            call_id: None,
+        };
+        let runs = hooks.observe(&context, event, details).await;
+        if let Some(observer) = &self.turn_observer {
+            for run in &runs {
+                observer.on_hook_run(run);
+            }
+        }
+    }
+
+    /// `turn_end` hooks for a turn that finished (a paused turn has not).
+    async fn run_turn_end_hooks(&self, result: &Result<TurnResult, KernelError>) {
+        let details = match result {
+            Ok(TurnResult::Paused(_)) => return,
+            Ok(TurnResult::Completed(output)) => serde_json::json!({
+                "outcome": "completed",
+                "tool_calls": output.tool_calls_made,
+            }),
+            Err(_) => serde_json::json!({ "outcome": "error" }),
+        };
+        self.run_turn_hooks(crate::hooks::HookEvent::TurnEnd, details)
+            .await;
     }
 
     /// Run one tool call through the gate. `Err(policy)` means the gate
@@ -3295,6 +3400,7 @@ impl AgentExecutor {
                 }),
                 failure: None,
                 approval_source: None,
+                hook_runs: Vec::new(),
             });
         }
 
@@ -3372,6 +3478,7 @@ impl AgentExecutor {
                     dry_run: None,
                     failure: None,
                     approval_source: None,
+                    hook_runs: Vec::new(),
                 });
             }
         }
@@ -3440,6 +3547,7 @@ impl AgentExecutor {
             dry_run: None,
             failure,
             approval_source,
+            hook_runs: Vec::new(),
         })
     }
 
@@ -3466,6 +3574,9 @@ impl AgentExecutor {
                 "user" => taint = None,
                 "tool" if message.content.contains(crate::web::UNTRUSTED_WEB_CONTENT) => {
                     taint = Some(crate::context::MemorySource::ToolResult { tool: "web".into() });
+                }
+                "tool" if message.content.contains(crate::mcp::UNTRUSTED_MCP_CONTENT) => {
+                    taint = Some(crate::context::MemorySource::ToolResult { tool: "mcp".into() });
                 }
                 "tool"
                     if message
@@ -3528,7 +3639,8 @@ fn carries_untrusted_marker(data: &serde_json::Value) -> bool {
             Some(
                 crate::web::UNTRUSTED_WEB_CONTENT
                     | crate::skills::UNVERIFIED_SKILL_TRUST
-                    | crate::desktop::UNTRUSTED_SCREEN_CONTENT,
+                    | crate::desktop::UNTRUSTED_SCREEN_CONTENT
+                    | crate::mcp::UNTRUSTED_MCP_CONTENT,
             )
         )
     };
@@ -3566,6 +3678,7 @@ mod tests {
         for marker in [
             crate::web::UNTRUSTED_WEB_CONTENT,
             crate::desktop::UNTRUSTED_SCREEN_CONTENT,
+            crate::mcp::UNTRUSTED_MCP_CONTENT,
         ] {
             assert!(super::carries_untrusted_marker(
                 &serde_json::json!({"outline": "- push button \"OK\"", "trust": marker})

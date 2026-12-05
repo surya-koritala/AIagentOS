@@ -439,7 +439,10 @@ impl ProcessLimits {
 }
 
 #[cfg(target_os = "linux")]
-pub use launcher::{availability, execute, forwarder_path, LaunchSpec, NetworkBinding};
+pub use launcher::{
+    availability, execute, execute_with_input, forwarder_path, spawn_service, LaunchInput,
+    LaunchSpec, NetworkBinding,
+};
 
 #[cfg(target_os = "linux")]
 mod launcher {
@@ -525,6 +528,18 @@ mod launcher {
         pub writable_paths: &'a [PathBuf],
         /// Egress proxy binding; `None` leaves the command without network.
         pub network: Option<NetworkBinding<'a>>,
+    }
+
+    /// How one launch differs from a plain command: bytes for its standard
+    /// input and whether the workspace is mounted read-only. The default is
+    /// what [`execute`] uses: no input, a writable workspace.
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct LaunchInput<'a> {
+        /// Written to the command's standard input, which is then closed.
+        /// `None` connects standard input to `/dev/null`.
+        pub stdin: Option<&'a [u8]>,
+        /// Bind the workspace read-only instead of read-write (hooks).
+        pub workspace_read_only: bool,
     }
 
     fn is_executable(path: &Path) -> bool {
@@ -625,6 +640,8 @@ mod launcher {
         seccomp_fd: RawFd,
         protected: &[(&str, RawFd)],
         running_as_root: bool,
+        extra_environment: &[(String, String)],
+        workspace_read_only: bool,
     ) -> Vec<OsString> {
         let mut args: Vec<OsString> = NAMESPACE_FLAGS.iter().map(os).collect();
         args.extend(["--cap-drop", "ALL", "--hostname", "sandbox", "--clearenv"].map(os));
@@ -653,7 +670,12 @@ mod launcher {
         for path in spec.readonly_paths {
             args.extend([os("--ro-bind"), os(path), os(path)]);
         }
-        args.extend([os("--bind"), os(spec.workspace), os(WORKSPACE_MOUNT)]);
+        let workspace_bind = if workspace_read_only {
+            "--ro-bind"
+        } else {
+            "--bind"
+        };
+        args.extend([os(workspace_bind), os(spec.workspace), os(WORKSPACE_MOUNT)]);
         for (name, descriptor) in protected {
             args.extend([
                 os("--ro-bind-fd"),
@@ -687,6 +709,16 @@ mod launcher {
         }
         for (name, value) in environment {
             args.extend([os("--setenv"), os(name), os(value)]);
+        }
+        // Operator-listed variables for a long-lived service (an MCP server).
+        // They never replace the sandbox's own PATH, HOME or proxy settings.
+        for (name, value) in extra_environment {
+            if !args
+                .windows(2)
+                .any(|pair| pair[0] == "--setenv" && pair[1] == name.as_str())
+            {
+                args.extend([os("--setenv"), os(name), os(value)]);
+            }
         }
         // The sandbox root is a tmpfs that only holds mount points; freeze it
         // so the only writable places are the workspace, /tmp, and grants.
@@ -780,14 +812,24 @@ mod launcher {
         String::from_utf8(bytes).map_err(|_| format!("sandbox {stream} must be valid UTF-8"))
     }
 
-    /// Run one command inside a fresh bubblewrap sandbox and return
-    /// `{stdout, stderr, exit_code, sandbox}`.
-    ///
-    /// The command is executed by argv (no shell), with `no_new_privs`, the
-    /// [`crate::seccomp`] filter, no capabilities, and the limits in
-    /// `spec.limits`. On timeout or output overflow the whole sandbox is
-    /// killed and an error is returned.
-    pub async fn execute(spec: LaunchSpec<'_>) -> Result<serde_json::Value, String> {
+    /// A bubblewrap command ready to spawn, with the descriptors it must
+    /// inherit kept open until it has been spawned.
+    struct PreparedLaunch {
+        command: tokio::process::Command,
+        _seccomp: File,
+        _protected: Vec<(&'static str, File)>,
+    }
+
+    /// Build the confined bubblewrap command for `spec`: namespaces, the
+    /// seccomp filter, protected workspace entries, rlimits, and its own
+    /// process group. Standard output and error are piped; standard input is
+    /// piped only for a service.
+    fn prepare_launch(
+        spec: &LaunchSpec<'_>,
+        extra_environment: &[(String, String)],
+        stdin_piped: bool,
+        workspace_read_only: bool,
+    ) -> Result<PreparedLaunch, String> {
         if !spec.workspace.is_absolute() {
             return Err("sandbox workspace must be an absolute path".into());
         }
@@ -799,7 +841,14 @@ mod launcher {
             .collect();
         // SAFETY: geteuid has no preconditions.
         let running_as_root = unsafe { libc::geteuid() } == 0;
-        let args = bwrap_arguments(&spec, seccomp.as_raw_fd(), &protected_fds, running_as_root);
+        let args = bwrap_arguments(
+            spec,
+            seccomp.as_raw_fd(),
+            &protected_fds,
+            running_as_root,
+            extra_environment,
+            workspace_read_only,
+        );
 
         let inherited: Vec<RawFd> = std::iter::once(seccomp.as_raw_fd())
             .chain(protected_fds.iter().map(|(_, descriptor)| *descriptor))
@@ -814,7 +863,11 @@ mod launcher {
         command
             .args(&args)
             .env_clear()
-            .stdin(Stdio::null())
+            .stdin(if stdin_piped {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             // Own process group, so a timeout can signal the launcher and
@@ -841,12 +894,64 @@ mod launcher {
                 Ok(())
             });
         }
+        Ok(PreparedLaunch {
+            command,
+            _seccomp: seccomp,
+            _protected: protected,
+        })
+    }
+
+    /// Start a long-lived program (an MCP server speaking over standard
+    /// input and output) inside a fresh bubblewrap sandbox with the same
+    /// confinement as [`execute`]: namespaces, seccomp, no capabilities,
+    /// `spec.readonly_paths`, the workspace at `/workspace`, and the egress
+    /// proxy when `spec.network` is set. `spec.limits.timeout` and
+    /// `max_output_bytes` do not apply; the caller owns the child and its
+    /// pipes. The child is killed when it is dropped, and bwrap's
+    /// `--die-with-parent` takes the sandbox down with the kernel.
+    pub fn spawn_service(
+        spec: LaunchSpec<'_>,
+        environment: &[(String, String)],
+    ) -> Result<tokio::process::Child, String> {
+        let PreparedLaunch {
+            mut command,
+            _seccomp,
+            _protected,
+        } = prepare_launch(&spec, environment, true, false)?;
+        command
+            .spawn()
+            .map_err(|error| format!("failed to start process sandbox: {error}"))
+    }
+
+    /// Run one command inside a fresh bubblewrap sandbox and return
+    /// `{stdout, stderr, exit_code, sandbox}`.
+    ///
+    /// The command is executed by argv (no shell), with `no_new_privs`, the
+    /// [`crate::seccomp`] filter, no capabilities, and the limits in
+    /// `spec.limits`. On timeout or output overflow the whole sandbox is
+    /// killed and an error is returned.
+    pub async fn execute(spec: LaunchSpec<'_>) -> Result<serde_json::Value, String> {
+        execute_with_input(spec, LaunchInput::default()).await
+    }
+
+    /// [`execute`] with standard input and a read-only workspace when
+    /// `input` asks for them. Everything else (namespaces, seccomp, limits,
+    /// the timeout and output caps) is identical.
+    pub async fn execute_with_input(
+        spec: LaunchSpec<'_>,
+        input: LaunchInput<'_>,
+    ) -> Result<serde_json::Value, String> {
+        let PreparedLaunch {
+            mut command,
+            _seccomp,
+            _protected,
+        } = prepare_launch(&spec, &[], input.stdin.is_some(), input.workspace_read_only)?;
         let mut child = command
             .spawn()
             .map_err(|error| format!("failed to start process sandbox: {error}"))?;
         // The child holds its own copies now.
-        drop(seccomp);
-        drop(protected);
+        drop(_seccomp);
+        drop(_protected);
         let group = child.id().and_then(|id| libc::pid_t::try_from(id).ok());
         let kill_sandbox = || {
             if let Some(group) = group {
@@ -868,10 +973,23 @@ mod launcher {
             .take()
             .ok_or_else(|| "sandbox stderr unavailable".to_string())?
             .take(cap + 1);
+        let stdin_pipe = child.stdin.take();
+        let stdin_bytes = input.stdin.unwrap_or_default();
+        let feed = async move {
+            if let Some(mut pipe) = stdin_pipe {
+                use tokio::io::AsyncWriteExt;
+                // A command that exits without reading its input closes the
+                // pipe; that is its business, not a launch failure.
+                let _ = pipe.write_all(stdin_bytes).await;
+                let _ = pipe.shutdown().await;
+            }
+            Ok::<(), String>(())
+        };
         let run = async {
             // `try_join!` stops at the first overflow instead of waiting for
             // the other stream of a command that is still producing output.
-            let (out, err) = tokio::try_join!(
+            let ((), out, err) = tokio::try_join!(
+                feed,
                 read_capped(&mut stdout, cap, "stdout"),
                 read_capped(&mut stderr, cap, "stderr")
             )?;
@@ -941,6 +1059,8 @@ mod launcher {
                 7,
                 &[(".git", 9)],
                 true,
+                &[],
+                false,
             ));
             for flag in [
                 "--unshare-user",
@@ -991,12 +1111,21 @@ mod launcher {
                 socket_dir: Path::new("/tmp/proxy-dir"),
                 forwarder: Path::new("/opt/starlings-sandbox-forwarder"),
             };
-            let args = strings(&bwrap_arguments(&spec(Some(binding), &[]), 5, &[], false));
+            let args = strings(&bwrap_arguments(
+                &spec(Some(binding), &[]),
+                5,
+                &[],
+                false,
+                &[("LOG".into(), "1".into()), ("PATH".into(), "/evil".into())],
+                false,
+            ));
             let joined = args.join("\u{1f}");
             assert!(args.iter().any(|arg| arg == "--unshare-net"));
             assert!(!joined.contains("--uid"));
             assert!(joined.contains("--ro-bind\u{1f}/tmp/proxy-dir\u{1f}/run/starlings/proxy"));
             assert!(joined.contains("--setenv\u{1f}HTTPS_PROXY\u{1f}http://127.0.0.1:3128"));
+            assert!(joined.contains("--setenv\u{1f}LOG\u{1f}1"));
+            assert!(!joined.contains("/evil"));
             assert!(joined.ends_with(
                 "--\u{1f}/run/starlings/forwarder\u{1f}--listen\u{1f}127.0.0.1:3128\u{1f}--unix\u{1f}/run/starlings/proxy/proxy.sock\u{1f}--\u{1f}ls"
             ));

@@ -18,6 +18,10 @@ jobs:
           - blacksmith-4vcpu-ubuntu-2404-arm
           - blacksmith-4vcpu-windows-2025
           - blacksmith-6vcpu-macos-15
+          - nscloud-ubuntu-24.04-amd64-4x16
+          - nscloud-ubuntu-24.04-arm64-4x16
+          - nscloud-windows-2022-amd64-4x8
+          - nscloud-macos-sequoia-arm64-6x14
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 5
     steps:

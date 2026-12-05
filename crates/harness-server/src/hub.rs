@@ -19,8 +19,8 @@ use kernel::conversation::{
     approval_policy_name, authorize_thread_access, AgentInteraction, ApprovalOrigin,
     ConversationCaller, ConversationError, ConversationHost, ConversationRequest,
     ConversationResponse, ServerRequestAnswer, ServerRequestBody, StopReason, ThreadAccess,
-    ThreadFile, ThreadInfo, ThreadSkill, TimeoutPolicy, TurnFrame, TurnItem, TurnMode, TurnOpen,
-    TurnOwner, TurnUsage,
+    ThreadFile, ThreadInfo, ThreadOwnership, ThreadSkill, TimeoutPolicy, TurnFrame, TurnItem,
+    TurnMode, TurnOpen, TurnOwner, TurnUsage,
 };
 use kernel::execution::{
     AgentOutput, SteeringHandle, StreamEvent, ToolApprovalDecision, ToolGateDecision, UserQuestion,
@@ -664,9 +664,10 @@ fn checkpoint_error(error: kernel::file_checkpoints::CheckpointError) -> Convers
     }
 }
 
-/// Operator operations on a thread's history, workspace and skills. Each
-/// one is authorized by [`authorize_thread_access`] against the thread's
-/// recorded owner, after the wire's role and tenant fence.
+/// Operator operations on a thread's history, workspace and skills. The
+/// wire has authorized the caller against the thread's recorded owner
+/// before any of these runs (see [`ConversationHost::thread_owner`]); a skill
+/// shared by the whole tenant additionally needs a tenant administrator.
 impl ConversationHub {
     fn authorize_thread(
         &self,
@@ -699,11 +700,9 @@ impl ConversationHub {
 
     async fn checkpoints(
         &self,
-        caller: &ConversationCaller,
         thread: AgentId,
     ) -> Result<Vec<kernel::file_checkpoints::CheckpointSummary>, ConversationError> {
         let kernel = self.kernel()?;
-        self.authorize_thread(&kernel, caller, thread, ThreadAccess::Read)?;
         let conversation = kernel
             .agent_conversation_id(thread)
             .await
@@ -713,19 +712,12 @@ impl ConversationHub {
 
     async fn rewind(
         &self,
-        caller: &ConversationCaller,
         thread: AgentId,
         to: Option<kernel::file_checkpoints::CheckpointId>,
         scope: kernel::file_checkpoints::RewindScope,
         options: kernel::file_checkpoints::RewindOptions,
     ) -> Result<kernel::file_checkpoints::RewindReport, ConversationError> {
         let kernel = self.kernel()?;
-        let access = if options.preview {
-            ThreadAccess::Read
-        } else {
-            ThreadAccess::Change
-        };
-        self.authorize_thread(&kernel, caller, thread, access)?;
         self.ensure_idle(thread)?;
         let conversation = kernel
             .agent_conversation_id(thread)
@@ -746,17 +738,10 @@ impl ConversationHub {
 
     async fn undo(
         &self,
-        caller: &ConversationCaller,
         thread: AgentId,
         options: kernel::file_checkpoints::RewindOptions,
     ) -> Result<kernel::file_checkpoints::RewindReport, ConversationError> {
         let kernel = self.kernel()?;
-        let access = if options.preview {
-            ThreadAccess::Read
-        } else {
-            ThreadAccess::Change
-        };
-        self.authorize_thread(&kernel, caller, thread, access)?;
         self.ensure_idle(thread)?;
         let conversation = kernel
             .agent_conversation_id(thread)
@@ -777,9 +762,6 @@ impl ConversationHub {
         enabled: bool,
     ) -> Result<ThreadSkill, ConversationError> {
         let kernel = self.kernel()?;
-        // Reading the list is itself a thread read; the change below is
-        // authorized again for the scope it touches.
-        self.authorize_thread(&kernel, caller, thread, ThreadAccess::Read)?;
         let store = skill_store(&kernel);
         let (tenant, records) = store.applicable_to_agent(thread).map_err(kernel_error)?;
         let mut matches: Vec<_> = records
@@ -899,7 +881,7 @@ impl ConversationHost for ConversationHub {
                 .await
                 .map(|(file, content)| ConversationResponse::File { file, content }),
             ConversationRequest::CheckpointsList { thread } => self
-                .checkpoints(caller, thread)
+                .checkpoints(thread)
                 .await
                 .map(ConversationResponse::Checkpoints),
             ConversationRequest::Rewind {
@@ -908,11 +890,11 @@ impl ConversationHost for ConversationHub {
                 scope,
                 options,
             } => self
-                .rewind(caller, thread, to, scope, options)
+                .rewind(thread, to, scope, options)
                 .await
                 .map(ConversationResponse::Rewound),
             ConversationRequest::Undo { thread, options } => self
-                .undo(caller, thread, options)
+                .undo(thread, options)
                 .await
                 .map(ConversationResponse::Rewound),
             ConversationRequest::DryRunTool {
@@ -921,13 +903,11 @@ impl ConversationHost for ConversationHub {
                 arguments,
             } => {
                 let kernel = self.kernel()?;
-                self.authorize_thread(&kernel, caller, thread, ThreadAccess::Read)?;
                 let verdict = kernel.dry_run_tool_call(thread, &tool, &arguments).await;
                 Ok(ConversationResponse::DryRun(verdict.to_json()))
             }
             ConversationRequest::SkillsList { thread } => {
                 let kernel = self.kernel()?;
-                self.authorize_thread(&kernel, caller, thread, ThreadAccess::Read)?;
                 let (_, records) = skill_store(&kernel)
                     .applicable_to_agent(thread)
                     .map_err(kernel_error)?;
@@ -978,6 +958,28 @@ impl ConversationHost for ConversationHub {
                 after_sequence,
             } => Ok(self.turn_of(thread, &turn_id)?.subscribe(after_sequence)),
         }
+    }
+
+    fn thread_owner(&self, agent: AgentId) -> Result<ThreadOwnership, ConversationError> {
+        let kernel = self.kernel()?;
+        let Some(text) = kernel
+            .context_manager
+            .kv_get(agent, THREAD_META_KEY)
+            .map_err(kernel_error)?
+        else {
+            return Ok(ThreadOwnership::NoThread);
+        };
+        // A record that cannot be read is treated as unowned (tenant
+        // administrators only), never as no thread at all.
+        Ok(
+            match serde_json::from_str::<ThreadMeta>(&text)
+                .ok()
+                .and_then(|meta| meta.owner)
+            {
+                Some(owner) => ThreadOwnership::Owned(owner),
+                None => ThreadOwnership::Unrecorded,
+            },
+        )
     }
 }
 

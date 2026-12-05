@@ -2743,7 +2743,81 @@ async fn authorize(
         }
     }
 
+    // Inside the tenant, a thread belongs to the user who started it. This
+    // is the one place the rule is enforced for every surface: conversation
+    // operations on an existing thread or turn, and every agent operation
+    // on a thread's agent, are refused here before they reach the host.
+    if let Some((agent, access)) = thread_target(call, required, target) {
+        if let Some(host) = kernel.conversation_host() {
+            let allowed = uuid::Uuid::parse_str(agent)
+                .ok()
+                .and_then(|agent| host.thread_owner(agent).ok())
+                .is_some_and(|ownership| {
+                    ownership
+                        .authorize(&conversation_caller(Some(principal)), access)
+                        .is_ok()
+                });
+            if !allowed {
+                audit_authorization_denial(
+                    kernel,
+                    principal,
+                    action,
+                    target_id,
+                    "the thread belongs to another user",
+                );
+                return Err(authorization_error());
+            }
+        }
+    }
+
     Ok(())
+}
+
+/// The agent whose thread `call` reaches and what it does to the thread,
+/// for the ownership fence in [`authorize`]. `None` for an operation that
+/// reaches no existing thread: starting a thread on a new agent, listing
+/// threads (filtered in [`dispatch_conversation`]) and answering a server
+/// request, which `conversation::authorize_answer` alone decides.
+fn thread_target<'a>(
+    call: &'a Syscall,
+    required: AccessLevel,
+    target: Option<&'a str>,
+) -> Option<(&'a str, crate::conversation::ThreadAccess)> {
+    use crate::conversation::ThreadAccess::{Change, Read};
+    let change_unless = |preview: bool| if preview { Read } else { Change };
+    match call {
+        Syscall::ThreadStart { agent_id, .. } => agent_id.as_deref().map(|agent| (agent, Read)),
+        Syscall::ThreadList | Syscall::ServerRequestAnswer { .. } => None,
+        Syscall::ThreadResume { thread_id }
+        | Syscall::ThreadFork { thread_id, .. }
+        | Syscall::TurnAttach { thread_id, .. }
+        | Syscall::TurnStatus { thread_id }
+        | Syscall::ThreadFilesList { thread_id }
+        | Syscall::ThreadFilesRead { thread_id, .. }
+        | Syscall::ThreadCheckpointsList { thread_id }
+        | Syscall::ThreadDryRunTool { thread_id, .. }
+        | Syscall::ThreadSkillsList { thread_id } => Some((thread_id, Read)),
+        Syscall::TurnStart { thread_id, .. }
+        | Syscall::TurnSteer { thread_id, .. }
+        | Syscall::TurnInterrupt { thread_id, .. }
+        | Syscall::ThreadSkillSet { thread_id, .. } => Some((thread_id, Change)),
+        Syscall::ThreadRewind {
+            thread_id, preview, ..
+        }
+        | Syscall::ThreadUndo {
+            thread_id, preview, ..
+        } => Some((thread_id, change_unless(*preview))),
+        _ => target.map(|agent| {
+            (
+                agent,
+                if required == AccessLevel::ReadOnly {
+                    Read
+                } else {
+                    Change
+                },
+            )
+        }),
+    }
 }
 
 async fn dispatch_lifecycle<F, Fut>(agent_id: String, action: F) -> SyscallReply
@@ -6636,9 +6710,31 @@ async fn dispatch_conversation(
         Ok(request) => request,
         Err(error) => return conversation_error(error),
     };
-    match host.request(&conversation_caller(principal), request).await {
+    let caller = conversation_caller(principal);
+    match host.request(&caller, request).await {
         Ok(ConversationResponse::Thread(thread)) => SyscallReply::Thread { thread },
-        Ok(ConversationResponse::Threads(threads)) => SyscallReply::Threads { threads },
+        Ok(ConversationResponse::Threads(mut threads)) => {
+            // A tenant caller lists only the threads of its tenant that it
+            // may read (the same fences `authorize` applies to one thread).
+            if let Some(principal) = caller.principal.as_ref() {
+                threads.retain(|thread| {
+                    let Ok(agent) = uuid::Uuid::parse_str(&thread.thread_id) else {
+                        return false;
+                    };
+                    let same_tenant = matches!(
+                        kernel.context_manager.agent_tenant(agent),
+                        Ok(Some(ref tenant_id)) if tenant_id == &principal.tenant_id
+                    );
+                    same_tenant
+                        && host.thread_owner(agent).is_ok_and(|ownership| {
+                            ownership
+                                .authorize(&caller, crate::conversation::ThreadAccess::Read)
+                                .is_ok()
+                        })
+                });
+            }
+            SyscallReply::Threads { threads }
+        }
         Ok(ConversationResponse::Accepted { accepted }) => SyscallReply::TurnControl { accepted },
         Ok(ConversationResponse::Turn(turn)) => SyscallReply::TurnStatus { turn },
         Ok(ConversationResponse::Answered {
@@ -11968,6 +12064,28 @@ memory = ["remember this"]
         ];
         for call in &agent_calls {
             let (required, action, target) = syscall_policy(call);
+            // Every operation that names an existing thread or agent is
+            // subject to the thread-ownership fence, except answering a
+            // server request, which `conversation::authorize_answer` alone
+            // decides.
+            let fenced = thread_target(call, required, target);
+            if matches!(call, Syscall::ServerRequestAnswer { .. }) {
+                assert!(fenced.is_none(), "{action} must be left to the answer rule");
+            } else {
+                assert_eq!(
+                    fenced.map(|(agent, _)| agent),
+                    target,
+                    "{action} escapes the thread-ownership fence"
+                );
+                let (_, access) = fenced.unwrap();
+                if required == AccessLevel::ReadOnly {
+                    assert_eq!(
+                        access,
+                        crate::conversation::ThreadAccess::Read,
+                        "{action} reads, so it needs only read access"
+                    );
+                }
+            }
             assert_eq!(target, Some(id.as_str()), "unscoped operation: {action}");
             assert!(!action.is_empty());
             if required != AccessLevel::ReadOnly {

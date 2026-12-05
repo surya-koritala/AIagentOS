@@ -843,14 +843,12 @@ async fn only_the_turn_owner_or_a_tenant_admin_may_approve_a_tool_call() {
         Some(WireErrorCode::AuthorizationDenied),
         "{error}"
     );
-    // It may still look.
+    // Nor may it look: the thread belongs to its owner.
+    let error = reader.thread_resume(&thread_id).await.unwrap_err();
     assert_eq!(
-        reader
-            .thread_resume(&thread_id)
-            .await
-            .unwrap()
-            .pending_requests,
-        vec![request.clone()]
+        wire_code(&error),
+        Some(WireErrorCode::AuthorizationDenied),
+        "{error}"
     );
 
     // Another ordinary user of the same tenant: not the turn's owner.
@@ -1656,6 +1654,304 @@ async fn only_the_thread_owner_or_a_tenant_admin_may_list_or_rewind_checkpoints(
         .unwrap();
     assert!(report.applied);
     assert!(!note.exists());
+}
+
+/// Every operation on an existing thread or turn, attempted by a caller who
+/// is not the thread's owner. Each must be refused before it reaches the
+/// host; `same_tenant` callers get `authorization_denied`, another tenant's
+/// callers some error (the resource is not theirs to name).
+async fn refused_on_someone_elses_thread(
+    server: &Server,
+    user: &str,
+    label: &str,
+    thread_id: &str,
+    turn_id: &str,
+    same_tenant: bool,
+) {
+    let check = |what: &str, error: SdkError| {
+        if same_tenant {
+            assert_eq!(
+                wire_code(&error),
+                Some(WireErrorCode::AuthorizationDenied),
+                "{label} {what}: {error}"
+            );
+        } else {
+            assert!(wire_code(&error).is_some(), "{label} {what}: {error}");
+        }
+    };
+    let mut client = server.connect_as(user, label).await;
+    check("resume", client.thread_resume(thread_id).await.unwrap_err());
+    check(
+        "fork",
+        client.thread_fork(thread_id, None).await.unwrap_err(),
+    );
+    check(
+        "start on the thread's agent",
+        client
+            .thread_start(ThreadStartOptions {
+                agent_id: Some(thread_id.to_string()),
+                ..ThreadStartOptions::default()
+            })
+            .await
+            .unwrap_err(),
+    );
+    check("status", client.turn_status(thread_id).await.unwrap_err());
+    check(
+        "steer",
+        client
+            .turn_steer(thread_id, turn_id, "do something else")
+            .await
+            .unwrap_err(),
+    );
+    check(
+        "interrupt",
+        client.turn_interrupt(thread_id, turn_id).await.unwrap_err(),
+    );
+    check("files", client.thread_files(thread_id).await.unwrap_err());
+    check(
+        "file",
+        client.thread_file(thread_id, "plan.md").await.unwrap_err(),
+    );
+    check("skills", client.thread_skills(thread_id).await.unwrap_err());
+    // The agent operations reach the same conversation.
+    check(
+        "send_message",
+        client
+            .send_message(thread_id, "what did the owner say?")
+            .await
+            .unwrap_err(),
+    );
+    check(
+        "receipts",
+        client
+            .list_receipts(thread_id, None, None, None)
+            .await
+            .unwrap_err(),
+    );
+    assert!(
+        client
+            .thread_list()
+            .await
+            .unwrap()
+            .iter()
+            .all(|info| info.thread_id != thread_id),
+        "{label} lists the owner's thread"
+    );
+    // The streams: a new turn and a re-attach to the running one.
+    let mut start = server
+        .connect_as(user, label)
+        .await
+        .start_turn(thread_id, "take over", TurnOptions::headless())
+        .await
+        .unwrap();
+    check("turn start", start.next().await.unwrap_err());
+    let mut attach = server
+        .connect_as(user, label)
+        .await
+        .attach_turn(thread_id, turn_id, None)
+        .await
+        .unwrap();
+    check("turn attach", attach.next().await.unwrap_err());
+}
+
+#[tokio::test]
+async fn every_thread_and_turn_operation_belongs_to_the_thread_owner() {
+    let world = tenancy(deleting_script).await;
+    let victim = world.server.workspace.join("victim.txt");
+    std::fs::write(&victim, "precious").unwrap();
+    let mut thread = world.owner_thread().await;
+    let thread_id = thread.thread_id().to_string();
+    let mut turn = thread
+        .start_turn("clean up", TurnOptions::interactive())
+        .await
+        .unwrap();
+    let turn_id = turn.turn_id().to_string();
+    let mut items = Vec::new();
+    let request = next_request(&mut turn, &mut items).await;
+
+    // Another user of the tenant, a read-only credential of the tenant and
+    // an administrator of another tenant: refused everything.
+    for (user, label, same_tenant) in [
+        (&world.colleague, "colleague", true),
+        (&world.reader, "reader", true),
+        (&world.outsider, "outsider", false),
+    ] {
+        refused_on_someone_elses_thread(
+            &world.server,
+            user,
+            label,
+            &thread_id,
+            &turn_id,
+            same_tenant,
+        )
+        .await;
+    }
+    assert!(victim.exists(), "no refused operation ran the call");
+    assert_eq!(
+        thread.refresh().await.unwrap().pending_requests,
+        vec![request.clone()],
+        "the turn is untouched"
+    );
+
+    // The owner reads and steers its own thread.
+    let mut owner = world.server.connect_as(&world.owner, "owner").await;
+    assert_eq!(
+        owner
+            .thread_resume(&thread_id)
+            .await
+            .unwrap()
+            .pending_requests,
+        vec![request.clone()]
+    );
+    assert!(owner.turn_status(&thread_id).await.unwrap().is_some());
+    owner.thread_files(&thread_id).await.unwrap();
+    owner
+        .turn_steer(&thread_id, &turn_id, "carry on")
+        .await
+        .unwrap();
+    assert!(owner
+        .thread_list()
+        .await
+        .unwrap()
+        .iter()
+        .any(|info| info.thread_id == thread_id));
+    let attached = owner_attach(&world, &thread_id, &turn_id).await;
+    assert!(attached, "the owner re-attaches to its turn");
+
+    // A tenant administrator may read, attach and interrupt it.
+    let mut admin = world.server.connect_as(&world.admin, "admin").await;
+    assert_eq!(
+        admin
+            .thread_resume(&thread_id)
+            .await
+            .unwrap()
+            .pending_requests,
+        vec![request.clone()]
+    );
+    assert!(admin.turn_status(&thread_id).await.unwrap().is_some());
+    admin.thread_files(&thread_id).await.unwrap();
+    assert!(admin
+        .thread_list()
+        .await
+        .unwrap()
+        .iter()
+        .any(|info| info.thread_id == thread_id));
+    let mut attach = world
+        .server
+        .connect_as(&world.admin, "admin-stream")
+        .await
+        .attach_turn(&thread_id, &turn_id, None)
+        .await
+        .unwrap();
+    assert!(attach.next().await.unwrap().is_some());
+    drop(attach);
+    assert!(admin.turn_interrupt(&thread_id, &turn_id).await.unwrap());
+    let (outcome, _, _) = drive(&mut thread, turn, |_| None).await;
+    assert_eq!(outcome.stop_reason, StopReason::Interrupted);
+    assert!(victim.exists());
+
+    // The trusted system caller reaches it too.
+    let mut system = world.server.connect().await;
+    assert_eq!(
+        system.thread_resume(&thread_id).await.unwrap().thread_id,
+        thread_id
+    );
+
+    // Forks: the owner's and the administrator's each belong to whoever
+    // forked; the colleague still cannot read either.
+    let owners_fork = owner.thread_fork(&thread_id, None).await.unwrap();
+    let admins_fork = admin.thread_fork(&thread_id, None).await.unwrap();
+    let mut colleague = world.server.connect_as(&world.colleague, "colleague").await;
+    for fork in [&owners_fork, &admins_fork] {
+        let error = colleague.thread_resume(&fork.thread_id).await.unwrap_err();
+        assert_eq!(wire_code(&error), Some(WireErrorCode::AuthorizationDenied));
+    }
+    owner.thread_resume(&owners_fork.thread_id).await.unwrap();
+    let error = owner
+        .thread_resume(&admins_fork.thread_id)
+        .await
+        .unwrap_err();
+    assert_eq!(wire_code(&error), Some(WireErrorCode::AuthorizationDenied));
+
+    // The colleague's own thread is the colleague's.
+    let colleague_thread = colleague
+        .thread_start(ThreadStartOptions::default())
+        .await
+        .unwrap();
+    colleague
+        .thread_resume(&colleague_thread.thread_id)
+        .await
+        .unwrap();
+    let error = owner
+        .thread_resume(&colleague_thread.thread_id)
+        .await
+        .unwrap_err();
+    assert_eq!(wire_code(&error), Some(WireErrorCode::AuthorizationDenied));
+}
+
+async fn owner_attach(world: &Tenancy, thread_id: &str, turn_id: &str) -> bool {
+    let mut attach = world
+        .server
+        .connect_as(&world.owner, "owner-attach")
+        .await
+        .attach_turn(thread_id, turn_id, None)
+        .await
+        .unwrap();
+    matches!(attach.next().await, Ok(Some(_)))
+}
+
+/// A thread started before owners were recorded has no owner: only a
+/// tenant administrator and the trusted system caller may reach it.
+#[tokio::test]
+async fn a_thread_with_no_recorded_owner_is_for_administrators_only() {
+    let world = tenancy(deleting_script).await;
+    let legacy = world.agent.to_string();
+    world
+        .server
+        .kernel
+        .context_manager
+        .kv_put(
+            world.agent,
+            harness_server::THREAD_META_KEY,
+            r#"{"title":"before owners","created_at":"2026-01-01T00:00:00Z"}"#,
+        )
+        .unwrap();
+    for (user, label) in [(&world.owner, "owner"), (&world.colleague, "colleague")] {
+        let mut client = world.server.connect_as(user, label).await;
+        let error = client.thread_resume(&legacy).await.unwrap_err();
+        assert_eq!(
+            wire_code(&error),
+            Some(WireErrorCode::AuthorizationDenied),
+            "{label}: {error}"
+        );
+        assert!(client
+            .thread_list()
+            .await
+            .unwrap()
+            .iter()
+            .all(|info| info.thread_id != legacy));
+    }
+    let mut admin = world.server.connect_as(&world.admin, "admin").await;
+    assert_eq!(
+        admin.thread_resume(&legacy).await.unwrap().title,
+        "before owners"
+    );
+    let mut system = world.server.connect().await;
+    system.thread_resume(&legacy).await.unwrap();
+
+    // An unreadable record is unowned too, never "no thread".
+    world
+        .server
+        .kernel
+        .context_manager
+        .kv_put(world.agent, harness_server::THREAD_META_KEY, "not json")
+        .unwrap();
+    let mut colleague = world.server.connect_as(&world.colleague, "colleague").await;
+    let error = colleague
+        .send_message(&legacy, "anything")
+        .await
+        .unwrap_err();
+    assert_eq!(wire_code(&error), Some(WireErrorCode::AuthorizationDenied));
 }
 
 #[tokio::test]

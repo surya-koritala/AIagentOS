@@ -81,6 +81,7 @@ When adding a new subsystem, wire it through `AgentKernelImpl::with_context_mana
    - **Skill restriction** — after an agent turn loads a skill that is restricted (untrusted skills by default, see `docs/SKILLS.md`), tools that are not read-only and not declared by the skills loaded in that turn are denied until the turn ends; `OutsideSkillDeclaration` otherwise. It only narrows: loading a skill never adds a capability, approval, MAC rule or run mode.
 2. **Capability check** — the validated declaration supplies the required capabilities (for example, `http_get` requires `CAP_NET_ACCESS`); `MissingCapability` otherwise.
 3. **MAC check** — `MacEngine::check(pid, action, resource)`; `MacDeny` if the policy returns Deny.
+   - **Hooks** — when operator hooks are configured, `ToolRegistry::authorize_and_acquire_call` runs matching `pre_tool_use` hooks only after a side-effect-free evaluation shows every stage before approval admits the call, then runs the full gate anyway; a hook can only deny (`HookDenied`), never approve (`crates/kernel/src/hooks.rs`, `docs/HOOKS.md`).
 4. **Approval check** — tools with a non-`None` approval policy require an exact, single-use grant.
 5. **Cgroup membership and concurrent-slot admission** — the registered hierarchy must be available and consistent; the returned RAII guard is held through binding execution.
 
@@ -122,6 +123,7 @@ cargo test --package starlings-cli --test acp
 | `tools`, `tool_descriptors`, `mount_table`, `custom_tools` | VFS: tools are files, descriptors mount at paths |
 | `ipc` | Inter-agent messaging + delegation, broker-routed; agent discovery is via the agent directory (`discover_agents`). (Raw socket/pipe primitives were unwired scaffold and removed — `IpcManager` is the live path.) |
 | `mac`, `permissions`, `namespaces`, `sandbox`, `cgroups` | Security: SELinux-style MAC, capabilities, isolation |
+| `hooks` | LSM/audit hooks in the syscall path (decided in user space like `seccomp` user notification): operator programs run in the process sandbox before/after tool calls, at turn end and session start; can only deny (`docs/HOOKS.md`) |
 | `init_system`, `starlingsctl`, `agentps` | systemd-style service files + dependency ordering |
 | `syscall_interface` | Numbered syscalls with errno + capability checks |
 | `procfs`, `observability`, `event_loop` | /proc filesystem + audit logging |

@@ -142,6 +142,48 @@ pub struct ReceiptToolCall {
     /// approved plan listed. Absent for calls approved directly.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval_source: Option<String>,
+    /// Operator hooks that ran for this call, in order. Absent when none
+    /// matched.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hooks: Vec<ReceiptHookRun>,
+}
+
+/// One hook run (see [`crate::hooks`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReceiptHookRun {
+    /// Hook name.
+    pub hook: String,
+    /// `pre_tool_use`, `post_tool_use`, `turn_end` or `session_start`.
+    pub event: String,
+    /// `operator` or `workspace`.
+    pub source: String,
+    /// `allow`, `deny`, `ok`, `note` or `error`.
+    pub outcome: String,
+    /// Deny reason or failure, scrubbed and bounded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// Wall-clock time of the run.
+    pub duration_ms: u64,
+}
+
+impl From<&crate::hooks::HookRun> for ReceiptHookRun {
+    fn from(run: &crate::hooks::HookRun) -> Self {
+        let label = |value: serde_json::Result<Value>| {
+            value
+                .ok()
+                .and_then(|value| value.as_str().map(str::to_string))
+                .unwrap_or_default()
+        };
+        Self {
+            hook: run.hook.clone(),
+            event: run.event.as_str().to_string(),
+            source: label(serde_json::to_value(run.source)),
+            outcome: run.outcome.as_str().to_string(),
+            detail: run.detail.as_deref().map(scrub_reason),
+            duration_ms: run.duration_ms,
+        }
+    }
 }
 
 fn default_executed() -> bool {
@@ -283,6 +325,10 @@ pub struct RunReceipt {
     pub previous_receipt_hash: Option<String>,
     /// Redacted previews; present only in `include_content` mode.
     pub content: Option<ReceiptContent>,
+    /// Turn-level hook runs (`session_start`, `turn_end`), in order. Hooks
+    /// of a tool call are listed on that call. Absent when none ran.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hooks: Vec<ReceiptHookRun>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -949,6 +995,7 @@ struct TapState {
     tool_call_tier: Option<crate::connector::ToolCallTier>,
     provider_id: Option<String>,
     model_id: Option<String>,
+    hooks: Vec<ReceiptHookRun>,
 }
 
 /// The kernel's internal event tap for one turn. It observes the executor
@@ -1060,6 +1107,7 @@ impl TurnObserver for TurnTap {
                     approval_used,
                     executed: receipt.executed,
                     approval_source: receipt.approval_source.clone(),
+                    hooks: receipt.hooks.iter().map(ReceiptHookRun::from).collect(),
                 });
                 for change in &receipt.files_changed {
                     state
@@ -1096,6 +1144,10 @@ impl TurnObserver for TurnTap {
             state.provider_id = Some(call.provider_id.to_string());
             state.model_id = Some(call.model_id.to_string());
         }
+    }
+
+    fn on_hook_run(&self, run: &crate::hooks::HookRun) {
+        self.lock().hooks.push(ReceiptHookRun::from(run));
     }
 
     fn on_stop(&self, stop: TurnStop) {
@@ -1251,8 +1303,10 @@ impl<'a> TurnAudit<'a> {
         }
         let kernel = self.kernel;
         kernel.turn_audit.active.remove(&self.agent_id);
+        let hooks;
         let (tool_calls, tool_content, files_changed, observed_stop, tier, provider_id, model_id) = {
             let mut state = self.tap.lock();
+            hooks = std::mem::take(&mut state.hooks);
             (
                 std::mem::take(&mut state.tool_calls),
                 std::mem::take(&mut state.tool_content),
@@ -1384,6 +1438,7 @@ impl<'a> TurnAudit<'a> {
             sequence: 0,
             previous_receipt_hash: None,
             content,
+            hooks,
         };
         let stored = kernel.sign_and_store_receipt(self.agent_id, &mut receipt);
         if let Err(error) = &stored {

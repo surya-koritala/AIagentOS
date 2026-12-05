@@ -29,6 +29,7 @@ pub mod editing;
 pub mod execution;
 pub mod file_checkpoints;
 pub mod function_calling;
+pub mod hooks;
 pub mod indexer;
 pub mod init_system;
 pub mod ipc;
@@ -1569,6 +1570,7 @@ impl AgentKernelImpl {
             .sandbox_manager
             .configure_process_sandbox(config.sandbox.resolved(&config.data_dir));
         kernel.turn_audit.configure(config);
+        kernel.configure_hooks(&config.hooks, config.allow_workspace_hooks)?;
         for (provider, policy) in &config.provider_routing {
             kernel
                 .connector
@@ -1599,6 +1601,27 @@ impl AgentKernelImpl {
         kernel.configure_browser(config.browser.clone());
         kernel.configure_desktop(config.desktop.clone());
         Ok(kernel)
+    }
+
+    /// Install operator hooks (see [`crate::hooks`]): validated here, run in
+    /// the native process sandbox, audited to the observability log. An
+    /// empty list with workspace hooks disabled removes every hook.
+    pub fn configure_hooks(
+        &self,
+        hooks: &[crate::hooks::HookSpec],
+        allow_workspace_hooks: bool,
+    ) -> Result<(), KernelError> {
+        let manager = crate::hooks::HookManager::new(
+            hooks,
+            allow_workspace_hooks,
+            Arc::new(crate::hooks::SandboxHookRunner::new(
+                self.sandbox_manager.clone(),
+            )),
+        )
+        .map_err(|error| KernelError::Policy(format!("invalid hooks configuration: {error}")))?
+        .with_audit_sink(self.observability.clone());
+        self.tool_registry.set_hook_manager(Some(Arc::new(manager)));
+        Ok(())
     }
 
     /// Build a kernel around a provided context manager + budget/MAC config.

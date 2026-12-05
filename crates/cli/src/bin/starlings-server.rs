@@ -279,6 +279,20 @@ async fn main() {
     }
     // Make SendMessage syscalls functional against the configured backend.
     register_providers(&kernel, &config);
+    starlings_cli::providers::register_auxiliary_model(&kernel, &config);
+    // Project guidance from the agents' default workspace (its repository
+    // root down to it), unless `[project_instructions] enabled = false`.
+    let workspace = kernel.sandbox_manager.default_agent_config().workspace_dir;
+    for line in starlings_cli::session::load_project_instructions(
+        &kernel,
+        config.project_instructions.enabled,
+        Some(workspace.as_path()),
+        config.project_instructions.max_bytes,
+    )
+    .await
+    {
+        tracing::info!("{line}");
+    }
     if config.service_dir.is_some() {
         if let Err(error) = kernel.boot_services().await {
             tracing::error!(error = %error, "service boot failed; rolling back started services");

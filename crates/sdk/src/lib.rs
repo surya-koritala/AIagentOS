@@ -43,7 +43,8 @@ use tokio::net::ToSocketAddrs;
 // Re-export the kernel wire types that appear in this crate's public API, so
 // SDK consumers can name them without depending on the kernel directly.
 pub use conversation::{
-    ThreadClient, ThreadStartOptions, TurnEvent, TurnOptions, TurnOutcome, TurnStream,
+    RewindRequest, ThreadClient, ThreadStartOptions, TurnEvent, TurnOptions, TurnOutcome,
+    TurnStream,
 };
 pub use kernel::auth::{ApiKeyDescriptor, IssuedApiKey, Role, Tenant, User};
 pub use kernel::cloning::CloneResult;
@@ -60,13 +61,16 @@ pub use kernel::config::legacy_env;
 pub use kernel::context::{ContextPressureStats, DeletionReceipt};
 pub use kernel::conversation::{
     describe_wait, describe_wait_now, ApprovalOrigin, ClientCapabilities, ServerRequest,
-    ServerRequestAnswer, ServerRequestBody, StopReason, ThreadFile, ThreadInfo, TimeoutPolicy,
-    TurnItem, TurnMode, TurnState, TurnStatus, TurnUsage,
+    ServerRequestAnswer, ServerRequestBody, StopReason, ThreadFile, ThreadInfo, ThreadSkill,
+    TimeoutPolicy, TurnItem, TurnMode, TurnState, TurnStatus, TurnUsage,
 };
 /// Installs the process-default rustls crypto provider (`ring`); call it
 /// first in a binary's `main`.
 pub use kernel::crypto::install_default_crypto_provider;
 pub use kernel::data_inventory::{DataInventoryEntry, StorageDataInventory};
+pub use kernel::file_checkpoints::{
+    CheckpointId, CheckpointSummary, RewindAction, RewindReport, RewindScope,
+};
 pub use kernel::init_system::{ServiceHistoryEntry, ServiceRuntimeInfo};
 pub use kernel::operator_control::{OperatorTunable, OperatorTunableAudit};
 pub use kernel::package::{
@@ -3967,6 +3971,9 @@ fn safe_to_replay_after_reconnect(call: &Syscall) -> bool {
             | Syscall::TurnStatus { .. }
             | Syscall::ThreadFilesList { .. }
             | Syscall::ThreadFilesRead { .. }
+            | Syscall::ThreadCheckpointsList { .. }
+            | Syscall::ThreadSkillsList { .. }
+            | Syscall::ThreadDryRunTool { .. }
             | Syscall::GetAgentStatus { .. }
             | Syscall::WaitAgent { .. }
             | Syscall::ListGenerationCheckpoints { .. }

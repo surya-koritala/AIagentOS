@@ -2671,17 +2671,38 @@ mod tests {
             Err(PackageError::RateLimited)
         ));
 
+        // The limit uses fixed one-minute windows, so a slow runner can cross a
+        // window boundary partway through the requests and reset the count.
+        // Each attempt uses a fresh actor and only judges a run that stayed
+        // inside one window; two attempts cannot both straddle a boundary.
         let rejected = PackageRegistry::new();
-        for _ in 0..REGISTRY_REQUESTS_PER_MINUTE {
-            assert!(matches!(
-                rejected.publish("tenant-a", "attacker", b"not-an-archive"),
-                Err(PackageError::Invalid(_))
-            ));
+        let current_window = || {
+            let now = Utc::now().timestamp();
+            now - now.rem_euclid(60)
+        };
+        let mut judged = false;
+        for attempt in 0..3 {
+            let actor = format!("attacker-{attempt}");
+            let started = current_window();
+            for _ in 0..REGISTRY_REQUESTS_PER_MINUTE {
+                let result = rejected.publish("tenant-a", &actor, b"not-an-archive");
+                assert!(
+                    matches!(result, Err(PackageError::Invalid(_))),
+                    "requests within the limit must reach validation: {result:?}"
+                );
+            }
+            let over_limit = rejected.publish("tenant-a", &actor, b"not-an-archive");
+            if current_window() != started {
+                continue;
+            }
+            assert!(matches!(over_limit, Err(PackageError::RateLimited)));
+            judged = true;
+            break;
         }
-        assert!(matches!(
-            rejected.publish("tenant-a", "attacker", b"not-an-archive"),
-            Err(PackageError::RateLimited)
-        ));
+        assert!(
+            judged,
+            "every attempt straddled a rate-limit window boundary"
+        );
     }
 
     const PACKAGE_CRASH_TENANT: &str = "tenant-a";

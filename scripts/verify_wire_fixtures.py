@@ -67,6 +67,12 @@ V2_ONLY_OPERATIONS = {
     "server_request_answer",
     "thread_files_list",
     "thread_files_read",
+    "thread_checkpoints_list",
+    "thread_rewind",
+    "thread_undo",
+    "thread_dry_run_tool",
+    "thread_skills_list",
+    "thread_skill_set",
 }
 
 

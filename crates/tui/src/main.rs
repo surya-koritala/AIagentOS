@@ -176,10 +176,12 @@ fn perform_conversation(
             turn_id,
             input,
             mode,
+            dry_run,
         } => {
             rt.spawn(async move {
                 let options = TurnOptions::interactive()
                     .with_mode(mode)
+                    .with_dry_run(dry_run)
                     .with_turn_id(turn_id.clone());
                 let events = updates.clone();
                 let (event_thread, event_turn) = (thread_id.clone(), turn_id.clone());
@@ -243,6 +245,18 @@ fn perform_conversation(
                         error: error.to_string(),
                     });
                 }
+            });
+        }
+        ConversationAction::Command { thread_id, command } => {
+            rt.spawn(async move {
+                let update = match client.run_command(thread_id.clone(), command).await {
+                    Ok(lines) => ConversationUpdate::CommandOutput { thread_id, lines },
+                    Err(error) => ConversationUpdate::ControlFailed {
+                        thread_id,
+                        error: error.to_string(),
+                    },
+                };
+                let _ = updates.send(update);
             });
         }
         // Handled by the state machine.

@@ -1002,6 +1002,7 @@ mod tests {
                     LlmRequestOptions {
                         max_output_tokens: Some(10_000),
                         timeout: Some(Duration::from_secs(5)),
+                        ..Default::default()
                     },
                     &cancellation,
                     ProviderEventSink::new(sender),

@@ -2070,6 +2070,27 @@ impl RewindState {
     }
 }
 
+/// The checkpoint a rewind without an id goes back to: the first step of
+/// the most recent turn, so the whole turn is undone.
+///
+/// Records left by earlier rewinds are skipped. They belong to no turn, and
+/// rewinding to one only reverses that rewind, which is not what "undo the
+/// last turn" means after an undo.
+pub fn latest_turn_start(checkpoints: &[CheckpointSummary]) -> Option<CheckpointId> {
+    let steps = || {
+        checkpoints
+            .iter()
+            .rev()
+            .filter(|summary| !matches!(summary.step, StepKind::Rewind { .. }))
+    };
+    let last = steps().next()?;
+    steps()
+        .take_while(|summary| summary.turn.is_some() && summary.turn == last.turn)
+        .last()
+        .map(|summary| summary.id)
+        .or(Some(last.id))
+}
+
 impl crate::AgentKernelImpl {
     /// The kernel's checkpoint store.
     pub fn checkpoint_store(&self) -> &Arc<CheckpointStore> {

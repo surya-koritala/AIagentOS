@@ -744,9 +744,10 @@ impl McpClient {
                 format!("JSON frame exceeds {MAX_MCP_FRAME_BYTES} bytes"),
             ));
         }
-        self.writer.write_all(line.as_bytes()).await?;
-        self.writer.write_all(b"\n").await?;
-        self.writer.flush().await
+        let mut frame = Vec::with_capacity(line.len() + 1);
+        frame.extend_from_slice(line.as_bytes());
+        frame.push(b'\n');
+        crate::wire_io::write_frame(&mut self.writer, &frame).await
     }
 
     /// Read one JSON-RPC response line.

@@ -106,5 +106,17 @@ pub fn surface_capabilities() -> starlings_sdk::parity::SurfaceCapabilities {
         Feature::Receipts,
         Support::Unsupported("receipts are listed and verified with `starlingsctl receipts`"),
     )
-    .with_unbuilt(UnbuiltReasons::WAITING_ON_PROTOCOL)
+    .with_unbuilt(UnbuiltReasons::NOT_CALLED_YET)
+    .with(
+        Feature::Rewind,
+        Support::Unsupported("a job has no conversation thread to rewind; each candidate is its own branch, kept or discarded by the job's tests"),
+    )
+    .with(
+        Feature::DryRun,
+        Support::Unsupported("a job's edits are JSON proposals the job applies itself, not tool calls the gate could judge without running"),
+    )
+    .with(
+        Feature::Skills,
+        Support::Unsupported("the job refuses any model tool call, so a model cannot load a skill; skills are managed with `starlingsctl skill`"),
+    )
 }

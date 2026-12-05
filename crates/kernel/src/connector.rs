@@ -150,6 +150,83 @@ pub struct ProviderCapabilities {
     /// field or inline as `<think>` blocks.
     #[serde(skip_serializing_if = "is_false")]
     pub reasoning_content: bool,
+    /// The provider honours explicit prompt-cache breakpoints
+    /// (`cache_control` on content blocks). Providers that cache
+    /// automatically, or not at all, leave this off: no breakpoint is sent.
+    #[serde(skip_serializing_if = "is_false")]
+    pub prompt_caching: bool,
+    /// How the model accepts a reasoning-effort setting, if it does.
+    #[serde(skip_serializing_if = "ReasoningEffortParameter::is_none")]
+    pub reasoning_effort: ReasoningEffortParameter,
+}
+
+/// How much a model should reason before it answers. `None` where an
+/// [`Option`] of it is used means the provider's default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReasoningEffort {
+    /// Least reasoning.
+    Low,
+    /// Moderate reasoning.
+    Medium,
+    /// Most reasoning.
+    High,
+}
+
+impl ReasoningEffort {
+    /// The wire and configuration spelling: `low`, `medium` or `high`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+        }
+    }
+}
+
+impl std::fmt::Display for ReasoningEffort {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for ReasoningEffort {
+    type Err = String;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "low" => Ok(Self::Low),
+            "medium" => Ok(Self::Medium),
+            "high" => Ok(Self::High),
+            other => Err(format!(
+                "invalid reasoning effort '{other}' (expected low, medium or high)"
+            )),
+        }
+    }
+}
+
+/// The request parameter through which a model takes a
+/// [`ReasoningEffort`]. This describes a protocol shape, not a vendor: the
+/// connector resolves it from the serving model's capabilities and the
+/// adapter writes whichever form it is given.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReasoningEffortParameter {
+    /// The model takes no effort setting; one asked for is not sent.
+    #[default]
+    None,
+    /// A top-level `reasoning_effort` string (OpenAI chat-completions form).
+    ReasoningEffort,
+    /// A `reasoning: {"effort": ...}` object (unified gateway form).
+    Reasoning,
+    /// The adapter's own native protocol field.
+    Native,
+}
+
+impl ReasoningEffortParameter {
+    /// True for [`Self::None`].
+    pub fn is_none(&self) -> bool {
+        *self == Self::None
+    }
 }
 
 fn is_false(value: &bool) -> bool {
@@ -173,6 +250,8 @@ impl Default for ProviderCapabilities {
             forced_tool_choice: false,
             json_schema_output: false,
             reasoning_content: false,
+            prompt_caching: false,
+            reasoning_effort: ReasoningEffortParameter::None,
         }
     }
 }
@@ -260,6 +339,13 @@ pub struct CapabilityOverrides {
     /// Whether the model emits reasoning content.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning_content: Option<bool>,
+    /// Whether the provider honours explicit prompt-cache breakpoints.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt_caching: Option<bool>,
+    /// How the model takes a reasoning-effort setting (`none`,
+    /// `reasoning_effort`, `reasoning` or `native`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<ReasoningEffortParameter>,
 }
 
 impl CapabilityOverrides {
@@ -309,6 +395,12 @@ impl CapabilityOverrides {
         }
         if let Some(reasoning_content) = self.reasoning_content {
             info.capabilities.reasoning_content = reasoning_content;
+        }
+        if let Some(prompt_caching) = self.prompt_caching {
+            info.capabilities.prompt_caching = prompt_caching;
+        }
+        if let Some(reasoning_effort) = self.reasoning_effort {
+            info.capabilities.reasoning_effort = reasoning_effort;
         }
         info.source = ModelSource::Configured;
     }
@@ -1067,10 +1159,15 @@ pub struct LlmUsage {
     pub input_tokens: u32,
     /// Provider-reported completion/output tokens.
     pub output_tokens: u32,
-    /// Cached input tokens (a subset of input tokens when the provider reports it).
+    /// Input tokens read from the provider's prompt cache (a subset of
+    /// input tokens when the provider reports it).
     pub cached_tokens: u32,
     /// True only when the provider response supplied usage fields.
     pub provider_reported: bool,
+    /// Input tokens written to the provider's prompt cache (a subset of
+    /// input tokens). Zero when the provider does not report it.
+    #[serde(default)]
+    pub cache_write_tokens: u32,
 }
 
 impl LlmUsage {
@@ -1080,7 +1177,15 @@ impl LlmUsage {
             output_tokens,
             cached_tokens: cached_tokens.min(input_tokens),
             provider_reported: true,
+            cache_write_tokens: 0,
         }
+    }
+
+    /// Record `tokens` written to the prompt cache, bounded by the input
+    /// tokens the cache read did not already account for.
+    pub fn with_cache_write(mut self, tokens: u32) -> Self {
+        self.cache_write_tokens = tokens.min(self.input_tokens.saturating_sub(self.cached_tokens));
+        self
     }
 
     pub fn total(self) -> u32 {
@@ -1199,6 +1304,46 @@ pub struct LlmRequestOptions {
     /// Per-attempt wall-clock timeout. This remains effective across resilient
     /// retry and failover because it is forwarded to every fresh session.
     pub timeout: Option<Duration>,
+    /// Requested reasoning effort; `None` keeps the provider's default.
+    /// The connector drops it (with a debug log) for a model whose
+    /// capabilities report no way to take it.
+    pub reasoning_effort: Option<ReasoningEffort>,
+    /// The parameter that carries [`reasoning_effort`](Self::reasoning_effort),
+    /// resolved by the connector from the serving model's capabilities.
+    /// Adapters write the effort only when this is not
+    /// [`ReasoningEffortParameter::None`].
+    pub reasoning_parameter: ReasoningEffortParameter,
+    /// Ask for explicit prompt-cache breakpoints. The connector clears it
+    /// for a model whose capabilities do not report
+    /// [`prompt_caching`](ProviderCapabilities::prompt_caching), so an
+    /// adapter that sees it set may send them.
+    pub prompt_cache: bool,
+}
+
+impl LlmRequestOptions {
+    /// These options as they apply to a model with `capabilities`: the
+    /// effort is kept only when the model can take it, with the parameter
+    /// that carries it, and cache breakpoints only when the provider honours
+    /// them. What is dropped is logged at debug level.
+    pub fn resolved_for(mut self, capabilities: &ProviderCapabilities) -> Self {
+        self.reasoning_parameter = capabilities.reasoning_effort;
+        if let Some(effort) = self.reasoning_effort {
+            if capabilities.reasoning_effort.is_none() {
+                tracing::debug!(
+                    effort = effort.as_str(),
+                    "the model reports no reasoning-effort setting; the requested effort is not sent"
+                );
+                self.reasoning_effort = None;
+            }
+        }
+        if self.prompt_cache && !capabilities.prompt_caching {
+            tracing::debug!(
+                "the provider reports no explicit prompt caching; no cache breakpoints are sent"
+            );
+            self.prompt_cache = false;
+        }
+        self
+    }
 }
 
 /// An LLM session for an agent.
@@ -2269,6 +2414,15 @@ impl AgentConnectorImpl {
             }
             let model_id = session.model_id().to_string();
             validate_provider_history(request.messages, adapter.id(), &model_id)?;
+            // Effort and cache breakpoints follow what the serving model
+            // reports, so a failover target that lacks them never sees them.
+            let options = request.options.resolved_for(&match session.model_info() {
+                Some(mut info) => {
+                    self.apply_capability_overrides(adapter.id(), &mut info);
+                    info.capabilities
+                }
+                None => self.effective_capabilities(adapter.as_ref()),
+            });
 
             let (offered, hidden) = crate::function_calling::limit_offered_tools(
                 request.tools,
@@ -2347,7 +2501,7 @@ impl AgentConnectorImpl {
                 // is the JSON itself, so it is returned as the content and
                 // not streamed.
                 session
-                    .send_structured(messages, output, request.options, request.cancellation)
+                    .send_structured(messages, output, options, request.cancellation)
                     .await
             } else if request.tier == Some(ToolCallTier::JsonSchema) {
                 let mut messages = messages;
@@ -2362,7 +2516,7 @@ impl AgentConnectorImpl {
                         .send_structured(
                             messages.clone(),
                             &output,
-                            request.options,
+                            options,
                             request.cancellation,
                         )
                         .await;
@@ -2408,7 +2562,7 @@ impl AgentConnectorImpl {
                 match request.mode {
                     SendMode::NonStreaming => {
                         session
-                            .send_controlled(messages, tools, request.options, request.cancellation)
+                            .send_controlled(messages, tools, options, request.cancellation)
                             .await
                     }
                     SendMode::Streaming => {
@@ -2419,7 +2573,7 @@ impl AgentConnectorImpl {
                                 .send_streaming_events_controlled(
                                     messages,
                                     tools,
-                                    request.options,
+                                    options,
                                     request.cancellation,
                                     sink.clone(),
                                 )
@@ -2447,7 +2601,7 @@ impl AgentConnectorImpl {
                                 .send_streaming_controlled(
                                     messages,
                                     tools,
-                                    request.options,
+                                    options,
                                     request.cancellation,
                                 )
                                 .await
@@ -3524,6 +3678,180 @@ mod tests {
                 value.get("content")?.as_str()?.to_string(),
             ))
         }
+    }
+
+    /// Records the options each request reaches the session with.
+    struct OptionsRecordingAdapter {
+        id: ProviderId,
+        capabilities: ProviderCapabilities,
+        seen: Arc<std::sync::Mutex<Vec<LlmRequestOptions>>>,
+    }
+
+    struct OptionsRecordingSession {
+        provider_id: ProviderId,
+        seen: Arc<std::sync::Mutex<Vec<LlmRequestOptions>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl LlmSession for OptionsRecordingSession {
+        async fn send(
+            &self,
+            messages: Vec<StandardMessage>,
+        ) -> Result<LlmResponse, ConnectorError> {
+            self.send_with_options(messages, &[], LlmRequestOptions::default())
+                .await
+        }
+        async fn send_with_tools(
+            &self,
+            messages: Vec<StandardMessage>,
+            _tools: &[ToolDefinition],
+        ) -> Result<LlmResponse, ConnectorError> {
+            self.send(messages).await
+        }
+        async fn send_with_options(
+            &self,
+            _messages: Vec<StandardMessage>,
+            _tools: &[ToolDefinition],
+            options: LlmRequestOptions,
+        ) -> Result<LlmResponse, ConnectorError> {
+            self.seen.lock().unwrap().push(options);
+            Ok(LlmResponse {
+                provider_metadata: None,
+                content: "ok".into(),
+                finish_reason: Some("stop".into()),
+                tokens_used: 1,
+                usage: Default::default(),
+                tool_calls: vec![],
+            })
+        }
+        fn provider_id(&self) -> &ProviderId {
+            &self.provider_id
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl LlmProviderAdapter for OptionsRecordingAdapter {
+        fn id(&self) -> &ProviderId {
+            &self.id
+        }
+        fn name(&self) -> &str {
+            "Recording"
+        }
+        fn provider_type(&self) -> ProviderType {
+            ProviderType::Cloud
+        }
+        async fn is_available(&self) -> bool {
+            true
+        }
+        async fn create_session(&self) -> Result<Box<dyn LlmSession>, ConnectorError> {
+            Ok(Box::new(OptionsRecordingSession {
+                provider_id: self.id.clone(),
+                seen: self.seen.clone(),
+            }))
+        }
+        fn capabilities(&self) -> ProviderCapabilities {
+            self.capabilities.clone()
+        }
+        fn translate_to_provider(&self, msg: &StandardMessage) -> serde_json::Value {
+            serde_json::json!({"role": msg.role, "content": msg.content})
+        }
+        fn translate_from_provider(&self, value: &serde_json::Value) -> Option<StandardMessage> {
+            Some(StandardMessage::user(
+                value.get("content")?.as_str()?.to_string(),
+            ))
+        }
+    }
+
+    #[test]
+    fn options_keep_only_what_the_capabilities_support() {
+        let asked = LlmRequestOptions {
+            reasoning_effort: Some(ReasoningEffort::High),
+            prompt_cache: true,
+            ..Default::default()
+        };
+        let none = asked.resolved_for(&ProviderCapabilities::default());
+        assert_eq!(none.reasoning_effort, None);
+        assert_eq!(none.reasoning_parameter, ReasoningEffortParameter::None);
+        assert!(!none.prompt_cache);
+
+        let capable = ProviderCapabilities {
+            prompt_caching: true,
+            reasoning_effort: ReasoningEffortParameter::Reasoning,
+            ..Default::default()
+        };
+        let kept = asked.resolved_for(&capable);
+        assert_eq!(kept.reasoning_effort, Some(ReasoningEffort::High));
+        assert_eq!(
+            kept.reasoning_parameter,
+            ReasoningEffortParameter::Reasoning
+        );
+        assert!(kept.prompt_cache);
+        assert_eq!(
+            "medium".parse::<ReasoningEffort>(),
+            Ok(ReasoningEffort::Medium)
+        );
+        assert!("max".parse::<ReasoningEffort>().is_err());
+    }
+
+    #[tokio::test]
+    async fn the_connector_resolves_effort_and_caching_per_serving_provider() {
+        let connector = fast_connector();
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        connector
+            .register_provider(Arc::new(OptionsRecordingAdapter {
+                id: "plain".into(),
+                capabilities: ProviderCapabilities::default(),
+                seen: seen.clone(),
+            }))
+            .unwrap();
+        let asked = LlmRequestOptions {
+            reasoning_effort: Some(ReasoningEffort::Low),
+            prompt_cache: true,
+            ..Default::default()
+        };
+        let cancellation = tokio_util::sync::CancellationToken::new();
+        let send = |options: LlmRequestOptions| {
+            let connector = &connector;
+            let cancellation = &cancellation;
+            async move {
+                connector
+                    .send_with_failover_controlled(
+                        &"plain".into(),
+                        vec![StandardMessage::user("hi")],
+                        &[],
+                        SendMode::NonStreaming,
+                        options,
+                        cancellation,
+                    )
+                    .await
+                    .unwrap();
+            }
+        };
+        send(asked).await;
+        {
+            let recorded = seen.lock().unwrap();
+            assert_eq!(recorded[0].reasoning_effort, None, "unsupported: dropped");
+            assert!(!recorded[0].prompt_cache);
+        }
+
+        // The operator declares the capabilities: the same request now
+        // carries them, with the wire form the override names.
+        connector.set_capability_overrides(
+            &"plain".into(),
+            CapabilityOverrides {
+                prompt_caching: Some(true),
+                reasoning_effort: Some(ReasoningEffortParameter::ReasoningEffort),
+                ..Default::default()
+            },
+        );
+        send(asked).await;
+        let recorded = seen.lock().unwrap();
+        assert_eq!(recorded[1].reasoning_effort, Some(ReasoningEffort::Low));
+        assert_eq!(
+            recorded[1].reasoning_parameter,
+            ReasoningEffortParameter::ReasoningEffort
+        );
+        assert!(recorded[1].prompt_cache);
     }
 
     fn fast_connector() -> AgentConnectorImpl {

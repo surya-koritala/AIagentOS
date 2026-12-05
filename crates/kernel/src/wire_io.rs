@@ -209,15 +209,27 @@ where
     W: AsyncWrite + Unpin,
     T: Serialize + ?Sized,
 {
-    let payload = serde_json::to_vec(value).map_err(std::io::Error::other)?;
-    if payload.len() > max_bytes {
+    let mut frame = serde_json::to_vec(value).map_err(std::io::Error::other)?;
+    if frame.len() > max_bytes {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             format!("JSON frame exceeds {max_bytes} bytes"),
         ));
     }
-    writer.write_all(&payload).await?;
-    writer.write_all(b"\n").await?;
+    frame.push(b'\n');
+    write_frame(writer, &frame).await
+}
+
+/// Write one already-terminated frame with a single `write_all`, then flush.
+///
+/// Writing the payload and its newline separately sends two segments on an
+/// unbuffered socket, which with Nagle's algorithm and delayed ACKs can stall
+/// every request/reply round trip. One buffer keeps a frame in one write.
+pub async fn write_frame<W>(writer: &mut W, frame: &[u8]) -> std::io::Result<()>
+where
+    W: AsyncWrite + Unpin,
+{
+    writer.write_all(frame).await?;
     writer.flush().await
 }
 
@@ -259,6 +271,46 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
     use tokio::io::AsyncReadExt;
+
+    /// Records each `poll_write` call so a test can see how a frame was split.
+    #[derive(Default)]
+    struct RecordingWriter {
+        writes: Vec<Vec<u8>>,
+    }
+
+    impl AsyncWrite for RecordingWriter {
+        fn poll_write(
+            mut self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+            buf: &[u8],
+        ) -> std::task::Poll<std::io::Result<usize>> {
+            self.writes.push(buf.to_vec());
+            std::task::Poll::Ready(Ok(buf.len()))
+        }
+
+        fn poll_flush(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_frame_and_its_newline_go_out_in_one_write() {
+        let mut writer = RecordingWriter::default();
+        write_bounded_json(&mut writer, &serde_json::json!({"op": "ping"}), 1024)
+            .await
+            .unwrap();
+        assert_eq!(writer.writes, vec![b"{\"op\":\"ping\"}\n".to_vec()]);
+    }
 
     type DecodedFrame = Result<String, std::io::ErrorKind>;
 

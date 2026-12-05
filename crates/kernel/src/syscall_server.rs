@@ -12345,7 +12345,7 @@ memory = ["remember this"]
                     .to_string()
             })
             .collect::<std::collections::HashSet<_>>();
-        assert_eq!(calls.len(), 144);
+        assert_eq!(calls.len(), 145);
         assert_eq!(fixture_tags, schema_tags);
     }
 

@@ -9,6 +9,7 @@ marks fixes. Every PR adds an entry under `## [Unreleased]`; cutting a release
 
 ### Fixed
 
+- File rewind on Windows retries briefly when a just-deleted file or directory is still reported busy (sharing violation or "directory not empty"), instead of reporting the rewind as failed.
 - The package registry's rate-limit test no longer fails when a slow runner crosses a one-minute window boundary partway through its requests.
 moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
 

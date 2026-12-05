@@ -730,6 +730,36 @@ fn relative_components(path: &str) -> Option<Vec<&str>> {
     (!components.is_empty()).then_some(components)
 }
 
+/// Run a removal, retrying briefly while Windows reports the entry as busy.
+///
+/// On Windows a file that was just deleted stays pending until every handle to
+/// it closes (an indexer or antivirus scan can hold one), so removing it again
+/// or removing its parent directory right afterwards can fail with a sharing
+/// violation (32) or "directory not empty" (145). Those clear within moments.
+/// Every other error, and every error elsewhere, is returned at once.
+fn retry_transient_removal(mut remove: impl FnMut() -> std::io::Result<()>) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        const ATTEMPTS: u32 = 50;
+        let mut attempt = 1;
+        loop {
+            match remove() {
+                Err(error)
+                    if attempt < ATTEMPTS && matches!(error.raw_os_error(), Some(32 | 145)) =>
+                {
+                    attempt += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                result => return result,
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        remove()
+    }
+}
+
 fn depth(path: &str) -> usize {
     path.split('/').count()
 }
@@ -1770,8 +1800,10 @@ impl CheckpointStore {
             let action = planned_action(&current, &target);
             let result = match &target {
                 FileState::Directory => directory.create_dir_all(&path),
-                FileState::Absent if current == FileState::Directory => directory.remove_dir(&path),
-                FileState::Absent => directory.remove_file(&path),
+                FileState::Absent if current == FileState::Directory => {
+                    retry_transient_removal(|| directory.remove_dir(&path))
+                }
+                FileState::Absent => retry_transient_removal(|| directory.remove_file(&path)),
                 FileState::File { digest, mode, .. } => {
                     self.restore_file(&directory, &path, digest, *mode)
                 }

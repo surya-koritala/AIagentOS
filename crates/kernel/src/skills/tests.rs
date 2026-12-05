@@ -788,6 +788,37 @@ fn scripts_are_exposed_only_when_declared_and_never_run() {
     );
 }
 
+#[test]
+fn rematerialising_swaps_in_a_fresh_copy_and_leaves_nothing_behind() {
+    let workspace = tempfile::tempdir().unwrap();
+    let bundle = SkillBundle::from_dir(declared_dir(true).path()).unwrap();
+    let relative = materialize(workspace.path(), &bundle).unwrap().unwrap();
+    let skills_root = workspace.path().join(SKILL_MATERIALIZE_DIR);
+    let name = bundle.manifest.name.clone();
+    // A copy an earlier load could not remove is cleaned up by the next one.
+    std::fs::create_dir(skills_root.join(format!(".{name}.old-stale"))).unwrap();
+    std::fs::write(
+        skills_root
+            .join(format!(".{name}.old-stale"))
+            .join("left.txt"),
+        "x",
+    )
+    .unwrap();
+    assert_eq!(
+        materialize(workspace.path(), &bundle).unwrap().unwrap(),
+        relative
+    );
+    let entries: Vec<String> = std::fs::read_dir(&skills_root)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(entries, vec![name.clone()]);
+    assert_eq!(
+        std::fs::read_to_string(workspace.path().join(&relative).join(SKILL_MD)).unwrap(),
+        bundle.skill_md
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn materialising_never_follows_a_planted_link() {

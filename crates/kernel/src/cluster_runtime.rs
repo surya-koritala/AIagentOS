@@ -447,7 +447,7 @@ fn client_config_from_pem(
     key_pem: &[u8],
     server_ca_pem: &[u8],
 ) -> io::Result<(rustls::ClientConfig, String)> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::crypto::install_default_crypto_provider();
     let certs = CertificateDer::pem_slice_iter(cert_pem)
         .collect::<Result<Vec<_>, _>>()
         .map_err(invalid_input)?;
@@ -4492,7 +4492,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn generation_zero_subset_persists_the_complete_transport_catalog() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        crate::crypto::install_default_crypto_provider();
         let ca = test_ca();
         let peers = (1..=3)
             .map(|node_id| test_peer(&ca, node_id))
@@ -4582,7 +4582,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn transport_trust_epochs_rotate_ca_and_leaves_then_revoke_old_credentials() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        crate::crypto::install_default_crypto_provider();
         let old_ca = test_ca();
         let next_ca = test_ca();
         let old_peers = (1..=3)
@@ -4799,7 +4799,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn transport_trust_epochs_add_and_remove_a_non_voter_learner() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        crate::crypto::install_default_crypto_provider();
         let ca = test_ca();
         let peers = (1..=4)
             .map(|node_id| test_peer(&ca, node_id))
@@ -5068,7 +5068,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn voter_reconfiguration_is_generation_fenced_and_restart_safe() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        crate::crypto::install_default_crypto_provider();
         let ca = test_ca();
         let peers = (1..=3)
             .map(|node_id| test_peer(&ca, node_id))
@@ -5302,7 +5302,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn three_node_mtls_quorum_elects_replicates_fails_over_and_recovers() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        crate::crypto::install_default_crypto_provider();
         let ca = test_ca();
         let peers = (1..=3)
             .map(|node_id| test_peer(&ca, node_id))
@@ -5685,7 +5685,7 @@ mod tests {
 
     #[tokio::test]
     async fn authenticated_certificate_cannot_claim_another_raft_node_id() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        crate::crypto::install_default_crypto_provider();
         let ca = test_ca();
         let peers = vec![test_peer(&ca, 1), test_peer(&ca, 2)];
         let bound = listeners(2).await;
@@ -5733,7 +5733,7 @@ mod tests {
 
     #[tokio::test]
     async fn embedded_vote_cannot_disagree_with_authenticated_source() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        crate::crypto::install_default_crypto_provider();
         let ca = test_ca();
         let peers = vec![test_peer(&ca, 1), test_peer(&ca, 2)];
         let bound = listeners(2).await;
@@ -5782,7 +5782,7 @@ mod tests {
 
     #[tokio::test]
     async fn exact_server_leaf_mismatch_is_rejected_after_ca_validation() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        crate::crypto::install_default_crypto_provider();
         let ca = test_ca();
         let peers = vec![test_peer(&ca, 1), test_peer(&ca, 2)];
         let bound = listeners(2).await;
@@ -5860,7 +5860,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn operator_runtime_bootstraps_restarts_and_rejects_membership_drift() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        crate::crypto::install_default_crypto_provider();
         let root = TempDir::new().expect("tempdir");
         let ca = test_ca();
         let peer = test_peer(&ca, 1);

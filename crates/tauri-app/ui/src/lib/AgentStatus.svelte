@@ -535,8 +535,7 @@
         class="audit-load"
         on:click={loadSystemAudit}
         disabled={systemAuditLoading}
-        aria-label={systemAudit === null ? 'Load system audit' : 'Refresh system audit'}
-      >{systemAudit === null ? 'Load audit' : 'Refresh audit'}</button>
+      >{systemAudit === null ? 'Load system audit' : 'Refresh system audit'}</button>
     </div>
     <p class="audit-scope">
       Global node-control, cluster-membership, and certificate-rollout history.
@@ -944,7 +943,7 @@
               <button
                 on:click={() => requestTunableControl('set', tunable)}
                 disabled={Boolean(tunableBusy)}
-                aria-label={`Set ${tunable.name}`}
+                aria-label={`Set value: ${tunable.name}`}
               >Set value</button>
               <button
                 class="danger"

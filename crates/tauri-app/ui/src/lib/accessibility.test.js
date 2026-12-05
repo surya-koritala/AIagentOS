@@ -135,7 +135,7 @@ test('system audit remains explicit, bounded, non-atomic, and accessible', () =>
 
   assert.match(status, /invoke\('get_system_audit', \{ limit: 50 \}\)/);
   assert.match(status, /aria-labelledby="system-audit-heading"/);
-  assert.match(status, /aria-label=\{systemAudit === null \? 'Load system audit' : 'Refresh system audit'\}/);
+  assert.match(status, /\{systemAudit === null \? 'Load system audit' : 'Refresh system audit'\}<\/button>/);
   assert.match(status, /bounded sequential public-API reads, not an atomic cross-ledger/);
   assert.match(status, /Node-control history/);
   assert.match(status, /Cluster-membership history/);

@@ -314,7 +314,7 @@ async fn managed_application_bootstrap_never_claims_the_supplied_operator_direct
         std::fs::set_permissions(&original, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
     let kernel = AgentKernelImpl::new().unwrap();
-    let mut sandbox = kernel::sandbox::SandboxManagerImpl::default_config();
+    let mut sandbox = kernel.sandbox_manager.default_config();
     sandbox.workspace_dir = original.clone();
     let id = kernel
         .create_agent_with_managed_sandbox(

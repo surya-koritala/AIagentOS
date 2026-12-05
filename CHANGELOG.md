@@ -6,14 +6,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/), and the
 project uses [Semantic Versioning](https://semver.org/). While pre-1.0, a
 **minor** bump (0.x.0) marks a shipped feature batch and a **patch** (0.x.y)
 marks fixes. Every PR adds an entry under `## [Unreleased]`; cutting a release
-
-### Fixed
-
-- The package registry's rate-limit test no longer fails when a slow runner crosses a one-minute window boundary partway through its requests.
 moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
 
+- The README is rewritten as a short overview: what Starlings is, how to build
+  it and point it at a model, the supported endpoints, and links to the
+  detailed docs. The old system-map image, its HTML source and the governance
+  demo GIF are removed. The changelog intro, which an automatic merge had
+  split, is restored. Links point to the renamed `surya-koritala/Starlings` repository.
+- The package registry's rate-limit test no longer fails when a slow runner crosses a one-minute window boundary partway through its requests.
 - Recorded in `docs/LIVE_ACCEPTANCE.md` that a CPU llama.cpp run of the
   `llamacpp` preset was attempted and blocked: the network proxy refused
   `huggingface.co`, so no model could be downloaded. Decision: the preset

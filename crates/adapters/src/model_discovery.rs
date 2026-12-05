@@ -6,7 +6,7 @@
 //! [`ModelInfo`] values; anything a server does not report keeps the
 //! adapter's own default.
 
-use kernel::connector::{ModelInfo, ModelSource, ProviderCapabilities};
+use kernel::connector::{ModelInfo, ModelSource, ProviderCapabilities, ReasoningEffortParameter};
 use kernel::ConnectorError;
 use serde_json::Value;
 
@@ -25,6 +25,8 @@ pub(crate) struct DiscoveredModel {
     pub(crate) json_schema_output: Option<bool>,
     pub(crate) vision: Option<bool>,
     pub(crate) reasoning_content: Option<bool>,
+    pub(crate) prompt_caching: Option<bool>,
+    pub(crate) reasoning_effort: Option<ReasoningEffortParameter>,
 }
 
 impl DiscoveredModel {
@@ -52,6 +54,12 @@ impl DiscoveredModel {
         }
         if let Some(reasoning_content) = self.reasoning_content {
             capabilities.reasoning_content = reasoning_content;
+        }
+        if let Some(prompt_caching) = self.prompt_caching {
+            capabilities.prompt_caching = prompt_caching;
+        }
+        if let Some(reasoning_effort) = self.reasoning_effort {
+            capabilities.reasoning_effort = reasoning_effort;
         }
         ModelInfo::new(self.id, capabilities, ModelSource::Discovered)
     }
@@ -130,6 +138,21 @@ fn openai_entry(entry: &Value) -> Option<DiscoveredModel> {
         .or_else(|| string_list_contains(capabilities, &["thinking", "reasoning"]));
     let vision = string_list_contains(&entry["architecture"]["input_modalities"], &["image"])
         .or_else(|| string_list_contains(capabilities, &["vision"]));
+    // A listing that prices cache writes says the model caches only what
+    // the request marks (explicit breakpoints); automatic caches price only
+    // the reads.
+    let prompt_caching = entry["pricing"]
+        .get("input_cache_write")
+        .map(price_is_positive);
+    // `reasoning` is the unified `reasoning: {effort}` object; a bare
+    // `reasoning_effort` is the OpenAI chat-completions field.
+    let reasoning_effort = if string_list_contains(parameters, &["reasoning"]) == Some(true) {
+        Some(ReasoningEffortParameter::Reasoning)
+    } else if string_list_contains(parameters, &["reasoning_effort"]) == Some(true) {
+        Some(ReasoningEffortParameter::ReasoningEffort)
+    } else {
+        None
+    };
     Some(DiscoveredModel {
         id: id.to_string(),
         context_window,
@@ -138,7 +161,18 @@ fn openai_entry(entry: &Value) -> Option<DiscoveredModel> {
         json_schema_output,
         vision,
         reasoning_content,
+        prompt_caching,
+        reasoning_effort,
     })
+}
+
+/// A listed price (number or decimal string) above zero.
+fn price_is_positive(value: &Value) -> bool {
+    match value {
+        Value::Number(number) => number.as_f64().is_some_and(|price| price > 0.0),
+        Value::String(text) => text.trim().parse::<f64>().is_ok_and(|price| price > 0.0),
+        _ => false,
+    }
 }
 
 /// Parse the body of `GET {base}/models`.
@@ -214,6 +248,8 @@ pub(crate) fn parse_ollama_show(id: &str, body: &Value) -> DiscoveredModel {
         json_schema_output: None,
         vision: string_list_contains(capabilities, &["vision"]),
         reasoning_content: string_list_contains(capabilities, &["thinking"]),
+        prompt_caching: None,
+        reasoning_effort: None,
     }
 }
 

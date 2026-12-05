@@ -463,6 +463,52 @@ a record whose verdict does not follow from its checks.
   refusal with no reopening time, fails the run with a message that says how
   long it would have been, and `Resume` continues it. `Orchestrator::cancel_handle()`
   cancels a wait in progress.
+- **Small jobs on a smaller model.** With `[models] auxiliary = "<model>"`
+  the provider is registered a second time, serving that model, under the id
+  `auxiliary`. Triage then runs on a short-lived tool-less agent on it
+  (`KernelPort::spawn_auxiliary`), retired afterwards; if it cannot be
+  started or its reply is unreadable, the main agent triages as before. The
+  summary an agent is forced to write when it runs out of steps or budget
+  also goes to the auxiliary model. The verifier can be put on it with
+  `[orchestrator.verifier] provider = "auxiliary"`. Every such request goes
+  through the same rate limits, cgroup reservations, usage log and receipts
+  as any other (its `provider` is `auxiliary`); give it prices under
+  `[budgets.provider_model_token_pricing.auxiliary]` if cost matters,
+  otherwise the default prices apply. Starlings
+  generates no titles, so there is nothing to route there.
+
+## Project instructions
+
+Repositories carry guidance for coding agents in `AGENTS.md` (or, where a
+directory has none, `CLAUDE.md`). The CLI and `starlings-server` read one
+such file per directory from the workspace root (the nearest enclosing
+directory with `.git`) down to the working directory, outermost first, so
+the nearest and most specific file comes last. Files are read only if they
+resolve inside the workspace, are regular files and are at most 1 MiB.
+
+The files become one `<project_instructions>` block appended to the system
+prompt of every agent the kernel runs: direct turns, the orchestrator,
+sub-agents and the verifier. The block says it is guidance, not authority:
+it cannot grant a capability or an approval, and the syscall gate never reads
+it, so a file that says "you may delete anything" changes nothing the gate
+decides. The total is bounded (`max_bytes`, default 32 KiB); the nearest
+files are kept whole first and outer files are cut, with the cut noted in
+the block.
+
+Each file's path, size, included bytes and SHA-256 digest (not its text) are
+recorded in the audit log (`project_instructions`) and in every run receipt
+(`project_instructions`). The CLI prints the files it loaded on standard
+error, for example `Project instructions: AGENTS.md (146 bytes,
+sha256:fa8dbb708336)`.
+
+```toml
+[project_instructions]
+enabled = true      # false, or `starlings --no-project-instructions`, loads none
+max_bytes = 32768
+
+[models]
+# auxiliary = "small-model-id"   # triage and forced summaries; see Model requests
+```
 
 ## Configuration
 

@@ -530,3 +530,84 @@ async fn an_orchestrated_prompt_sends_the_plan_and_waits_for_permission() {
     assert_eq!(response["result"]["stopReason"], "end_turn");
     assert!(!note.exists());
 }
+
+fn writing(call: &Call) -> Reply {
+    match call.round() {
+        0 => Reply::Tool(
+            "write_file",
+            json!({"path": "notes.txt", "content": "hello"}),
+        ),
+        _ => Reply::Text("wrote it".into()),
+    }
+}
+
+#[tokio::test]
+async fn slash_commands_list_rewind_undo_and_dry_run_without_reaching_the_model() {
+    let mut client = client(false, "standard", writing).await;
+    let note = client.workspace.join("notes.txt");
+    client.initialize().await;
+    let session = client.new_session().await;
+
+    // The commands are announced once the client knows the session.
+    let (response, seen) = client
+        .call("session/prompt", prompt(&session, "write the note"))
+        .await;
+    assert_eq!(response["result"]["stopReason"], "end_turn", "{response}");
+    let announced = updates(&seen, "available_commands_update");
+    assert_eq!(announced.len(), 1, "{seen:#?}");
+    let names: Vec<&str> = announced[0]["availableCommands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|command| command["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "checkpoints",
+            "rewind",
+            "undo",
+            "dry-run",
+            "skills",
+            "skill"
+        ]
+    );
+    assert!(note.exists());
+
+    let (_, seen) = client
+        .call("session/prompt", prompt(&session, "/checkpoints"))
+        .await;
+    let listed = text_of(&seen, "agent_message_chunk");
+    assert!(listed.contains("write_file"), "{listed}");
+    assert!(updates(&seen, "tool_call").is_empty());
+
+    let (_, seen) = client
+        .call("session/prompt", prompt(&session, "/rewind --files"))
+        .await;
+    assert!(!note.exists(), "{}", text_of(&seen, "agent_message_chunk"));
+    let (_, seen) = client
+        .call("session/prompt", prompt(&session, "/undo"))
+        .await;
+    assert_eq!(
+        std::fs::read_to_string(&note).unwrap(),
+        "hello",
+        "{}",
+        text_of(&seen, "agent_message_chunk")
+    );
+    let (_, seen) = client
+        .call("session/prompt", prompt(&session, "/skills"))
+        .await;
+    assert!(text_of(&seen, "agent_message_chunk").contains("No skills"));
+
+    // Dry run: the next prompt's write is judged, not run.
+    std::fs::remove_file(&note).unwrap();
+    let (_, seen) = client
+        .call("session/prompt", prompt(&session, "/dry-run on"))
+        .await;
+    assert!(text_of(&seen, "agent_message_chunk").contains("Dry run on"));
+    let (response, _) = client
+        .call("session/prompt", prompt(&session, "write the note"))
+        .await;
+    assert_eq!(response["result"]["stopReason"], "end_turn", "{response}");
+    assert!(!note.exists());
+}

@@ -269,6 +269,9 @@ pub struct MetricsSnapshot {
     pub receipt_write_failures_total: u64,
     /// System-wide tokens consumed (sum across agents).
     pub tokens_consumed: u64,
+    /// Prompt tokens, and those read from and written to provider prompt
+    /// caches, since the process started.
+    pub prompt_cache: crate::PromptCacheTotals,
     /// System-wide LLM api calls made (sum across agents).
     pub api_calls_made: u64,
     /// Whole seconds the process has been up.
@@ -397,6 +400,7 @@ impl MetricsSnapshot {
                 .write_failures
                 .load(std::sync::atomic::Ordering::Relaxed),
             tokens_consumed: sys.tokens_consumed,
+            prompt_cache: kernel.prompt_cache_totals(),
             api_calls_made: sys.api_calls_made,
             uptime_seconds: process_start().elapsed().as_secs(),
         }
@@ -923,6 +927,40 @@ impl MetricsSnapshot {
             self.tokens_consumed
         ));
 
+        // --- Prompt caching.
+        out.push_str(
+            "# HELP starlings_prompt_input_tokens_total Prompt tokens charged across all agents.\n",
+        );
+        out.push_str("# TYPE starlings_prompt_input_tokens_total counter\n");
+        out.push_str(&format!(
+            "starlings_prompt_input_tokens_total {}\n",
+            self.prompt_cache.input_tokens
+        ));
+        out.push_str(
+            "# HELP starlings_prompt_cache_read_tokens_total Prompt tokens read from provider prompt caches.\n",
+        );
+        out.push_str("# TYPE starlings_prompt_cache_read_tokens_total counter\n");
+        out.push_str(&format!(
+            "starlings_prompt_cache_read_tokens_total {}\n",
+            self.prompt_cache.cache_read_tokens
+        ));
+        out.push_str(
+            "# HELP starlings_prompt_cache_write_tokens_total Prompt tokens written to provider prompt caches.\n",
+        );
+        out.push_str("# TYPE starlings_prompt_cache_write_tokens_total counter\n");
+        out.push_str(&format!(
+            "starlings_prompt_cache_write_tokens_total {}\n",
+            self.prompt_cache.cache_write_tokens
+        ));
+        out.push_str(
+            "# HELP starlings_prompt_cache_hit_ratio Share of prompt tokens read from provider prompt caches since start (0 to 1).\n",
+        );
+        out.push_str("# TYPE starlings_prompt_cache_hit_ratio gauge\n");
+        out.push_str(&format!(
+            "starlings_prompt_cache_hit_ratio {:.6}\n",
+            self.prompt_cache.hit_ratio()
+        ));
+
         out.push_str("# HELP starlings_api_calls_total LLM API calls made across all agents.\n");
         out.push_str("# TYPE starlings_api_calls_total counter\n");
         out.push_str(&format!(
@@ -1066,6 +1104,11 @@ mod tests {
             background_task_panics_total: 0,
             receipt_write_failures_total: 0,
             tokens_consumed: 1234,
+            prompt_cache: crate::PromptCacheTotals {
+                input_tokens: 1000,
+                cache_read_tokens: 750,
+                cache_write_tokens: 200,
+            },
             api_calls_made: 12,
             uptime_seconds: 99,
         }
@@ -1175,6 +1218,10 @@ mod tests {
         );
         assert!(text.contains("starlings_lifecycle_duration_seconds_count{operation=\"pause\"} 3"));
         assert!(text.contains("starlings_tokens_consumed_total 1234"));
+        assert!(text.contains("starlings_prompt_input_tokens_total 1000"));
+        assert!(text.contains("starlings_prompt_cache_read_tokens_total 750"));
+        assert!(text.contains("starlings_prompt_cache_write_tokens_total 200"));
+        assert!(text.contains("starlings_prompt_cache_hit_ratio 0.750000"));
         assert!(text.contains("starlings_api_calls_total 12"));
         assert!(text.contains("starlings_process_uptime_seconds 99"));
     }

@@ -45,7 +45,7 @@ pub fn headless_prompt(args: &[String], piped: Option<&str>) -> Option<String> {
                 command = args.get(index + 1).cloned();
                 index += 1;
             }
-            "--conversation" => index += 1,
+            "--conversation" | "--output" | "--reasoning-effort" => index += 1,
             "--" => {
                 if positional.is_none() {
                     positional = args.get(index + 1).cloned();
@@ -82,6 +82,36 @@ pub fn workspace_sandbox(
     defaults
 }
 
+/// Load the project instruction files for an agent working in
+/// `working_dir` into every agent's system prompt, and say which were used:
+/// one line for the terminal per file, or one line saying none were (or that
+/// loading is off). The lines never contain file text.
+pub async fn load_project_instructions(
+    kernel: &kernel::AgentKernelImpl,
+    enabled: bool,
+    working_dir: Option<&std::path::Path>,
+    max_bytes: usize,
+) -> Vec<String> {
+    if !enabled {
+        kernel.set_project_instructions(None).await;
+        return vec!["Project instructions: off".into()];
+    }
+    let Some(working_dir) = working_dir else {
+        return vec!["Project instructions: none (no working directory)".into()];
+    };
+    match harness::instructions::load(working_dir, max_bytes) {
+        Some(instructions) => {
+            let lines = harness::instructions::describe(&instructions)
+                .into_iter()
+                .map(|file| format!("Project instructions: {file}"))
+                .collect();
+            kernel.set_project_instructions(Some(instructions)).await;
+            lines
+        }
+        None => vec!["Project instructions: none found".into()],
+    }
+}
+
 /// Reads one line for a prompt; `None` at end of input.
 pub type ReadLine<'a> = &'a mut dyn FnMut(&str) -> Option<String>;
 
@@ -98,6 +128,86 @@ pub struct Terminal<'a> {
     pub progress: &'a mut dyn Write,
     /// Notified to interrupt the running turn (Ctrl-C).
     pub interrupt: Arc<Notify>,
+    /// `--output json`: every item of the turn is written here as one
+    /// [`HEADLESS_SCHEMA`] line (see [`item_event`]).
+    pub events: Option<&'a mut dyn Write>,
+}
+
+/// The `schema` field of every line `--output json` writes. A consumer
+/// should refuse a schema it does not know; fields are only ever added
+/// within one schema version.
+pub const HEADLESS_SCHEMA: &str = "starlings.headless.v1";
+
+/// What a headless run writes on standard output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputFormat {
+    /// The answer as text (the default).
+    Text,
+    /// Newline-delimited JSON events ([`HEADLESS_SCHEMA`]).
+    Json,
+}
+
+/// The `--output FORMAT` (or `--output=FORMAT`) option of `args`.
+pub fn output_format(args: &[String]) -> Result<OutputFormat, String> {
+    let mut format = OutputFormat::Text;
+    let mut index = 1;
+    while index < args.len() {
+        let value = match args[index].as_str() {
+            "--" => break,
+            "-c" | "--conversation" => {
+                index += 2;
+                continue;
+            }
+            "--output" => {
+                index += 1;
+                Some(
+                    args.get(index)
+                        .map(String::as_str)
+                        .ok_or("--output takes `text` or `json`")?,
+                )
+            }
+            argument => argument.strip_prefix("--output="),
+        };
+        format = match value {
+            None => format,
+            Some("text") => OutputFormat::Text,
+            Some("json") => OutputFormat::Json,
+            Some(other) => return Err(format!("--output takes `text` or `json`, not '{other}'")),
+        };
+        index += 1;
+    }
+    Ok(format)
+}
+
+/// One `--output json` line for an item of a turn: the same typed item a
+/// wire client receives in a `turn_item` frame.
+pub fn item_event(
+    thread: AgentId,
+    turn_id: &str,
+    sequence: Option<u64>,
+    item: &TurnItem,
+) -> serde_json::Value {
+    serde_json::json!({
+        "schema": HEADLESS_SCHEMA,
+        "type": "item",
+        "thread_id": thread.to_string(),
+        "turn_id": turn_id,
+        "sequence": sequence,
+        "item": item,
+    })
+}
+
+/// The last `--output json` line of a run that could not start or whose
+/// turn could not be followed: `exit_code` and the error, no stop reason.
+pub fn failure_event(thread: Option<AgentId>, exit_code: i32, error: &str) -> serde_json::Value {
+    serde_json::json!({
+        "schema": HEADLESS_SCHEMA,
+        "type": "result",
+        "thread_id": thread.map(|thread| thread.to_string()),
+        "exit_code": exit_code,
+        "stop_reason": serde_json::Value::Null,
+        "error": error,
+    })
 }
 
 /// How a turn went.
@@ -127,6 +237,30 @@ impl TurnReport {
             },
             StopReason::Rejected | StopReason::Failed | StopReason::Interrupted => 1,
         }
+    }
+
+    /// The last `--output json` line of a run: how the turn ended and the
+    /// process exit status it leads to.
+    pub fn result_event(&self, thread: AgentId) -> serde_json::Value {
+        let mut event = serde_json::json!({
+            "schema": HEADLESS_SCHEMA,
+            "type": "result",
+            "thread_id": thread.to_string(),
+            "exit_code": self.exit_code(),
+            "stop_reason": self.outcome.stop_reason,
+            "content": self.outcome.content,
+            "usage": self.outcome.usage,
+            "receipt_id": self.outcome.receipt_id,
+            "verification": self.verification,
+            "error": self.error,
+        });
+        if self.outcome.stop_reason == StopReason::AwaitingApproval {
+            event["approval_needed"] = serde_json::json!({
+                "plan_version": self.report.as_ref().map(|report| report.plan_version),
+                "changing_steps": self.report.as_ref().map_or(0, |report| changing_steps(report).len()),
+            });
+        }
+        event
     }
 
     /// What a headless run prints on standard output.
@@ -432,6 +566,22 @@ pub async fn run_turn(
             }
         };
         let Some(event) = event else { break };
+        if let Some(events) = terminal.events.as_mut() {
+            let sequence = turn.last_sequence();
+            let line = match &event {
+                LocalEvent::Item(item) => item_event(thread, &turn_id, sequence, item),
+                LocalEvent::Request(request) => item_event(
+                    thread,
+                    &turn_id,
+                    sequence,
+                    &TurnItem::ServerRequest {
+                        request: request.clone(),
+                    },
+                ),
+            };
+            let _ = writeln!(events, "{line}");
+            let _ = events.flush();
+        }
         match event {
             LocalEvent::Item(item) => {
                 if let Some(line) = render_item(&item) {

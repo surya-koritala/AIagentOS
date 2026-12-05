@@ -1696,7 +1696,18 @@ impl AgentKernelImpl {
         )?);
         let (event_tx, _) = broadcast::channel(256);
         let permission_manager = Arc::new(PermissionManager::new());
-        let sandbox_manager = Arc::new(SandboxManagerImpl::new());
+        // Each store reconciles only its own managed-workspace directory,
+        // named after the store identity. In-memory stores get a
+        // per-instance directory that is removed with the kernel.
+        let sandbox_manager = Arc::new(
+            match context_manager
+                .workspace_store_name()
+                .map_err(KernelError::Context)?
+            {
+                Some(name) => SandboxManagerImpl::with_store_name(name, false),
+                None => SandboxManagerImpl::new(),
+            },
+        );
         let resource_broker = Arc::new(ResourceBrokerImpl::new(
             permission_manager.clone(),
             sandbox_manager.clone(),
@@ -2939,8 +2950,8 @@ impl AgentKernelImpl {
         self.sandbox_manager
             .reconcile_managed_workspaces(&active_managed_workspaces)
             .map_err(KernelError::Sandbox)?;
-        // Workspaces recorded under the legacy shared root are not swept, so
-        // reclaim the ones whose agents are no longer live explicitly.
+        // Workspaces recorded under a previous (possibly shared) root are not
+        // swept, so reclaim the ones whose agents are no longer live explicitly.
         let retired_managed_workspaces = persisted
             .iter()
             .filter_map(|record| record.sandbox_config_json.as_deref())
@@ -2966,7 +2977,7 @@ impl AgentKernelImpl {
                 .sandbox_config_json
                 .as_deref()
                 .and_then(|s| serde_json::from_str::<SandboxConfig>(s).ok())
-                .unwrap_or_else(SandboxManagerImpl::default_config);
+                .unwrap_or_else(|| self.sandbox_manager.default_config());
             let config = AgentConfig {
                 name: p.name.clone(),
                 task: p.task.clone(),
@@ -3035,7 +3046,7 @@ impl AgentKernelImpl {
             };
             let sandbox_result = if self.sandbox_manager.is_managed_workspace(&sandbox_config) {
                 self.sandbox_manager
-                    .create_managed_sandbox(p.id, &sandbox_config)
+                    .restore_managed_sandbox(p.id, &sandbox_config)
             } else {
                 self.sandbox_manager.create_sandbox(p.id, &sandbox_config)
             };

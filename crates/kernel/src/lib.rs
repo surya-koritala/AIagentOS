@@ -1547,6 +1547,13 @@ impl AgentKernelImpl {
         config.storage_encryption.validate().map_err(|error| {
             KernelError::Policy(format!("invalid storage-encryption configuration: {error}"))
         })?;
+        crate::web::resolve_search_config(
+            config.web_search.as_ref(),
+            config.web_search_url.as_deref(),
+        )
+        .map_err(|error| {
+            KernelError::Policy(format!("invalid web search configuration: {error}"))
+        })?;
         Ok(())
     }
 
@@ -1563,7 +1570,13 @@ impl AgentKernelImpl {
         storage_lease: crate::storage::StorageLease,
     ) -> Result<Self, KernelError> {
         set_max_browse_chars(config.max_browse_chars);
-        let web_search_url = config.web_search_url.clone();
+        let web_search = crate::web::resolve_search_config(
+            config.web_search.as_ref(),
+            config.web_search_url.as_deref(),
+        )
+        .map_err(|error| {
+            KernelError::Policy(format!("invalid web search configuration: {error}"))
+        })?;
         let db_path = crate::storage::resolve_database_path(&config.data_dir);
         let embedding = config
             .embeddings
@@ -1680,10 +1693,7 @@ impl AgentKernelImpl {
         // restart restores the full registry (and re-arms enforcement).
         kernel.rehydrate_agents_blocking();
         kernel.restore_service_runtime_from_store()?;
-        kernel
-            .resource_broker
-            .web_config()
-            .set_search_url(web_search_url);
+        kernel.resource_broker.web_config().set_search(web_search);
         kernel.configure_browser(config.browser.clone());
         kernel.configure_desktop(config.desktop.clone());
         kernel.set_prompt_caching(config.provider.prompt_caching);

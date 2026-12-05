@@ -9,25 +9,24 @@ permissions:
 
 jobs:
   probe:
-    name: Probe ${{ matrix.runner }}
+    name: Sandbox probe ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
-        runner:
-          - blacksmith-4vcpu-ubuntu-2404
-          - blacksmith-4vcpu-ubuntu-2404-arm
-          - blacksmith-4vcpu-windows-2025
-          - blacksmith-6vcpu-macos-15
-          - nscloud-ubuntu-24.04-amd64-4x16
-          - nscloud-ubuntu-24.04-arm64-4x16
-          - nscloud-windows-2022-amd64-4x8
-          - nscloud-macos-sequoia-arm64-6x14
+        runner: [nscloud-ubuntu-24.04-amd64-4x16, ubuntu-latest]
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
-      - name: Describe the machine
+      - name: Describe user namespaces and bubblewrap
         shell: bash
         run: |
-          uname -a
-          echo "cpus: $(getconf _NPROCESSORS_ONLN 2>/dev/null || echo "$NUMBER_OF_PROCESSORS")"
-          echo "runner: $RUNNER_NAME / $RUNNER_OS / $RUNNER_ARCH"
+          set -x
+          uname -a; id; cat /etc/os-release | head -3
+          cat /proc/sys/kernel/unprivileged_userns_clone 2>&1 || true
+          cat /proc/sys/user/max_user_namespaces 2>&1 || true
+          sysctl kernel.apparmor_restrict_unprivileged_userns 2>&1 || true
+          which bwrap || sudo apt-get install -y bubblewrap >/dev/null 2>&1; which bwrap; bwrap --version || true
+          bwrap --ro-bind / / --dev /dev --proc /proc --unshare-all --die-with-parent sh -c 'echo bwrap-inner-ok' || echo "bwrap failed: $?"
+          unshare -Ur true && echo unshare-ok || echo "unshare failed"
+          echo "DBUS_SESSION_BUS_ADDRESS=${DBUS_SESSION_BUS_ADDRESS:-unset}"; echo "XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-unset}"
+          ls -la /run/user 2>&1 || true

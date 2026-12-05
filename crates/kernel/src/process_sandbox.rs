@@ -439,7 +439,10 @@ impl ProcessLimits {
 }
 
 #[cfg(target_os = "linux")]
-pub use launcher::{availability, execute, execute_with_input, forwarder_path, spawn_service, LaunchInput, LaunchSpec, NetworkBinding};
+pub use launcher::{
+    availability, execute, execute_with_input, forwarder_path, spawn_service, LaunchInput,
+    LaunchSpec, NetworkBinding,
+};
 
 #[cfg(target_os = "linux")]
 mod launcher {
@@ -942,12 +945,7 @@ mod launcher {
             mut command,
             _seccomp,
             _protected,
-        } = prepare_launch(
-            &spec,
-            &[],
-            input.stdin.is_some(),
-            input.workspace_read_only,
-        )?;
+        } = prepare_launch(&spec, &[], input.stdin.is_some(), input.workspace_read_only)?;
         let mut child = command
             .spawn()
             .map_err(|error| format!("failed to start process sandbox: {error}"))?;

@@ -414,6 +414,31 @@ pub enum SessionUpdate {
         /// The steps.
         entries: Vec<PlanEntry>,
     },
+    /// The slash commands the agent understands in a prompt.
+    #[serde(rename_all = "camelCase")]
+    AvailableCommandsUpdate {
+        /// The commands.
+        available_commands: Vec<AvailableCommand>,
+    },
+}
+
+/// One slash command offered to the client.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct AvailableCommand {
+    /// Name, without the slash.
+    pub name: String,
+    /// What it does.
+    pub description: String,
+    /// What may follow the name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input: Option<AvailableCommandInput>,
+}
+
+/// The free text a command takes.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct AvailableCommandInput {
+    /// Shown while the user types the argument.
+    pub hint: String,
 }
 
 /// Category of a tool call.

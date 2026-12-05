@@ -107,6 +107,7 @@ const REQUIRED_TABLES: &[&str] = &[
     "cluster_raft_snapshot",
     "deletion_receipts",
     "run_receipts",
+    "receipt_signing_keys",
     "approval_rules",
 ];
 

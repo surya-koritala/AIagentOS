@@ -558,6 +558,11 @@ pub const DURABLE_DATA_CATALOG: &[DurableDataClassification] = &[
         deletion: "erase with agent or tenant",
     },
     DurableDataClassification {
+        table: "receipt_signing_keys",
+        owner: "system",
+        deletion: "retain",
+    },
+    DurableDataClassification {
         table: "approval_rules",
         owner: "agent+tenant; creator is a pseudonymous digest",
         deletion: "erase with agent or tenant; never restored after a restart",
@@ -9418,7 +9423,10 @@ mod tests {
                 "stub",
                 "stub",
                 &sample_generation_checkpoint(agent),
-                std::time::Duration::from_secs(60),
+                // Opening the store prunes expired checkpoints, so a short TTL
+                // would make the crash-step fingerprints depend on how long the
+                // child processes take (slow Windows runners crossed 60 s).
+                std::time::Duration::from_secs(7 * 24 * 60 * 60),
             )
             .unwrap();
 
@@ -11511,6 +11519,56 @@ mod tests {
             crate::schema::CURRENT_SCHEMA_VERSION,
             "idempotent reopen must not duplicate migration entries"
         );
+        crate::schema::verify(&connection).unwrap();
+    }
+
+    /// A store written at version 14 (receipt signing keys, no session
+    /// approval rules) upgrades forward to 15 in place: the new table is
+    /// created, existing rows are kept, and the transition is recorded once.
+    #[test]
+    fn schema_v14_store_upgrades_to_session_approval_rules() {
+        let database = QuotaTestDatabase::new("schema-v14-to-v15");
+        let agent = uuid::Uuid::new_v4();
+        {
+            let manager = SqliteContextManager::new(&database.path).unwrap();
+            manager.kv_put(agent, "kept", "across the upgrade").unwrap();
+            let connection = manager.conn.lock().unwrap();
+            connection
+                .execute_batch(
+                    "DROP TABLE approval_rules;
+                     DELETE FROM schema_migrations WHERE version = 15;
+                     PRAGMA user_version = 14;",
+                )
+                .unwrap();
+        }
+        let manager = SqliteContextManager::new(&database.path).unwrap();
+        assert_eq!(
+            manager.kv_get(agent, "kept").unwrap().as_deref(),
+            Some("across the upgrade")
+        );
+        let connection = manager.conn.lock().unwrap();
+        let version: i64 = connection
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        let migration: String = connection
+            .query_row(
+                "SELECT name FROM schema_migrations WHERE version = 15",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let tables: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table'
+                   AND name IN ('approval_rules', 'receipt_signing_keys')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(version, 15);
+        assert_eq!(version, crate::schema::CURRENT_SCHEMA_VERSION);
+        assert_eq!(migration, "add-session-approval-rules");
+        assert_eq!(tables, 2);
         crate::schema::verify(&connection).unwrap();
     }
 

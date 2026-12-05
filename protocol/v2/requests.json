@@ -766,6 +766,7 @@
   },
   {
     "client": {},
+    "dry_run": true,
     "input": "fixture",
     "mode": "direct",
     "op": "turn_start",
@@ -817,6 +818,41 @@
   {
     "op": "approval_rule_revoke",
     "rule_id": "fixture",
+    "thread_id": "00000000-0000-0000-0000-000000000001"
+  },
+  {
+    "op": "thread_checkpoints_list",
+    "thread_id": "00000000-0000-0000-0000-000000000001"
+  },
+  {
+    "force": true,
+    "op": "thread_rewind",
+    "preview": true,
+    "scope": "both",
+    "thread_id": "00000000-0000-0000-0000-000000000001",
+    "to": null
+  },
+  {
+    "force": true,
+    "op": "thread_undo",
+    "preview": true,
+    "thread_id": "00000000-0000-0000-0000-000000000001"
+  },
+  {
+    "arguments": {},
+    "op": "thread_dry_run_tool",
+    "thread_id": "00000000-0000-0000-0000-000000000001",
+    "tool": "fixture"
+  },
+  {
+    "op": "thread_skills_list",
+    "thread_id": "00000000-0000-0000-0000-000000000001"
+  },
+  {
+    "enabled": true,
+    "name": "fixture",
+    "op": "thread_skill_set",
+    "scope": null,
     "thread_id": "00000000-0000-0000-0000-000000000001"
   }
 ]

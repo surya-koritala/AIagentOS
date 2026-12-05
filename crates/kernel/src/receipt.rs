@@ -148,6 +148,10 @@ fn default_executed() -> bool {
     true
 }
 
+fn is_zero_u64(value: &u64) -> bool {
+    *value == 0
+}
+
 fn default_mode() -> String {
     RECEIPT_MODE_NORMAL.to_string()
 }
@@ -179,8 +183,11 @@ pub struct ReceiptUsage {
     pub input_tokens: u64,
     /// Completion tokens.
     pub output_tokens: u64,
-    /// Cached prompt tokens.
+    /// Prompt tokens read from the provider's prompt cache.
     pub cached_tokens: u64,
+    /// Prompt tokens written to the provider's prompt cache.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub cache_write_tokens: u64,
     /// Total tokens charged to the turn.
     pub total_tokens: u64,
     /// Provider requests made.
@@ -283,6 +290,10 @@ pub struct RunReceipt {
     pub previous_receipt_hash: Option<String>,
     /// Redacted previews; present only in `include_content` mode.
     pub content: Option<ReceiptContent>,
+    /// Project instruction files in the system prompt, outermost first, with
+    /// their digests. Empty when none were loaded.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub project_instructions: Vec<crate::execution::ProjectInstructionFile>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -374,6 +385,23 @@ impl TrustedReceiptKey {
     }
 }
 
+/// A key recorded as having signed receipts in this database. Rotating the
+/// key (a new `[receipts] signing_key_path`, or a new external backend) adds
+/// a record; old records stay so receipts signed before the rotation still
+/// verify.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReceiptKeyRecord {
+    /// The public key and its id.
+    pub key: TrustedReceiptKey,
+    /// Where the key was held (`file`, `data_dir`, `memory`, or an external
+    /// backend's description).
+    pub source: String,
+    /// When the kernel first signed with this key (RFC 3339).
+    pub first_active_at: String,
+    /// When a kernel last started signing with this key (RFC 3339).
+    pub last_active_at: String,
+}
+
 /// A receipt whose canonical form and signature were checked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedReceipt {
@@ -397,11 +425,65 @@ pub struct SignedReceipt {
     pub receipt_hash: String,
 }
 
+/// Where a receipt signature is made.
+///
+/// The kernel signs with a local Ed25519 key by default (a file in the data
+/// directory, or a file mounted from a secret store with
+/// `[receipts] signing_key_path`). An embedder that keeps the private key in
+/// an external key-management service implements this trait and installs it
+/// with [`AgentKernelImpl::set_receipt_signer`](crate::AgentKernelImpl::set_receipt_signer):
+/// the private key then never enters the process.
+///
+/// Requirements on an implementation:
+///
+/// - the key is Ed25519; [`public_key`](Self::public_key) returns the raw
+///   32-byte public key, and [`sign`](Self::sign) returns the raw 64-byte
+///   signature of exactly the bytes given (the message is already
+///   domain-separated and must not be hashed or wrapped again);
+/// - `sign` is called on the turn's path while a receipt is written, so it
+///   should answer within a few hundred milliseconds; an error is counted as
+///   a receipt write failure and the turn result is still returned;
+/// - the backend never returns key material other than the public key.
+///
+/// [`ReceiptSigner::from_backend`] checks one signature against the public
+/// key before the backend is used, so a misconfigured service fails at
+/// start-up instead of producing receipts nobody can verify.
+pub trait ReceiptKeyBackend: Send + Sync {
+    /// The raw 32-byte Ed25519 public key.
+    fn public_key(&self) -> Vec<u8>;
+    /// The raw 64-byte Ed25519 signature of `message`.
+    fn sign(&self, message: &[u8]) -> Result<Vec<u8>, ReceiptError>;
+    /// A short, non-secret description of where the key lives, recorded in
+    /// the key history (for example `file`, `data_dir` or `kms:<key name>`).
+    fn source(&self) -> String;
+}
+
+/// An Ed25519 key held in this process.
+struct LocalEd25519Key {
+    key_pair: signature::Ed25519KeyPair,
+    source: String,
+}
+
+impl ReceiptKeyBackend for LocalEd25519Key {
+    fn public_key(&self) -> Vec<u8> {
+        self.key_pair.public_key().as_ref().to_vec()
+    }
+
+    fn sign(&self, message: &[u8]) -> Result<Vec<u8>, ReceiptError> {
+        Ok(self.key_pair.sign(message).as_ref().to_vec())
+    }
+
+    fn source(&self) -> String {
+        self.source.clone()
+    }
+}
+
 /// The installation's Ed25519 receipt-signing identity. Secret key bytes are
 /// never serialised by this type.
 pub struct ReceiptSigner {
     key_id: String,
-    key_pair: signature::Ed25519KeyPair,
+    public_key: Vec<u8>,
+    backend: Arc<dyn ReceiptKeyBackend>,
 }
 
 impl std::fmt::Debug for ReceiptSigner {
@@ -409,6 +491,7 @@ impl std::fmt::Debug for ReceiptSigner {
         formatter
             .debug_struct("ReceiptSigner")
             .field("key_id", &self.key_id)
+            .field("source", &self.backend.source())
             .finish_non_exhaustive()
     }
 }
@@ -416,19 +499,96 @@ impl std::fmt::Debug for ReceiptSigner {
 impl ReceiptSigner {
     /// Import an Ed25519 PKCS#8 document.
     pub fn from_pkcs8(pkcs8: &[u8]) -> Result<Self, ReceiptError> {
+        Self::from_pkcs8_with_source(pkcs8, "memory")
+    }
+
+    fn from_pkcs8_with_source(pkcs8: &[u8], source: &str) -> Result<Self, ReceiptError> {
         let key_pair = signature::Ed25519KeyPair::from_pkcs8(pkcs8)
             .map_err(|_| ReceiptError::Key("signing key is not valid Ed25519 PKCS#8".into()))?;
+        let public_key = key_pair.public_key().as_ref().to_vec();
         Ok(Self {
-            key_id: key_id_for(key_pair.public_key().as_ref()),
-            key_pair,
+            key_id: key_id_for(&public_key),
+            public_key,
+            backend: Arc::new(LocalEd25519Key {
+                key_pair,
+                source: source.to_string(),
+            }),
+        })
+    }
+
+    /// Use an external signing backend (see [`ReceiptKeyBackend`]). One
+    /// probe signature is made and checked against the backend's public key;
+    /// a backend whose signatures do not verify is refused.
+    pub fn from_backend(backend: Arc<dyn ReceiptKeyBackend>) -> Result<Self, ReceiptError> {
+        let public_key = backend.public_key();
+        let trusted = TrustedReceiptKey::from_public_key(&public_key)?;
+        let probe = signing_message(
+            b"Starlings receipt key probe v1\0",
+            trusted.key_id(),
+            b"probe",
+        );
+        let signature = backend.sign(&probe)?;
+        signature::UnparsedPublicKey::new(&signature::ED25519, &public_key)
+            .verify(&probe, &signature)
+            .map_err(|_| {
+                ReceiptError::Key(format!(
+                    "receipt signing backend {} returned a signature its public key does not verify",
+                    backend.source()
+                ))
+            })?;
+        Ok(Self {
+            key_id: trusted.key_id,
+            public_key,
+            backend,
         })
     }
 
     /// Generate a key and return the signer with its secret PKCS#8 bytes.
     pub fn generate() -> Result<(Self, Vec<u8>), ReceiptError> {
-        let pkcs8 = signature::Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new())
-            .map_err(|_| ReceiptError::Key("Ed25519 key generation failed".into()))?;
-        Ok((Self::from_pkcs8(pkcs8.as_ref())?, pkcs8.as_ref().to_vec()))
+        let pkcs8 = Self::generate_pkcs8()?;
+        Ok((Self::from_pkcs8(&pkcs8)?, pkcs8))
+    }
+
+    /// A new Ed25519 PKCS#8 document, for `starlingsctl receipt keygen`.
+    pub fn generate_pkcs8() -> Result<Vec<u8>, ReceiptError> {
+        signature::Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new())
+            .map(|pkcs8| pkcs8.as_ref().to_vec())
+            .map_err(|_| ReceiptError::Key("Ed25519 key generation failed".into()))
+    }
+
+    /// Create `path` as a new owner-only file holding `pkcs8`, in the form
+    /// [`ReceiptSigner::load_from_file`] accepts: mode 0600 and no symlink
+    /// followed on Unix, a protected owner-only DACL on Windows. Refuses to
+    /// replace an existing file.
+    pub fn write_new_key_file(path: &Path, pkcs8: &[u8]) -> Result<(), ReceiptError> {
+        use std::io::Write;
+        let failed = |error: std::io::Error| {
+            ReceiptError::Key(format!(
+                "failed to create receipt signing key {}: {error}",
+                path.display()
+            ))
+        };
+        #[cfg(unix)]
+        let mut file = {
+            use std::os::unix::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
+                .open(path)
+                .map_err(failed)?
+        };
+        #[cfg(windows)]
+        let mut file = crate::windows_private_fs::create_new_file(path).map_err(failed)?;
+        #[cfg(not(any(unix, windows)))]
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .map_err(failed)?;
+        file.write_all(pkcs8).map_err(failed)?;
+        file.sync_all().map_err(failed)
     }
 
     /// Load the installation key from `data_dir`, creating it on first use.
@@ -446,15 +606,37 @@ impl ReceiptSigner {
             .map_err(|error| ReceiptError::Key(error.to_string()))
         };
         if path.symlink_metadata().is_ok() {
-            return Self::from_pkcs8(&read()?);
+            return Self::from_pkcs8_with_source(&read()?, "data_dir");
         }
-        let (signer, pkcs8) = Self::generate()?;
+        let pkcs8 = Self::generate_pkcs8()?;
+        let signer = Self::from_pkcs8_with_source(&pkcs8, "data_dir")?;
         match crate::storage::write_new_owner_only_file(&path, &pkcs8, "receipt signing key") {
             Ok(()) => Ok(signer),
             // Another process won the creation race: use its key.
-            Err(_) if path.symlink_metadata().is_ok() => Self::from_pkcs8(&read()?),
+            Err(_) if path.symlink_metadata().is_ok() => {
+                Self::from_pkcs8_with_source(&read()?, "data_dir")
+            }
             Err(error) => Err(ReceiptError::Key(error.to_string())),
         }
+    }
+
+    /// Load the signing key from an operator-provided file, typically a
+    /// secret mounted read-only outside the data directory
+    /// (`[receipts] signing_key_path`). The file must be an Ed25519 PKCS#8
+    /// document (`starlingsctl receipt keygen` writes one), a regular file and
+    /// not a symbolic link. On Unix it must not be readable or writable by
+    /// other users and not writable by the group; `0400`, `0440`, `0600` and
+    /// `0640` are accepted, so a secret mounted for a group works. The file is
+    /// never created or changed.
+    pub fn load_from_file(path: &Path) -> Result<Self, ReceiptError> {
+        let pkcs8 = read_secret_key_file(path)?;
+        Self::from_pkcs8_with_source(&pkcs8, "file")
+    }
+
+    /// A short description of where the key lives (`file`, `data_dir`,
+    /// `memory`, or the external backend's own description).
+    pub fn source(&self) -> String {
+        self.backend.source()
     }
 
     /// Key id: the lowercase hex SHA-256 of the public key.
@@ -466,13 +648,21 @@ impl ReceiptSigner {
     pub fn public_key(&self) -> TrustedReceiptKey {
         TrustedReceiptKey {
             key_id: self.key_id.clone(),
-            public_key: self.key_pair.public_key().as_ref().to_vec(),
+            public_key: self.public_key.clone(),
         }
     }
 
     /// Sign an already domain-separated message with the installation key.
-    pub(crate) fn sign_message(&self, message: &[u8]) -> signature::Signature {
-        self.key_pair.sign(message)
+    pub(crate) fn sign_message(&self, message: &[u8]) -> Result<Vec<u8>, ReceiptError> {
+        let signature = self.backend.sign(message)?;
+        if signature.len() != 64 {
+            return Err(ReceiptError::Key(format!(
+                "receipt signing backend {} returned a {}-byte signature",
+                self.backend.source(),
+                signature.len()
+            )));
+        }
+        Ok(signature)
     }
 
     /// Sign a receipt under [`RECEIPT_SIGNING_DOMAIN`].
@@ -493,9 +683,9 @@ impl ReceiptSigner {
             format: RECEIPT_FORMAT.into(),
             algorithm: RECEIPT_SIGNATURE_ALGORITHM.into(),
             key_id: self.key_id.clone(),
-            public_key_hex: hex_encode(self.key_pair.public_key().as_ref()),
+            public_key_hex: hex_encode(&self.public_key),
             receipt: body,
-            signature_hex: hex_encode(self.key_pair.sign(&message).as_ref()),
+            signature_hex: hex_encode(&self.sign_message(&message)?),
         };
         let bytes = canonical_json(
             &serde_json::to_value(&envelope)
@@ -506,6 +696,68 @@ impl ReceiptSigner {
             receipt_hash: receipt_hash(&bytes),
             bytes,
         })
+    }
+}
+
+/// Read a mounted secret key file: a regular, non-symlink file of at most
+/// [`MAX_KEY_BYTES`], not accessible to other users and not group-writable.
+fn read_secret_key_file(path: &Path) -> Result<Vec<u8>, ReceiptError> {
+    let key_error = |message: String| ReceiptError::Key(message);
+    #[cfg(unix)]
+    {
+        use std::io::Read;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
+            .open(path)
+            .map_err(|error| {
+                key_error(format!(
+                    "failed to open receipt signing key {} as a regular non-symlink file: {error}",
+                    path.display()
+                ))
+            })?;
+        let metadata = file.metadata().map_err(|error| {
+            key_error(format!(
+                "failed to inspect receipt signing key {}: {error}",
+                path.display()
+            ))
+        })?;
+        if !metadata.is_file() {
+            return Err(key_error(format!(
+                "receipt signing key {} must be a regular file",
+                path.display()
+            )));
+        }
+        let mode = metadata.permissions().mode();
+        if mode & 0o007 != 0 || mode & 0o020 != 0 {
+            return Err(key_error(format!(
+                "receipt signing key {} has mode {:o}: it must not be accessible to other users or writable by the group (use 0400 or 0440)",
+                path.display(),
+                mode & 0o777
+            )));
+        }
+        if metadata.len() == 0 || metadata.len() > MAX_KEY_BYTES {
+            return Err(key_error(format!(
+                "receipt signing key {} must be between 1 and {MAX_KEY_BYTES} bytes",
+                path.display()
+            )));
+        }
+        let mut bytes = Vec::with_capacity(metadata.len() as usize);
+        file.take(MAX_KEY_BYTES)
+            .read_to_end(&mut bytes)
+            .map_err(|error| {
+                key_error(format!(
+                    "failed to read receipt signing key {}: {error}",
+                    path.display()
+                ))
+            })?;
+        Ok(bytes)
+    }
+    #[cfg(not(unix))]
+    {
+        crate::storage::read_bounded_regular_file(path, "receipt signing key", MAX_KEY_BYTES, true)
+            .map_err(|error| key_error(error.to_string()))
     }
 }
 
@@ -1321,6 +1573,7 @@ impl<'a> TurnAudit<'a> {
                 input_tokens: u64::from(output.usage.input_tokens),
                 output_tokens: u64::from(output.usage.output_tokens),
                 cached_tokens: u64::from(output.usage.cached_tokens),
+                cache_write_tokens: u64::from(output.usage.cache_write_tokens),
                 total_tokens: u64::from(output.tokens_used),
                 llm_requests: u64::from(output.usage.llm_requests),
                 retries: u64::from(output.usage.retries),
@@ -1384,6 +1637,10 @@ impl<'a> TurnAudit<'a> {
             sequence: 0,
             previous_receipt_hash: None,
             content,
+            project_instructions: kernel
+                .project_instructions()
+                .map(|instructions| instructions.files.clone())
+                .unwrap_or_default(),
         };
         let stored = kernel.sign_and_store_receipt(self.agent_id, &mut receipt);
         if let Err(error) = &stored {
@@ -1416,14 +1673,69 @@ impl crate::AgentKernelImpl {
         self.turn_audit
             .signer
             .get_or_init(|| {
-                match self.context_manager.database_directory() {
+                let signer = match self.context_manager.database_directory() {
                     Some(directory) => ReceiptSigner::load_or_create(&directory),
                     // In-memory kernel: an ephemeral key for this process.
                     None => ReceiptSigner::generate().map(|(signer, _)| signer),
-                }
-                .map(Arc::new)
+                }?;
+                self.record_receipt_key(&signer);
+                Ok(Arc::new(signer))
             })
             .clone()
+    }
+
+    fn record_receipt_key(&self, signer: &ReceiptSigner) {
+        if let Err(error) = self
+            .context_manager
+            .record_receipt_signing_key(&signer.public_key(), &signer.source())
+        {
+            tracing::warn!(
+                target: "starlings::receipts",
+                key_id = signer.key_id(),
+                %error,
+                "could not record the receipt signing key"
+            );
+        }
+        tracing::info!(
+            target: "starlings::receipts",
+            key_id = signer.key_id(),
+            source = %signer.source(),
+            "receipt signing key active"
+        );
+    }
+
+    /// Sign receipts with `signer` from now on: a key loaded from a mounted
+    /// secret ([`ReceiptSigner::load_from_file`]) or an external backend
+    /// ([`ReceiptSigner::from_backend`]). Must be called before the first
+    /// receipt is written; afterwards the key in use cannot change until the
+    /// kernel restarts, and the call is refused. The key is recorded in the
+    /// key history ([`receipt_signing_keys`](Self::receipt_signing_keys)).
+    pub fn set_receipt_signer(&self, signer: ReceiptSigner) -> Result<(), ReceiptError> {
+        let mut installed = false;
+        let current = self.turn_audit.signer.get_or_init(|| {
+            installed = true;
+            self.record_receipt_key(&signer);
+            Ok(Arc::new(signer))
+        });
+        if installed {
+            return Ok(());
+        }
+        Err(ReceiptError::Key(match current {
+            Ok(current) => format!(
+                "receipts are already being signed with key {}; the signing key changes only at start-up",
+                current.key_id()
+            ),
+            Err(error) => error.to_string(),
+        }))
+    }
+
+    /// Every key recorded as having signed receipts in this database, oldest
+    /// first. After a rotation the earlier keys are still listed, so receipts
+    /// they signed can be verified.
+    pub fn receipt_signing_keys(&self) -> Result<Vec<ReceiptKeyRecord>, ReceiptError> {
+        self.context_manager
+            .receipt_signing_keys()
+            .map_err(|error| ReceiptError::Storage(error.to_string()))
     }
 
     /// The installation's receipt-signing public key and key id.
@@ -1626,7 +1938,12 @@ impl crate::AgentKernelImpl {
             .map_err(|error| ReceiptError::Storage(error.to_string()))
     }
 
-    /// Verify an agent's whole stored chain against this installation's key.
+    /// Verify an agent's whole stored chain against this installation's
+    /// current key and the earlier keys recorded in the key history.
+    ///
+    /// The history lives in the same database as the receipts, so this is a
+    /// consistency check, not independent evidence: verify exported receipts
+    /// against public keys published outside the deployment for that.
     pub fn verify_stored_receipt_chain(
         &self,
         agent_id: AgentId,
@@ -1636,7 +1953,13 @@ impl crate::AgentKernelImpl {
             .run_receipt_envelopes(agent_id)
             .map_err(|error| ReceiptError::Storage(error.to_string()))?;
         let borrowed: Vec<&[u8]> = envelopes.iter().map(Vec::as_slice).collect();
-        verify_receipt_chain(&borrowed, &[self.receipt_public_key()?], true)
+        let mut trusted = vec![self.receipt_public_key()?];
+        for record in self.receipt_signing_keys()? {
+            if !trusted.contains(&record.key) {
+                trusted.push(record.key);
+            }
+        }
+        verify_receipt_chain(&borrowed, &trusted, true)
     }
 }
 

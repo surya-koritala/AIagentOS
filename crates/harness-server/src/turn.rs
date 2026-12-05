@@ -14,6 +14,8 @@ use kernel::tools::ApprovalPolicy;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
+use crate::journal::{Journal, PendingRecord, TurnRecord};
+
 /// How a server request ended.
 #[derive(Debug)]
 pub(crate) enum Resolution {
@@ -50,6 +52,12 @@ pub(crate) struct Turn {
     changed: watch::Sender<u64>,
     pending: Mutex<Option<Pending>>,
     request_counter: AtomicU64,
+    /// Where the turn is recorded so it survives a restart; `None` for a
+    /// turn that is not kept (tests of the turn alone).
+    journal: Option<Journal>,
+    /// The request a turn recovered after a restart was waiting on. The
+    /// first identical request it raises again keeps that request id.
+    carried: Mutex<Option<ServerRequest>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -85,15 +93,88 @@ impl Turn {
             changed,
             pending: Mutex::new(None),
             request_counter: AtomicU64::new(0),
+            journal: None,
+            carried: Mutex::new(None),
         }
     }
 
-    /// Append an item. Items after the terminal one are dropped.
-    pub(crate) fn push(&self, item: TurnItem) {
+    /// Keep this turn in `journal` from now on and record it there.
+    pub(crate) fn with_journal(mut self, journal: Journal) -> Self {
+        self.journal = Some(journal);
+        self.record(None);
+        self
+    }
+
+    /// The turn described by `record`, put back after a restart: same id,
+    /// mode, owner and client, numbering items from where the record left
+    /// off. The request it was waiting on, if any, is carried so the turn
+    /// can raise it again under the same id.
+    pub(crate) fn recovered(
+        record: TurnRecord,
+        thread_id: String,
+        retained: usize,
+        journal: Journal,
+    ) -> Self {
+        let mut turn = Self::new(
+            record.turn_id,
+            thread_id,
+            record.mode,
+            record.owner,
+            record.client,
+            retained,
+        );
+        let next_sequence = record
+            .pending
+            .as_ref()
+            .map_or(record.next_sequence, |pending| pending.sequence);
+        lock(&turn.log).next_sequence = next_sequence;
+        *lock(&turn.carried) = record.pending.map(|pending| pending.request);
+        turn.journal = Some(journal);
+        turn
+    }
+
+    /// Write the turn's durable record, with the request it now waits on.
+    fn record(&self, pending: Option<PendingRecord>) {
+        let Some(journal) = &self.journal else {
+            return;
+        };
+        let next_sequence = lock(&self.log).next_sequence;
+        journal.write(&TurnRecord::new(
+            self.id.clone(),
+            self.mode,
+            self.owner.clone(),
+            self.client,
+            next_sequence,
+            pending,
+        ));
+    }
+
+    /// Wait until the turn is waiting for its client or has completed, at
+    /// most `limit`. Used after a restart so the re-raised request is
+    /// visible before clients reconnect.
+    pub(crate) async fn settled(&self, limit: Duration) {
+        let mut changed = self.changed.subscribe();
+        let _ = tokio::time::timeout(limit, async {
+            loop {
+                if lock(&self.pending).is_some() || self.is_completed() {
+                    return;
+                }
+                if changed.changed().await.is_err() {
+                    return;
+                }
+            }
+        })
+        .await;
+    }
+
+    /// Append an item and return its sequence number. Items after the
+    /// terminal one are dropped.
+    pub(crate) fn push(&self, item: TurnItem) -> Option<u64> {
         let mut log = lock(&self.log);
         if log.state == TurnState::Completed {
-            return;
+            return None;
         }
+        let terminal = matches!(item, TurnItem::TurnCompleted { .. });
         if let TurnItem::TurnCompleted { stop_reason, .. } = &item {
             log.state = TurnState::Completed;
             log.stop_reason = Some(*stop_reason);
@@ -109,7 +190,13 @@ impl Turn {
         }
         let next = log.next_sequence;
         drop(log);
+        if terminal {
+            if let Some(journal) = &self.journal {
+                journal.clear();
+            }
+        }
         self.changed.send_replace(next);
+        Some(sequence)
     }
 
     fn set_state(&self, state: TurnState) {
@@ -197,12 +284,21 @@ impl Turn {
         timeout: Duration,
         on_timeout: TimeoutPolicy,
     ) -> Resolution {
+        // A turn put back after a restart raises the request it was waiting
+        // on again; if this is that request, it keeps its id so a client
+        // that saw it before the restart can still answer it.
+        let carried = lock(&self.carried)
+            .take()
+            .filter(|carried| same_request(&carried.body, &body))
+            .map(|carried| carried.request_id);
         let request = ServerRequest {
-            request_id: format!(
-                "req-{}-{}",
-                self.request_counter.fetch_add(1, Ordering::Relaxed) + 1,
-                uuid::Uuid::new_v4().simple()
-            ),
+            request_id: carried.unwrap_or_else(|| {
+                format!(
+                    "req-{}-{}",
+                    self.request_counter.fetch_add(1, Ordering::Relaxed) + 1,
+                    uuid::Uuid::new_v4().simple()
+                )
+            }),
             thread_id: self.thread_id.clone(),
             turn_id: self.id.clone(),
             created_at: now(),
@@ -217,7 +313,11 @@ impl Turn {
             reply: Some(reply),
         });
         self.set_state(TurnState::WaitingForClient);
-        self.push(TurnItem::ServerRequest { request });
+        if let Some(sequence) = self.push(TurnItem::ServerRequest {
+            request: request.clone(),
+        }) {
+            self.record(Some(PendingRecord { request, sequence }));
+        }
         let resolution = tokio::select! {
             biased;
             answer = &mut answered => match answer {
@@ -241,6 +341,9 @@ impl Turn {
             other => other,
         };
         self.set_state(TurnState::Running);
+        if !self.is_completed() {
+            self.record(None);
+        }
         self.push(TurnItem::ServerRequestResolved {
             request_id,
             resolution: match &resolution {
@@ -324,6 +427,61 @@ impl Turn {
             ));
         }
         Ok(resolution)
+    }
+}
+
+/// Whether two requests ask the same thing: the same question, the same
+/// paused call, or the same plan version and digest. Presentation fields
+/// that may be rendered differently after a restart are not compared.
+fn same_request(left: &ServerRequestBody, right: &ServerRequestBody) -> bool {
+    match (left, right) {
+        (
+            ServerRequestBody::UserQuestion {
+                question: left_question,
+                choices: left_choices,
+            },
+            ServerRequestBody::UserQuestion {
+                question: right_question,
+                choices: right_choices,
+            },
+        ) => left_question == right_question && left_choices == right_choices,
+        (
+            ServerRequestBody::ToolApproval {
+                call_id: left_call,
+                tool: left_tool,
+                arguments_digest: left_digest,
+                policy: left_policy,
+                origin: left_origin,
+                ..
+            },
+            ServerRequestBody::ToolApproval {
+                call_id: right_call,
+                tool: right_tool,
+                arguments_digest: right_digest,
+                policy: right_policy,
+                origin: right_origin,
+                ..
+            },
+        ) => {
+            left_call == right_call
+                && left_tool == right_tool
+                && left_digest == right_digest
+                && left_policy == right_policy
+                && left_origin == right_origin
+        }
+        (
+            ServerRequestBody::PlanApproval {
+                plan_version: left_version,
+                digest: left_digest,
+                ..
+            },
+            ServerRequestBody::PlanApproval {
+                plan_version: right_version,
+                digest: right_digest,
+                ..
+            },
+        ) => left_version == right_version && left_digest == right_digest,
+        _ => false,
     }
 }
 

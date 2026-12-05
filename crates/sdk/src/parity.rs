@@ -234,13 +234,13 @@ pub struct UnbuiltReasons {
 }
 
 impl UnbuiltReasons {
-    /// The reasons shared by surfaces that wait on the same kernel or wire
-    /// work.
-    pub const WAITING_ON_PROTOCOL: UnbuiltReasons = UnbuiltReasons {
-        rewind: "the kernel has file checkpoints and rewind, but the conversation protocol has no rewind operation yet",
-        dry_run: "the kernel has dry-run turns, but no wire operation switches them on yet",
+    /// The reasons shared by wire clients that do not call the conversation
+    /// protocol's operator operations yet.
+    pub const NOT_CALLED_YET: UnbuiltReasons = UnbuiltReasons {
+        rewind: "the conversation protocol has `thread_checkpoints_list`, `thread_rewind` and `thread_undo` and the SDK calls them, but this surface does not yet",
+        dry_run: "the conversation protocol has `turn_start` with `dry_run` and `thread_dry_run_tool`, but this surface does not call them yet",
         computer_control: "`starlings-server` installs no browser driver, so browser tools are unavailable to wire clients",
-        skills: "listing and managing skills is `starlingsctl skill`; this surface has not been exercised with a skill",
+        skills: "the conversation protocol has `thread_skills_list` and `thread_skill_set`, but this surface does not call them yet",
     };
 }
 
@@ -250,6 +250,10 @@ pub const SESSION_RULES_NOT_BUILT: &str = "the kernel and the wire support sessi
 /// The note for a surface whose turns run on the kernel path, where an agent
 /// that can see an enabled skill is offered the `skill` tools.
 pub const SKILLS_AS_TOOL_CALLS: &str = "the model loads enabled skills through the `skill` and `skill_read` tools and the calls are shown like any tool call; listing, installing and enabling are `starlingsctl skill` commands; not exercised through this surface's own tests";
+
+/// The note for a surface that lists and switches skills over the
+/// conversation protocol.
+pub const SKILLS_OVER_THE_WIRE: &str = "skills that apply to a thread are listed and enabled or disabled over the wire (`thread_skills_list`, `thread_skill_set`), and the model loads enabled ones through the `skill` tools; installing, signing and trusting are `starlingsctl skill` commands on the local store";
 
 /// The server and SDK surface: the conversation protocol itself.
 pub fn surface_capabilities() -> SurfaceCapabilities {
@@ -270,9 +274,11 @@ pub fn surface_capabilities() -> SurfaceCapabilities {
     .with(Feature::SubagentVisibility, Support::Supported)
     .with(Feature::MemoryCommands, Support::Supported)
     .with(Feature::Receipts, Support::Supported)
-    .with_unbuilt(UnbuiltReasons::WAITING_ON_PROTOCOL)
+    .with_unbuilt(UnbuiltReasons::NOT_CALLED_YET)
+    .with(Feature::Rewind, Support::Supported)
+    .with(Feature::DryRun, Support::Supported)
     .with(Feature::SessionApprovalRules, Support::Supported)
-    .with(Feature::Skills, Support::Partial(SKILLS_AS_TOOL_CALLS))
+    .with(Feature::Skills, Support::Partial(SKILLS_OVER_THE_WIRE))
 }
 
 fn cell(text: &str) -> String {
@@ -390,7 +396,7 @@ mod tests {
         }
         assert!(text.contains("| Steering † | partial [1] |"));
         assert!(text.contains("1. **Steering — server / SDK** (partial): direct turns only"));
-        assert!(text.contains("| Rewind | pending ["));
+        assert!(text.contains("| Rewind | yes |"));
         assert!(text.contains("| Skills | partial ["));
         assert!(text.contains("| Receipts † | yes |"));
     }

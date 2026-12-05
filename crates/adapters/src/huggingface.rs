@@ -180,6 +180,7 @@ impl LlmSession for HuggingFaceSession {
                         output_tokens,
                         cached_tokens: 0,
                         provider_reported: false,
+                        cache_write_tokens: 0,
                     },
                     tool_calls: vec![],
                 })

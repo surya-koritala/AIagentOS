@@ -152,3 +152,6 @@ mod skills;
 
 #[cfg(test)]
 mod approval_rules;
+
+#[cfg(test)]
+mod thread_authz;

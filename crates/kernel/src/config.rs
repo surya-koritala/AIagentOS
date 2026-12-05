@@ -1036,6 +1036,19 @@ pub struct ProviderSettings {
     /// Explicit capability values for the configured model. They always win
     /// over discovered and default values.
     pub capabilities: crate::connector::CapabilityOverrides,
+    /// Ask for explicit prompt-cache breakpoints where the serving model
+    /// reports [`prompt_caching`](crate::connector::ProviderCapabilities::prompt_caching).
+    /// On by default; it never sends breakpoints to a provider without them.
+    #[serde(default = "default_true")]
+    pub prompt_caching: bool,
+    /// Reasoning effort (`low`, `medium` or `high`) asked of the model where
+    /// it can take one. Unset keeps the provider's default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<crate::connector::ReasoningEffort>,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for ProviderSettings {
@@ -1048,6 +1061,8 @@ impl Default for ProviderSettings {
             core_tools: default_core_tools(),
             context_bytes_per_token: default_context_bytes_per_token(),
             capabilities: crate::connector::CapabilityOverrides::default(),
+            prompt_caching: true,
+            reasoning_effort: None,
         }
     }
 }
@@ -1215,6 +1230,62 @@ pub struct Config {
     /// they say. See `docs/HARNESS.md`.
     #[serde(default)]
     pub orchestrator: OrchestratorSettings,
+    /// `[models]`: additional models of the configured provider.
+    #[serde(default)]
+    pub models: ModelsSettings,
+    /// `[project_instructions]`: `AGENTS.md` / `CLAUDE.md` guidance in the
+    /// system prompt.
+    #[serde(default)]
+    pub project_instructions: ProjectInstructionSettings,
+}
+
+/// Provider id under which the auxiliary model of `[models] auxiliary` is
+/// registered. `[orchestrator.verifier] provider` may name it.
+pub const AUXILIARY_PROVIDER_ID: &str = "auxiliary";
+
+/// `[models]`: models besides `default_model`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ModelsSettings {
+    /// A smaller model of the same provider for routine requests: the
+    /// orchestrator's triage and the closing summary of a budget stop. It is
+    /// registered as provider [`AUXILIARY_PROVIDER_ID`]; budgets, receipts
+    /// and the syscall gate apply to it as to any model.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auxiliary: Option<String>,
+}
+
+impl ModelsSettings {
+    /// The auxiliary model, when one is named.
+    pub fn auxiliary(&self) -> Option<&str> {
+        self.auxiliary
+            .as_deref()
+            .map(str::trim)
+            .filter(|model| !model.is_empty())
+    }
+}
+
+/// Default bound on project-instruction text placed in a system prompt.
+pub const DEFAULT_PROJECT_INSTRUCTIONS_MAX_BYTES: usize = 32 * 1024;
+
+/// `[project_instructions]`: loading `AGENTS.md` (or `CLAUDE.md`) files
+/// into the system prompt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ProjectInstructionSettings {
+    /// Load the files (on by default).
+    pub enabled: bool,
+    /// Most bytes of file text placed in the prompt, across all files.
+    pub max_bytes: usize,
+}
+
+impl Default for ProjectInstructionSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_bytes: DEFAULT_PROJECT_INSTRUCTIONS_MAX_BYTES,
+        }
+    }
 }
 
 /// `[orchestrator]`: how the user-space orchestrator behaves. Every field is
@@ -1531,6 +1602,8 @@ impl Default for Config {
             cluster_raft: ClusterRaftConfig::default(),
             sandbox: crate::process_sandbox::ProcessSandboxSettings::default(),
             orchestrator: OrchestratorSettings::default(),
+            models: ModelsSettings::default(),
+            project_instructions: ProjectInstructionSettings::default(),
         }
     }
 }
@@ -1543,6 +1616,12 @@ pub struct ReceiptConfig {
     /// tool results and final output in each receipt. Off by default: a
     /// receipt then carries digests only. Previews are sensitive.
     pub include_content: bool,
+    /// Ed25519 PKCS#8 signing key mounted from a secret store, outside the
+    /// data directory. Unset keeps `receipt-signing-key.pk8` in the data
+    /// directory (created on first use). The file must not be accessible to
+    /// other users; it is never created or changed. See
+    /// `docs/OBSERVABILITY.md`.
+    pub signing_key_path: Option<PathBuf>,
 }
 
 /// OpenTelemetry span export settings (`[otel]`).

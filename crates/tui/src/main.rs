@@ -48,6 +48,8 @@ const MAX_PENDING_MESSAGE_EVENTS: usize = 256;
 const SYSTEM_AUDIT_LIMIT: usize = 50;
 
 fn main() -> io::Result<()> {
+    // TLS: select the rustls crypto provider before anything builds a config.
+    starlings_sdk::install_default_crypto_provider();
     let argv: Vec<String> = std::env::args().collect();
     if argv.len() == 2 && matches!(argv[1].as_str(), "--version" | "-V") {
         println!("starlings-tui {}", env!("CARGO_PKG_VERSION"));
@@ -84,7 +86,7 @@ fn connection_options() -> (ConnectionProfile, Option<String>) {
         eprintln!("starlings-tui: {error}");
         std::process::exit(2);
     });
-    let mut token = std::env::var("STARLINGS_SERVER_TOKEN").ok();
+    let mut token = starlings_sdk::legacy_env::var("STARLINGS_SERVER_TOKEN").ok();
     let mut positional_addr = false;
     let mut args = std::env::args().skip(1);
     while let Some(argument) = args.next() {

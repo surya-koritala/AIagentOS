@@ -358,6 +358,33 @@ impl ConversationHub {
         self.info(&kernel, agent)
     }
 
+    /// Compact the thread's conversation between turns (`thread_compact`).
+    async fn thread_compact(
+        &self,
+        thread: AgentId,
+        focus: Option<String>,
+    ) -> Result<kernel::execution::CompactionReport, ConversationError> {
+        let kernel = self.kernel()?;
+        self.meta(&kernel, thread)?.ok_or_else(|| {
+            ConversationError::not_found("no thread has been started on this agent")
+        })?;
+        if self
+            .inner
+            .threads
+            .get(&thread)
+            .and_then(|entry| entry.turn())
+            .is_some_and(|turn| !turn.is_completed())
+        {
+            return Err(ConversationError::conflict(
+                "a thread cannot be compacted while a turn is in progress",
+            ));
+        }
+        kernel
+            .compact_conversation(thread, focus.as_deref())
+            .await
+            .map_err(kernel_error)
+    }
+
     async fn thread_fork(
         &self,
         caller: &ConversationCaller,
@@ -931,6 +958,10 @@ impl ConversationHost for ConversationHub {
                 .thread_fork(caller, thread, title)
                 .await
                 .map(ConversationResponse::Thread),
+            ConversationRequest::ThreadCompact { thread, focus } => self
+                .thread_compact(thread, focus)
+                .await
+                .map(ConversationResponse::Compacted),
             ConversationRequest::ThreadList => {
                 self.thread_list(caller).map(ConversationResponse::Threads)
             }
@@ -1183,6 +1214,18 @@ impl TurnDriver {
                 budget_tokens,
                 evicted_messages,
                 spill_key,
+            },
+            StreamEvent::ContextCompacted(report) => TurnItem::ContextCompacted {
+                outcome: match report.outcome {
+                    kernel::execution::CompactionOutcome::Summarized => "summarized",
+                    kernel::execution::CompactionOutcome::Fallback => "fallback",
+                    kernel::execution::CompactionOutcome::Nothing => "nothing",
+                }
+                .into(),
+                spill_key: report.spill_key,
+                messages: report.messages,
+                untrusted: report.untrusted,
+                fallback_reason: report.fallback_reason.as_deref().map(redacted_preview),
             },
             StreamEvent::SteeringApplied { message } => TurnItem::SteeringApplied { message },
             StreamEvent::RateLimited {

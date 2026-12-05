@@ -108,6 +108,10 @@ pub fn surface_capabilities() -> starlings_sdk::parity::SurfaceCapabilities {
     )
     .with_unbuilt(UnbuiltReasons::NOT_CALLED_YET)
     .with(
+        Feature::Compaction,
+        Support::Partial("automatic compaction applies to its kernel turns; a batch job has no command to compact by hand"),
+    )
+    .with(
         Feature::Rewind,
         Support::Unsupported("a job has no conversation thread to rewind; each candidate is its own branch, kept or discarded by the job's tests"),
     )

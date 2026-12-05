@@ -1061,6 +1061,14 @@ pub enum Syscall {
         #[serde(default)]
         title: Option<String>,
     },
+    /// Compact a thread's conversation now, between turns: older messages
+    /// are spilled losslessly and summarised by the agent's model, optionally
+    /// with a focus. Refused while a turn is running.
+    ThreadCompact {
+        thread_id: String,
+        #[serde(default)]
+        focus: Option<String>,
+    },
     /// List the threads visible to the caller.
     ThreadList,
     /// Start a turn and stream its items on this connection until
@@ -1991,6 +1999,10 @@ pub enum SyscallReply {
     Threads {
         threads: Vec<crate::conversation::ThreadInfo>,
     },
+    /// What a `thread_compact` did.
+    ThreadCompacted {
+        report: crate::execution::CompactionReport,
+    },
     /// One sequenced item of a turn stream.
     TurnItem {
         thread_id: String,
@@ -2433,6 +2445,9 @@ fn syscall_policy(call: &Syscall) -> (AccessLevel, &'static str, Option<&str>) {
         Syscall::ThreadFork { thread_id, .. } => {
             (AccessLevel::User, "thread.fork", Some(thread_id))
         }
+        Syscall::ThreadCompact { thread_id, .. } => {
+            (AccessLevel::User, "thread.compact", Some(thread_id))
+        }
         Syscall::ThreadList => (AccessLevel::ReadOnly, "thread.list", None),
         Syscall::TurnStart { thread_id, .. } => (AccessLevel::User, "turn.start", Some(thread_id)),
         Syscall::TurnAttach { thread_id, .. } => {
@@ -2797,7 +2812,8 @@ fn thread_target<'a>(
         | Syscall::ThreadCheckpointsList { thread_id }
         | Syscall::ThreadDryRunTool { thread_id, .. }
         | Syscall::ThreadSkillsList { thread_id } => Some((thread_id, Read)),
-        Syscall::TurnStart { thread_id, .. }
+        Syscall::ThreadCompact { thread_id, .. }
+        | Syscall::TurnStart { thread_id, .. }
         | Syscall::TurnSteer { thread_id, .. }
         | Syscall::TurnInterrupt { thread_id, .. }
         | Syscall::ThreadSkillSet { thread_id, .. } => Some((thread_id, Change)),
@@ -2882,6 +2898,7 @@ fn starts_new_work(call: &Syscall) -> bool {
             | Syscall::SendMessageStream { .. }
             | Syscall::ThreadStart { .. }
             | Syscall::ThreadFork { .. }
+            | Syscall::ThreadCompact { .. }
             | Syscall::TurnStart { .. }
             | Syscall::CallTool { .. }
             | Syscall::VfsOpen { .. }
@@ -2950,6 +2967,7 @@ fn mutable_agent_target(call: &Syscall) -> Option<&str> {
             ..
         } => Some(agent_id),
         Syscall::ThreadFork { thread_id, .. }
+        | Syscall::ThreadCompact { thread_id, .. }
         | Syscall::TurnStart { thread_id, .. }
         | Syscall::TurnSteer { thread_id, .. }
         | Syscall::TurnInterrupt { thread_id, .. }
@@ -2973,6 +2991,7 @@ fn is_conversation_call(call: &Syscall) -> bool {
         Syscall::ThreadStart { .. }
             | Syscall::ThreadResume { .. }
             | Syscall::ThreadFork { .. }
+            | Syscall::ThreadCompact { .. }
             | Syscall::ThreadList
             | Syscall::TurnStart { .. }
             | Syscall::TurnAttach { .. }
@@ -6444,6 +6463,7 @@ async fn dispatch_scoped_inner_with_fence(
         call @ (Syscall::ThreadStart { .. }
         | Syscall::ThreadResume { .. }
         | Syscall::ThreadFork { .. }
+        | Syscall::ThreadCompact { .. }
         | Syscall::ThreadList
         | Syscall::TurnSteer { .. }
         | Syscall::TurnInterrupt { .. }
@@ -6557,6 +6577,14 @@ fn conversation_request(
             let thread = conversation_thread(&thread_id)?;
             unfenced(&thread.to_string())?;
             ConversationRequest::ThreadFork { thread, title }
+        }
+        Syscall::ThreadCompact { thread_id, focus } => {
+            if let Some(focus) = focus.as_deref() {
+                conversation_text("focus", focus, MAX_THREAD_TITLE_BYTES)?;
+            }
+            let thread = conversation_thread(&thread_id)?;
+            unfenced(&thread.to_string())?;
+            ConversationRequest::ThreadCompact { thread, focus }
         }
         Syscall::ThreadList => ConversationRequest::ThreadList,
         Syscall::TurnSteer {
@@ -6735,6 +6763,7 @@ async fn dispatch_conversation(
             }
             SyscallReply::Threads { threads }
         }
+        Ok(ConversationResponse::Compacted(report)) => SyscallReply::ThreadCompacted { report },
         Ok(ConversationResponse::Accepted { accepted }) => SyscallReply::TurnControl { accepted },
         Ok(ConversationResponse::Turn(turn)) => SyscallReply::TurnStatus { turn },
         Ok(ConversationResponse::Answered {
@@ -6943,6 +6972,9 @@ fn public_stream_event(event: crate::execution::StreamEvent) -> Option<MessageSt
         // Steering is an in-process surface; the wire protocol has no event
         // for it.
         | crate::execution::StreamEvent::SteeringApplied { .. }
+        // Compaction is reported on conversation turns (`context_compacted`)
+        // and in the run receipt; the page-out itself is `ContextPressure`.
+        | crate::execution::StreamEvent::ContextCompacted(_)
         // User questions are answered in-process; the wire protocol has no
         // event or syscall for them, and wire turns run headless.
         | crate::execution::StreamEvent::UserQuestion { .. }
@@ -8531,6 +8563,7 @@ impl SyscallServer {
                                 | Syscall::ThreadStart { .. }
                                 | Syscall::ThreadResume { .. }
                                 | Syscall::ThreadFork { .. }
+                                | Syscall::ThreadCompact { .. }
                                 | Syscall::ThreadList
                                 | Syscall::TurnSteer { .. }
                                 | Syscall::TurnInterrupt { .. }
@@ -11747,6 +11780,10 @@ memory = ["remember this"]
                 thread_id: id.clone(),
                 title: None,
             },
+            Syscall::ThreadCompact {
+                thread_id: id.clone(),
+                focus: None,
+            },
             Syscall::TurnStart {
                 thread_id: id.clone(),
                 turn_id: "turn".into(),
@@ -12660,7 +12697,7 @@ memory = ["remember this"]
                     .to_string()
             })
             .collect::<std::collections::HashSet<_>>();
-        assert_eq!(calls.len(), 150);
+        assert_eq!(calls.len(), 151);
         assert_eq!(fixture_tags, schema_tags);
     }
 

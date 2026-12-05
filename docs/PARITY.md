@@ -40,6 +40,7 @@ named under each surface.
 | Dry-run | yes | no [39] | yes | pending [40] | yes | yes |
 | Computer/browser control visibility | partial [41] | pending [42] | pending [43] | pending [44] | pending [45] | partial [46] |
 | Skills | partial [47] | no [48] | partial [49] | pending [50] | partial [51] | partial [52] |
+| Context compaction | partial [53] | partial [54] | partial [55] | pending [56] | yes | partial [57] |
 
 ## Notes
 
@@ -95,3 +96,8 @@ named under each surface.
 50. **Skills — desktop** (pending): the conversation protocol has `thread_skills_list` and `thread_skill_set`, but this surface does not call them yet
 51. **Skills — server / SDK** (partial): skills that apply to a thread are listed and enabled or disabled over the wire (`thread_skills_list`, `thread_skill_set`), and the model loads enabled ones through the `skill` tools; installing, signing and trusting are `starlingsctl skill` commands on the local store
 52. **Skills — ACP** (partial): `/skills` lists the skills that apply to the session and `/skill enable|disable` switches one (announced with `available_commands_update`); the model loads enabled skills through the `skill` tools; installing is `starlingsctl skill`
+53. **Context compaction — starlings CLI** (partial): automatic compaction on every turn and `/compact [focus]` in the interactive REPL; there is no headless flag
+54. **Context compaction — starlings-code** (partial): automatic compaction applies to its kernel turns; a batch job has no command to compact by hand
+55. **Context compaction — TUI** (partial): automatic compaction is shown as a note in the conversation view; the TUI has no `/compact` command, so compacting by hand is `thread_compact` through the SDK
+56. **Context compaction — desktop** (pending): automatic compaction applies to its turns, but no desktop command calls `thread_compact` and no view shows compaction items
+57. **Context compaction — ACP** (partial): automatic compaction applies to its turns; `starlings acp` has no `/compact` command, so there is no compacting by hand

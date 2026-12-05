@@ -11,6 +11,12 @@ use crate::resources::ResourceBroker;
 use crate::tools::ToolRegistry;
 use crate::{AgentId, KernelError};
 
+#[path = "execution/compaction.rs"]
+mod compaction;
+pub use compaction::{
+    text_carries_untrusted_marker, CompactionOutcome, CompactionReport, UNTRUSTED_CONTEXT_CONTENT,
+};
+
 /// Default number of model rounds ("steps") in one turn before the loop stops
 /// and asks for a final summary. Override per executor with
 /// [`AgentExecutor::set_max_steps`].
@@ -101,6 +107,10 @@ pub enum StreamEvent {
         evicted_messages: usize,
         spill_key: String,
     },
+    /// A compaction finished: the spilled span was summarised by the model,
+    /// or summarising failed and the lossless spill reference was kept. See
+    /// [`CompactionReport`].
+    ContextCompacted(CompactionReport),
     /// A token or request quota window is exhausted and the turn is waiting
     /// for it to reopen (see [`AgentExecutor::set_quota_wait`]); the model
     /// request is sent again afterwards.
@@ -884,6 +894,12 @@ pub struct AgentExecutor {
     /// Whether a step, tool-call, or wall-time stop asks the model for a final
     /// tool-free summary.
     summarize_on_budget_stop: bool,
+    /// Most tokens a model-written compaction summary may take; `0` keeps
+    /// compaction lossless-only (spill references, no summary call).
+    compaction_summary_max_tokens: u32,
+    /// Set while a compaction summary is requested, so its text is not
+    /// streamed to the caller as answer tokens.
+    suppress_token_events: bool,
     /// User messages queued for the running turn.
     steering: SteeringHandle,
     /// Whether a user is attached who can answer `ask_user` questions. When
@@ -1023,6 +1039,8 @@ impl AgentExecutor {
             quota_wait: None,
             max_malformed_tool_calls: DEFAULT_MAX_MALFORMED_TOOL_CALLS,
             summarize_on_budget_stop: true,
+            compaction_summary_max_tokens: 0,
+            suppress_token_events: false,
             steering: SteeringHandle::default(),
             user_interactive: false,
             supervised: false,
@@ -1269,6 +1287,17 @@ impl AgentExecutor {
         self.summarize_on_budget_stop = enabled;
     }
 
+    /// Turn model-written compaction on (`max_tokens > 0`) or off (`0`).
+    ///
+    /// When on and a turn would exceed the context budget, the spilled span
+    /// is summarised by this executor's provider into a summary of at most
+    /// `max_tokens` (by the kernel's conservative estimate) that replaces the
+    /// spill reference. The spill itself is unchanged and stays the lossless
+    /// source of truth; a failed or oversized summary leaves the reference.
+    pub fn set_compaction_summary(&mut self, max_tokens: u32) {
+        self.compaction_summary_max_tokens = max_tokens;
+    }
+
     /// Get a handle that queues user messages for a running turn. Every handle
     /// from one executor shares the same queue.
     pub fn steering_handle(&self) -> SteeringHandle {
@@ -1318,29 +1347,70 @@ impl AgentExecutor {
         }
     }
 
-    /// Bound the active prompt without silently discarding state. The root
-    /// system instruction and latest tool-call state are pinned. Evicted
-    /// messages are serialized into the durable agent KV store and replaced by
-    /// a compact reference that can be paged in with `StorageGet`.
+    /// Bound the active prompt without silently discarding state, then (when
+    /// model-written compaction is on) replace the spill reference with a
+    /// bounded, model-written summary of the spilled span. See
+    /// `docs/CONTEXT_PRESSURE.md`.
+    ///
+    /// The summary call is charged to `turn` when one is given.
+    async fn compact_for_turn(
+        &mut self,
+        tools: &[crate::connector::ToolDefinition],
+        turn: Option<&mut TurnState>,
+    ) -> Result<(), KernelError> {
+        let summary_reserve = self.summary_reserve();
+        let Some(spill) = self.page_out(tools, summary_reserve, false).await? else {
+            return Ok(());
+        };
+        if summary_reserve > 0 {
+            self.summarize_spill(spill, None, turn).await;
+        }
+        Ok(())
+    }
+
+    /// Lossless page-out only, with no model-written summary.
     async fn compact_to_token_budget(
         &mut self,
         tools: &[crate::connector::ToolDefinition],
     ) -> Result<(), KernelError> {
+        self.page_out(tools, 0, false).await.map(|_| ())
+    }
+
+    /// Bound the active prompt without silently discarding state. The root
+    /// system instructions, the current turn's context blocks and the latest
+    /// tool-call state are pinned. Evicted messages are serialized into the
+    /// durable agent KV store and replaced by a compact reference that can be
+    /// paged in with `StorageGet` or the `kv_get` tool.
+    ///
+    /// `summary_reserve` keeps that many extra tokens free for a summary to
+    /// replace the reference with. `manual` selects a manual compaction
+    /// between turns: everything before the newest exchange (the last user
+    /// message and what follows it) is spilled except the root instructions,
+    /// whether or not the prompt is over budget.
+    async fn page_out(
+        &mut self,
+        tools: &[crate::connector::ToolDefinition],
+        summary_reserve: u32,
+        manual: bool,
+    ) -> Result<Option<compaction::SpillRecord>, KernelError> {
         self.session
             .validate_tool_policy(tools)
             .map_err(KernelError::Connector)?;
         let budget = self.context_budget_tokens;
-        if budget == 0 {
-            return Ok(());
+        if budget == 0 && !manual {
+            return Ok(None);
         }
         let tool_tokens = self.accounted_tool_tokens(tools);
         let original_message_tokens = self.estimate_prompt_tokens(&self.messages);
         let original_tokens = original_message_tokens.saturating_add(tool_tokens);
-        if original_tokens <= budget {
-            return Ok(());
+        if !manual && original_tokens <= budget {
+            return Ok(None);
         }
-        let message_budget = budget.saturating_sub(tool_tokens);
-        if tool_tokens >= budget {
+        // A manual compaction with no configured budget is bounded only by
+        // the messages it chooses to keep.
+        let effective_budget = if budget == 0 { u32::MAX } else { budget };
+        let message_budget = effective_budget.saturating_sub(tool_tokens);
+        if tool_tokens >= effective_budget {
             let message = format!(
                 "context pressure: tool definitions require {tool_tokens} tokens but the active budget is {budget}; increase max_context_tokens or reduce registered tool schemas"
             );
@@ -1354,28 +1424,7 @@ impl AgentExecutor {
             return Err(KernelError::Policy(message));
         }
 
-        let latest_tool_state = self
-            .messages
-            .iter()
-            .rposition(|message| message.tool_calls.is_some());
-        // Signed native histories cannot be reconstructed from a prose spill
-        // reference. Keep the native suffix intact, including each call's tool
-        // results; pressure fails closed when that required state cannot fit.
-        let native_history_start = self
-            .messages
-            .iter()
-            .position(|message| message.provider_metadata.is_some());
-        let pinned: Vec<bool> = (0..self.messages.len())
-            .map(|index| {
-                let message = &self.messages[index];
-                let required_system = message.role == "system"
-                    && !message.content.starts_with("[Durable context spill:")
-                    && !message.content.starts_with("[Context spill:");
-                required_system
-                    || latest_tool_state.is_some_and(|start| index >= start)
-                    || native_history_start.is_some_and(|start| index >= start)
-            })
-            .collect();
+        let pinned = compaction::pinned_messages(&self.messages, !manual);
         let pinned_messages: Vec<_> = self
             .messages
             .iter()
@@ -1398,24 +1447,44 @@ impl AgentExecutor {
             return Err(KernelError::Policy(message));
         }
 
-        // Reserve room for a compact durable-spill reference, then keep the
-        // newest non-pinned messages that fit.
-        let reference_reserve = 36u32.min(message_budget.saturating_sub(pinned_tokens));
-        let mut remaining = message_budget
-            .saturating_sub(pinned_tokens)
-            .saturating_sub(reference_reserve);
         let mut keep = pinned.clone();
-        for index in (0..self.messages.len()).rev() {
-            if keep[index] {
-                continue;
+        if manual {
+            // Keep the newest exchange verbatim; a completed tool transaction
+            // before it is spilled whole.
+            let newest = self
+                .messages
+                .iter()
+                .rposition(|message| message.role == "user")
+                .unwrap_or(self.messages.len());
+            for flag in keep.iter_mut().skip(newest) {
+                *flag = true;
             }
-            let tokens = self.estimate_prompt_tokens(std::slice::from_ref(&self.messages[index]));
-            if tokens <= remaining {
-                keep[index] = true;
-                remaining -= tokens;
+        } else {
+            // Reserve room for a compact durable-spill reference (and the
+            // summary that may replace it), then keep the newest non-pinned
+            // messages that fit.
+            let reference_reserve = 36u32
+                .saturating_add(summary_reserve)
+                .min(message_budget.saturating_sub(pinned_tokens));
+            let mut remaining = message_budget
+                .saturating_sub(pinned_tokens)
+                .saturating_sub(reference_reserve);
+            for index in (0..self.messages.len()).rev() {
+                if keep[index] {
+                    continue;
+                }
+                let tokens =
+                    self.estimate_prompt_tokens(std::slice::from_ref(&self.messages[index]));
+                if tokens <= remaining {
+                    keep[index] = true;
+                    remaining -= tokens;
+                }
             }
         }
         if keep.iter().all(|keep| *keep) {
+            if manual {
+                return Ok(None);
+            }
             let message =
                 "context pressure: active prompt exceeds its budget but no state is safely evictable"
                     .to_string();
@@ -1440,6 +1509,7 @@ impl AgentExecutor {
         // evicting the oldest safe message until the *actual* active prompt
         // fits. Nothing is persisted or mutated until a fitting representation
         // has been found, so a failed compaction cannot leave orphan spills.
+        let reference_reserve = 36u32.min(message_budget.saturating_sub(pinned_tokens));
         loop {
             let evicted: Vec<_> = self
                 .messages
@@ -1467,7 +1537,7 @@ impl AgentExecutor {
                 .iter()
                 .map(|byte| format!("{byte:02x}"))
                 .collect::<String>();
-            let digest_prefix = &digest[..16];
+            let digest_prefix = digest[..16].to_string();
             let roles = evicted
                 .iter()
                 .map(|message| message.role.as_str())
@@ -1487,8 +1557,10 @@ impl AgentExecutor {
             }
 
             let mut compacted = Vec::with_capacity(keep.iter().filter(|keep| **keep).count() + 1);
+            let mut reference_index = 0;
             for (index, message) in self.messages.iter().enumerate() {
                 if index == 1 {
+                    reference_index = compacted.len();
                     compacted.push(reference.clone());
                 }
                 if keep[index] {
@@ -1526,10 +1598,16 @@ impl AgentExecutor {
                     active_tokens,
                     budget_tokens: budget,
                     evicted_messages: evicted.len(),
-                    spill_key: key,
+                    spill_key: key.clone(),
                 })
                 .await;
-                return Ok(());
+                return Ok(Some(compaction::SpillRecord {
+                    key,
+                    digest_prefix,
+                    evicted,
+                    reference_index,
+                    message_budget,
+                }));
             }
 
             if let Some(index) = (0..keep.len()).find(|index| keep[*index] && !pinned[*index]) {
@@ -2160,6 +2238,17 @@ impl AgentExecutor {
                 }
             }
         }
+        // Once part of the conversation is in a context spill, offer the
+        // read-only `kv_get` tool so the agent can page the exact text back in.
+        if self.messages.iter().any(|message| {
+            message.role == "system" && compaction::is_context_marker(&message.content)
+        }) && tools.iter().all(|tool| tool.name != "kv_get")
+            && self
+                .syscall_gate
+                .tool_visible_to_agent(self.agent_id, "kv_get")
+        {
+            tools.extend(self.tool_registry.definition_of("kv_get"));
+        }
         let limit = self
             .turn_shape
             .as_ref()
@@ -2208,7 +2297,7 @@ impl AgentExecutor {
 
             // Page out old context to keep the active window within the token
             // budget before each LLM call (no-op when the budget is 0).
-            self.compact_to_token_budget(&tools).await?;
+            self.compact_for_turn(&tools, Some(&mut turn)).await?;
 
             // Atomically check configured cumulative USD ceilings and hold each
             // relevant scope through provider accounting. This prevents two
@@ -3082,7 +3171,9 @@ impl AgentExecutor {
                     event = provider_events_rx.recv(), if provider_events_open => {
                         match event {
                             Some(crate::connector::ProviderStreamEvent::TextDelta(delta)) => {
-                                self.emit(StreamEvent::Token(delta)).await;
+                                if !self.suppress_token_events {
+                                    self.emit(StreamEvent::Token(delta)).await;
+                                }
                             }
                             None => provider_events_open = false,
                         }
@@ -3091,7 +3182,9 @@ impl AgentExecutor {
                         while let Ok(crate::connector::ProviderStreamEvent::TextDelta(delta)) =
                             provider_events_rx.try_recv()
                         {
-                            self.emit(StreamEvent::Token(delta)).await;
+                            if !self.suppress_token_events {
+                                self.emit(StreamEvent::Token(delta)).await;
+                            }
                         }
                         break result;
                     }
@@ -3574,6 +3667,11 @@ impl AgentExecutor {
                         tool: "desktop".into(),
                     });
                 }
+                "tool" if message.content.contains(UNTRUSTED_CONTEXT_CONTENT) => {
+                    taint = Some(crate::context::MemorySource::ToolResult {
+                        tool: "kv_get".into(),
+                    });
+                }
                 _ => {}
             }
         }
@@ -3627,7 +3725,8 @@ fn carries_untrusted_marker(data: &serde_json::Value) -> bool {
                 crate::web::UNTRUSTED_WEB_CONTENT
                     | crate::skills::UNVERIFIED_SKILL_TRUST
                     | crate::desktop::UNTRUSTED_SCREEN_CONTENT
-                    | crate::mcp::UNTRUSTED_MCP_CONTENT,
+                    | crate::mcp::UNTRUSTED_MCP_CONTENT
+                    | UNTRUSTED_CONTEXT_CONTENT,
             )
         )
     };

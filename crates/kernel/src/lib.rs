@@ -1246,6 +1246,7 @@ pub struct AgentKernelImpl {
     max_malformed_tool_calls_per_turn: u32,
     /// Whether a budget stop asks the model for a final tool-free summary.
     summarize_on_budget_stop: bool,
+    compaction_summary_max_tokens: u32,
     /// Provider-enforced completion allowance reserved with every prompt.
     max_output_tokens_per_request: u32,
     /// Finite timeout applied to every hosted or local provider attempt.
@@ -2007,6 +2008,7 @@ impl AgentKernelImpl {
             turn_deadline: std::time::Duration::from_secs(budgets.max_turn_seconds),
             max_malformed_tool_calls_per_turn: budgets.max_malformed_tool_calls,
             summarize_on_budget_stop: budgets.summarize_on_budget_stop,
+            compaction_summary_max_tokens: budgets.compaction_summary_max_tokens,
             max_output_tokens_per_request: budgets.max_output_tokens_per_request,
             provider_request_timeout: std::time::Duration::from_secs(120),
             project_instructions: std::sync::RwLock::new(None),
@@ -5637,6 +5639,39 @@ impl AgentKernelImpl {
             .next())
     }
 
+    /// Compact `agent_id`'s conversation now, between turns: every evictable
+    /// message except the newest exchange is spilled losslessly to the
+    /// agent's context spill, and the agent's provider summarises the span
+    /// (focused on `focus` when given) into a summary that replaces the
+    /// spill reference. The summary call is charged to the agent like any
+    /// model call; when it fails the lossless reference is kept and the
+    /// report says why. Refused while a turn is running. This is the kernel
+    /// half of `thread_compact` and the CLI's `/compact`; callers authorize
+    /// the request first.
+    pub async fn compact_conversation(
+        &self,
+        agent_id: AgentId,
+        focus: Option<&str>,
+    ) -> Result<crate::execution::CompactionReport, KernelError> {
+        let lifecycle_lock = self.lifecycle_lock(agent_id);
+        let lifecycle_guard = lifecycle_lock.lock().await;
+        let state = self.get_agent_status(agent_id)?;
+        if state != AgentState::Running {
+            return Err(KernelError::Policy(format!(
+                "cannot compact the conversation of an agent that is {state:?}"
+            )));
+        }
+        let executor = self.ensure_executor(agent_id).await?;
+        let mut executor = executor
+            .try_lock()
+            .map_err(|_| KernelError::Policy("a turn is running; compact after it ends".into()))?;
+        drop(lifecycle_guard);
+        // A tap or stream left from an earlier turn must not see this call.
+        executor.set_turn_observer(None);
+        executor.clear_event_channel();
+        executor.compact_now(focus).await
+    }
+
     /// Content-free durable and live context-pressure usage for one agent.
     pub fn context_pressure_stats(
         &self,
@@ -5969,6 +6004,7 @@ impl AgentKernelImpl {
         executor.set_turn_deadline(self.turn_deadline);
         executor.set_max_malformed_tool_calls(self.max_malformed_tool_calls_per_turn);
         executor.set_budget_stop_summary(self.summarize_on_budget_stop);
+        executor.set_compaction_summary(self.compaction_summary_max_tokens);
         executor.set_max_output_tokens_per_request(self.max_output_tokens_per_request);
         executor.set_provider_request_timeout(self.provider_request_timeout);
         executor.set_reasoning_effort(self.agent_reasoning_effort(agent_id));
@@ -7085,6 +7121,9 @@ pub fn boot_in_memory() -> Result<Arc<AgentKernelImpl>, KernelError> {
 }
 
 // ─── Tests ───────────────────────────────────────────────────────────────────
+
+#[cfg(test)]
+pub(crate) mod test_support;
 
 #[cfg(test)]
 mod tests {

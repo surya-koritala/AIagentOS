@@ -200,12 +200,23 @@ async fn handle_slash(
             }
             true
         }
+        "/compact" => {
+            if let Some(focus) = starlings_cli::session::parse_compact(cmd) {
+                let text = starlings_cli::session::run_compact(hub, thread, focus).await;
+                println!("\x1b[90m{text}\x1b[0m");
+            }
+            true
+        }
         "/help" => {
             println!("\x1b[90mCommands:");
             println!("  /quit        Exit");
             println!("  /id          Show the conversation ID (resume with --conversation)");
             println!("  /history     List saved conversations");
             println!("  /usage       Show token usage and cost");
+            println!("  /compact [FOCUS]");
+            println!(
+                "               Summarise older messages now (the exact text stays in the spill)"
+            );
             println!("  /resume      Continue an interrupted orchestrated run (--orchestrate)");
             println!("  /checkpoints List file checkpoints of this conversation");
             println!("  /rewind [ID] [--files|--conversation|--both] [--force]");

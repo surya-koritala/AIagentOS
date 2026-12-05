@@ -206,6 +206,10 @@ pub struct ToolCallReceipt {
     /// resource policy behind it, reported a failure: the error it gave.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<String>,
+    /// Where the approval this call consumed came from, when it was not
+    /// asked of a person for this call (an approved plan that listed it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_source: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -245,7 +249,28 @@ pub fn dry_run_table(calls: &[DryRunCall]) -> String {
     let mut table = String::from(
         "Dry run: no changing tool call was executed.\n\n| # | Tool | Resource | Verdict | Detail |\n|---|------|----------|---------|--------|\n",
     );
-    for (index, call) in calls.iter().enumerate() {
+    // One row per requested change: a call that repeats an earlier one
+    // (same tool and resource) is counted on that row, not given its own.
+    let mut rows: Vec<(&DryRunCall, usize)> = Vec::new();
+    for call in calls {
+        match rows
+            .iter_mut()
+            .find(|(row, _)| row.tool == call.tool && row.resource == call.resource)
+        {
+            Some((row, count)) => {
+                // The latest verdict stands for the change.
+                *row = call;
+                *count += 1;
+            }
+            None => rows.push((call, 1)),
+        }
+    }
+    for (index, (call, count)) in rows.into_iter().enumerate() {
+        let tool = if count > 1 {
+            format!("{} (x{count})", cell(&call.tool))
+        } else {
+            cell(&call.tool)
+        };
         let (verdict, detail) = match &call.would {
             crate::tools::DryRunOutcome::Allow => ("would be allowed", String::new()),
             crate::tools::DryRunOutcome::Deny { reason, stage } => (
@@ -259,7 +284,7 @@ pub fn dry_run_table(calls: &[DryRunCall]) -> String {
         table.push_str(&format!(
             "| {} | {} | {} | {} | {} |\n",
             index + 1,
-            cell(&call.tool),
+            tool,
             cell(&call.resource),
             verdict,
             detail
@@ -456,7 +481,22 @@ enum BudgetStop {
     Steps,
     ToolCalls,
     WallTime,
+    /// A dry-run turn kept repeating changes it had already rehearsed.
+    DryRunRepeats,
 }
+
+/// Simulated calls of a dry-run turn that repeat a change already rehearsed
+/// (same tool and resource) before the turn is ended: repeating a rehearsal
+/// changes nothing, so the model is retrying a result it misread.
+const DRY_RUN_MAX_REPEATS: usize = 2;
+
+/// What a dry-run tool result tells the model. It must not read as a
+/// failure: a model that takes "not executed" for an error retries the
+/// change, and then tries other tools.
+const DRY_RUN_NOTE: &str = "Rehearsal: this whole turn is a dry run. Every tool that changes anything is simulated, so nothing was changed, and that is expected, not an error. Count this change as done when planning what comes next; do not repeat it or make it with another tool. `would` is what the kernel would decide if the change were made for real.";
+
+/// The note for a simulated call that repeats a change already rehearsed.
+const DRY_RUN_REPEAT_NOTE: &str = "Already rehearsed: this change was simulated earlier in this dry run, and repeating it changes nothing. Do not retry it or try another tool for it; continue with the next change, or give your answer.";
 
 /// Mutable accounting for one logical turn, shared by the loop and its helpers.
 struct TurnState {
@@ -850,6 +890,9 @@ pub struct AgentExecutor {
     /// Decisions supplied for tool calls that paused for approval, keyed by
     /// tool call id. A call listed here is never asked about again.
     approval_decisions: std::collections::HashMap<String, ToolApprovalDecision>,
+    /// Where the approval of a paused call came from, by call id, when it
+    /// was not asked of a person (see `ToolCallReceipt::approval_source`).
+    approval_sources: std::collections::HashMap<String, String>,
     /// Answers supplied for paused `ask_user` calls, keyed by tool call id.
     user_answers: std::collections::HashMap<String, String>,
     /// The question the current pause is waiting on, until the kernel takes it.
@@ -976,6 +1019,7 @@ impl AgentExecutor {
             user_answers: std::collections::HashMap::new(),
             approval_interactive: false,
             approval_decisions: std::collections::HashMap::new(),
+            approval_sources: std::collections::HashMap::new(),
             pending_user_question: None,
             messages: vec![StandardMessage::system(&system_prompt)],
             cancel_token: CancellationToken::new(),
@@ -1509,9 +1553,12 @@ impl AgentExecutor {
     /// and read-only tools execute for real, so it can inspect its
     /// surroundings; every changing tool call is judged by the syscall gate
     /// but not executed, and the model receives
-    /// `{"dry_run": true, "would": …, "note": "not executed"}` as its result.
-    /// The turn's output ends with a table of those calls (see
-    /// [`dry_run_table`]).
+    /// `{"dry_run": true, "status": "rehearsed", "would": …, "note": …}` as
+    /// its result, worded so the model counts the change as done rather than
+    /// failed. A call that repeats a rehearsed change (same tool and
+    /// resource) is answered `already_rehearsed`, and after a few such
+    /// repeats the turn ends with a summary. The turn's output ends with a
+    /// table with one row per requested change (see [`dry_run_table`]).
     pub fn set_dry_run(&mut self, dry_run: bool) {
         self.dry_run = dry_run;
     }
@@ -1633,6 +1680,13 @@ impl AgentExecutor {
     /// model as denied.
     pub fn set_approval_interactive(&mut self, interactive: bool) {
         self.approval_interactive = interactive;
+    }
+
+    /// Record where the approval of a paused call came from, for the
+    /// receipt of the call when it runs.
+    pub fn supply_approval_source(&mut self, call_id: &str, source: &str) {
+        self.approval_sources
+            .insert(call_id.to_string(), source.to_string());
     }
 
     /// Record the decision on a tool call that paused for approval. The call
@@ -2374,6 +2428,7 @@ impl AgentExecutor {
                         executed: false,
                         files_changed: Vec::new(),
                         failure: None,
+                        approval_source: None,
                     },
                 })
                 .await;
@@ -2456,6 +2511,7 @@ impl AgentExecutor {
                     return Ok(BatchOutcome::Paused(Box::new(self.pause(turn).await)));
                 }
             };
+            let rehearsed = dry_run.is_some();
             self.dry_run_calls.extend(dry_run);
             let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
             self.emit(StreamEvent::ToolCallResult {
@@ -2470,11 +2526,21 @@ impl AgentExecutor {
                     executed,
                     files_changed,
                     failure,
+                    approval_source: if executed {
+                        self.approval_sources.get(&tool_call.id).cloned()
+                    } else {
+                        None
+                    },
                 },
             })
             .await;
             let message = self.tool_result_message(tool_call, &result, executed);
             self.messages.push(message);
+            if rehearsed && self.dry_run_repeats() >= DRY_RUN_MAX_REPEATS {
+                let reason = self.budget_stop_text(BudgetStop::DryRunRepeats);
+                self.skip_tool_calls(&tool_calls[index + 1..], &reason);
+                return Ok(BatchOutcome::Stop(BudgetStop::DryRunRepeats));
+            }
         }
         Ok(BatchOutcome::Continue)
     }
@@ -2485,6 +2551,20 @@ impl AgentExecutor {
             self.messages.push(StandardMessage::user(&message));
             self.emit(StreamEvent::SteeringApplied { message }).await;
         }
+    }
+
+    /// Simulated calls of this dry-run turn that repeat an earlier one (same
+    /// tool and resource).
+    fn dry_run_repeats(&self) -> usize {
+        self.dry_run_calls
+            .iter()
+            .enumerate()
+            .filter(|(index, call)| {
+                self.dry_run_calls[..*index]
+                    .iter()
+                    .any(|earlier| earlier.tool == call.tool && earlier.resource == call.resource)
+            })
+            .count()
     }
 
     fn tool_call_limit_reached(&self, tool_calls_made: usize) -> bool {
@@ -2523,6 +2603,10 @@ impl AgentExecutor {
                 "Stopped: turn wall-clock budget of {:?} reached.",
                 self.turn_deadline.unwrap_or_default()
             ),
+            BudgetStop::DryRunRepeats => {
+                "Dry run ended: the model kept repeating changes it had already rehearsed."
+                    .to_string()
+            }
         }
     }
 
@@ -2560,7 +2644,7 @@ impl AgentExecutor {
         self.observe_stop(TurnStop::Budget {
             budget: match stop {
                 BudgetStop::Steps => TurnBudget::Steps,
-                BudgetStop::ToolCalls => TurnBudget::ToolCalls,
+                BudgetStop::ToolCalls | BudgetStop::DryRunRepeats => TurnBudget::ToolCalls,
                 BudgetStop::WallTime => TurnBudget::WallTime,
             },
             summarized: summary.is_some(),
@@ -2584,6 +2668,9 @@ impl AgentExecutor {
             BudgetStop::Steps => "the step budget for this turn is used up",
             BudgetStop::ToolCalls => "the tool-call budget for this turn is used up",
             BudgetStop::WallTime => "the time budget for this turn is used up",
+            BudgetStop::DryRunRepeats => {
+                "this is a dry run and every requested change has been rehearsed; repeating them changes nothing"
+            }
         };
         let instruction = format!(
             "[Turn budget reached: {budget}.] No tools are available now; do not request any. Reply with a final summary for the user: what you completed in this turn, and what remains to be done."
@@ -3178,11 +3265,15 @@ impl AgentExecutor {
                     reason: format!("requires {policy:?} approval"),
                 },
             };
+            let repeat = self.dry_run_calls.iter().any(|earlier| {
+                earlier.tool == tool_call.name && earlier.resource == verdict.resource
+            });
             let result = serde_json::json!({
                 "dry_run": true,
+                "status": if repeat { "already_rehearsed" } else { "rehearsed" },
                 "would": verdict.would,
                 "resource": verdict.resource,
-                "note": "not executed",
+                "note": if repeat { DRY_RUN_REPEAT_NOTE } else { DRY_RUN_NOTE },
             })
             .to_string();
             return Ok(ToolOutcome {

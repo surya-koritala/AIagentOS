@@ -306,7 +306,14 @@ async fn main() {
     // "unavailable"; everything else on the wire is unaffected.
     match harness_server::HubConfig::from_config(&config) {
         Ok(hub_config) => {
-            harness_server::ConversationHub::install(&kernel, hub_config);
+            let hub = harness_server::ConversationHub::install(&kernel, hub_config);
+            // Turns that were waiting for a client when the server stopped
+            // raise their requests again before clients reconnect.
+            match hub.recover().await {
+                Ok(0) => {}
+                Ok(count) => tracing::info!(count, "conversation turns recovered after restart"),
+                Err(error) => tracing::warn!(%error, "conversation turns could not be recovered"),
+            }
         }
         Err(error) => {
             eprintln!("starlings-server: invalid [orchestrator] configuration: {error}");

@@ -664,7 +664,9 @@ impl ConversationCaller {
 
 /// The identity that started a turn. Only it (or an administrator of its
 /// tenant, or the trusted system operator) may answer the turn's requests.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Serialisable so a host can keep it with a turn that outlives a restart.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TurnOwner {
     /// The trusted system caller.
     System,
@@ -1088,6 +1090,27 @@ impl AgentKernelImpl {
         granted: ApprovalPolicy,
         events: Option<tokio::sync::mpsc::Sender<StreamEvent>>,
     ) -> Result<AgentOutput, KernelError> {
+        self.answer_tool_approval_from(agent_id, call_id, decision, granted, None, events)
+            .await
+    }
+
+    /// [`answer_tool_approval`](Self::answer_tool_approval), naming where an
+    /// approval came from when it was not asked of a person at that moment
+    /// (for example `plan:v2:sha256:…:s3`, an approved plan that listed the
+    /// exact call). The grant is the same exact, single-use grant; `source`
+    /// is recorded with the call in the turn's receipt
+    /// ([`ReceiptToolCall::approval_source`](crate::receipt::ReceiptToolCall::approval_source)).
+    /// The same restrictions apply: this is not a tool and not reachable by
+    /// a model.
+    pub async fn answer_tool_approval_from(
+        &self,
+        agent_id: AgentId,
+        call_id: &str,
+        decision: ToolApprovalDecision,
+        granted: ApprovalPolicy,
+        source: Option<String>,
+        events: Option<tokio::sync::mpsc::Sender<StreamEvent>>,
+    ) -> Result<AgentOutput, KernelError> {
         let Some((_, pending)) = self
             .pending_user_questions
             .remove_if(&agent_id, |_, pending| {
@@ -1121,6 +1144,9 @@ impl AgentKernelImpl {
                     granted,
                 )?;
             }
+            if let (ToolApprovalDecision::Approved, Some(source)) = (&decision, &source) {
+                executor.supply_approval_source(call_id, source);
+            }
             executor.supply_approval_decision(call_id, decision.clone());
             if let Some(events) = events.clone() {
                 executor.set_event_channel(events);
@@ -1144,7 +1170,7 @@ impl AgentKernelImpl {
                 executor.lock().await.clear_event_channel();
             }
         }
-        match result {
+        let outcome = match result {
             Ok((_, Some(output), _)) => Ok(output),
             Ok((_, None, _)) => Err(KernelError::Policy(
                 "the paused turn was no longer waiting for an approval".into(),
@@ -1158,7 +1184,9 @@ impl AgentKernelImpl {
                     .or_insert(pending);
                 Err(error)
             }
-        }
+        };
+        self.sync_pending_question_record(agent_id);
+        outcome
     }
 
     /// The steering queue of `agent_id`'s executor. Messages pushed while a
@@ -1206,6 +1234,7 @@ impl AgentKernelImpl {
                 "agent {agent_id} has no pending request '{question_id}'"
             )));
         };
+        self.sync_pending_question_record(agent_id);
         let lifecycle_lock = self.lifecycle_lock(agent_id);
         let _lifecycle = lifecycle_lock.lock().await;
         if let Some(executor) = self

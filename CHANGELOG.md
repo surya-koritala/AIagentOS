@@ -34,6 +34,61 @@ moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
   on a second, smaller model of the same provider (provider id
   `auxiliary`), under the same budgets, usage log and receipts; the verifier
   can use it with `[orchestrator.verifier] provider = "auxiliary"`.
+- Reloading a skill into a workspace on Windows no longer fails with a
+  sharing violation (OS error 32). The fresh copy is written beside the old
+  one and swapped in by rename, renames retry briefly while a scanner or
+  indexer holds a file, and a copy that could not be removed is cleaned up
+  on the next load.
+- Cloud deployment. Release tags push the qualified container images to
+  `ghcr.io/<owner>/<repo>` (`:<version>` and `:<version>-sandbox`), with
+  build provenance and the SPDX SBOM attached, and the release notes pin
+  both by digest. Pull requests and qualification runs still build without
+  pushing. New `runtime-sandbox` Dockerfile target with bubblewrap, git and
+  the egress forwarder, process isolation on; docs/SANDBOX.md lists the
+  container security options bwrap needs (not tested under gVisor or Kata).
+  docs/SERVER_QUICKSTART.md has a "Run it in the cloud" section.
+- Managed workspaces live under `[sandbox] workspace_root` (default
+  `<data_dir>/workspaces`, entrypoint `STARLINGS_WORKSPACE_ROOT`) instead of
+  the system temp directory, and an agent is re-attached to its workspace
+  after a restart. Workspaces already recorded under the old temp root are
+  still re-attached.
+- Conversation turns survive a `starlings-server` restart on the same data
+  directory. A turn waiting on a question or a tool approval asks again with
+  the same request id and continues when answered; only the turn's owner may
+  answer. A plan approval is asked again, never honoured from before the
+  restart. A turn that was generating ends `interrupted`.
+- Receipt signing key outside the data directory: `[receipts]
+  signing_key_path` (entrypoint `STARLINGS_RECEIPT_SIGNING_KEY_PATH`) loads
+  an Ed25519 PKCS#8 key and refuses a file others can read, a symlink or a
+  non-regular file. `starlingsctl receipt keygen` creates one. A
+  `ReceiptKeyBackend` trait lets a KMS sign without exposing its key. Every
+  signing key used is recorded, so receipts signed before a rotation still
+  verify.
+- Plan-approved calls: a changing plan step may list the exact calls needing
+  a per-tool approval that it will make (`calls`: tool, exact arguments,
+  `uses`). They are shown in the plan and the approval prompt and covered by
+  the approval digest. When the agent working that step makes exactly such a
+  call, the orchestrator answers the paused approval from the user's plan
+  approval with the kernel's exact single-use grant; the receipt records
+  `approval_source = "plan:v<version>:<digest>:<step>"` and the session log
+  `tool_approved_by_plan`. Any other call still asks the user. A plan
+  approved by configuration approves no listed call; a plan change, a
+  revocation or a restart drops them. The planner is told which tools ask
+  for every call and the plan reply schema has a `calls` field.
+- Dry runs: a simulated changing call now says the turn is a rehearsal and
+  the change counts as done (`"status": "rehearsed"`) instead of `"note":
+  "not executed"`, which models read as a failure and retried with other
+  tools (live acceptance fault 9). A repeat of a rehearsed change is marked
+  `already_rehearsed`, the verdict table has one row per change with the
+  repeats counted, and after two repeats the turn ends with a summary.
+- `ui_locate` with `coordinate_format = "auto"` picks the convention per
+  grounding model: operator hints
+  (`[[desktop.grounding.coordinate_hints]]`), then a hint table shipped as
+  data (`crates/kernel/data/grounding_hints.toml`: Qwen3-VL
+  `normalized_1000`, Claude `pixels`), then one calibration request per
+  model against a reference image of known geometry, and only then the
+  reply's values. Qwen3-VL no longer needs `coordinate_format` set by hand.
+
 - wasmtime 49.0.7 → 51.0.1 for RUSTSEC-2026-0633 to 0643 and 0646 to 0648
   (published 2026-12-04; the 49 line has no patched release). It pulls in
   zstd 0.14 and the matching cranelift, wasm-encoder and wit crates. Only the

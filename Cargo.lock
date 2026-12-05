@@ -6818,6 +6818,7 @@ dependencies = [
  "opentelemetry",
  "opentelemetry-proto",
  "opentelemetry_sdk",
+ "png 0.18.1",
  "proptest",
  "prost",
  "rcgen",

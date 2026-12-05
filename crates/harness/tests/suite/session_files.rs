@@ -44,6 +44,7 @@ fn step(id: &str, kind: StepKind, depends_on: &[&str]) -> PlanStep {
         tools: vec!["read_file".into()],
         depends_on: depends_on.iter().map(|id| id.to_string()).collect(),
         status: StepStatus::Pending,
+        approved_calls: Vec::new(),
     }
 }
 
@@ -162,6 +163,60 @@ async fn the_version_moves_only_when_the_content_changes() {
     );
     edited.steps[2].detail = "do something else".into();
     assert_ne!(edited.approval_digest(), plan().approval_digest());
+}
+
+#[test]
+fn listed_calls_are_covered_by_the_approval_digest() {
+    use harness::docs::{canonical_arguments, PlannedCall, SessionDoc};
+    let call = |arguments: serde_json::Value, uses| PlannedCall {
+        tool: "run_command".into(),
+        arguments,
+        uses,
+    };
+    // A plan without listed calls keeps the digest it always had.
+    let pinned = plan().approval_digest();
+    let mut listed = plan();
+    listed.steps[2].approved_calls = vec![call(json!({"command": "pytest", "args": ["-q"]}), 1)];
+    let with_call = listed.approval_digest();
+    assert_ne!(with_call, pinned, "listing a call changes what is approved");
+    // Key order and absent-vs-null do not change it; arguments and uses do.
+    listed.steps[2].approved_calls = vec![call(
+        json!({"args": ["-q"], "timeout_secs": null, "command": "pytest"}),
+        1,
+    )];
+    assert_eq!(listed.approval_digest(), with_call);
+    listed.steps[2].approved_calls = vec![call(json!({"command": "pytest", "args": ["-x"]}), 1)];
+    assert_ne!(listed.approval_digest(), with_call);
+    listed.steps[2].approved_calls = vec![call(json!({"command": "pytest", "args": ["-q"]}), 2)];
+    assert_ne!(listed.approval_digest(), with_call);
+
+    // Matching is exact on the canonical form.
+    let listed = call(json!({"command": "pytest", "args": ["-q"]}), 1);
+    assert!(listed.matches("run_command", &json!({"args": ["-q"], "command": "pytest"})));
+    assert!(listed.matches(
+        "run_command",
+        &json!({"command": "pytest", "args": ["-q"], "escalation": null})
+    ));
+    assert!(!listed.matches(
+        "run_command",
+        &json!({"command": "pytest", "args": ["-q", "-x"]})
+    ));
+    assert!(!listed.matches("run_command", &json!({"command": "pytest"})));
+    assert!(!listed.matches(
+        "run_command",
+        &json!({"command": "pytest", "args": ["-q"], "timeout_secs": 5})
+    ));
+    assert!(!listed.matches("delete_file", &json!({"command": "pytest", "args": ["-q"]})));
+    assert_eq!(
+        canonical_arguments(&json!({"b": [], "a": {"z": null, "y": 1}})),
+        json!({"a": {"y": 1}})
+    );
+    // The plan document shows the call.
+    let mut shown = plan();
+    shown.steps[2].approved_calls = vec![listed];
+    assert!(shown
+        .body()
+        .contains("Approved with the plan: `run_command"));
 }
 
 #[tokio::test]
@@ -403,8 +458,8 @@ fn step_strategy() -> impl Strategy<Value = PlanStep> {
     )
         .prop_map(|(id, title, detail, changing, tools, status)| PlanStep {
             id,
-            title,
-            detail,
+            title: title.clone(),
+            detail: detail.clone(),
             kind: if changing {
                 StepKind::Changing
             } else {
@@ -419,6 +474,15 @@ fn step_strategy() -> impl Strategy<Value = PlanStep> {
                 2 => StepStatus::Done,
                 3 => StepStatus::Failed,
                 _ => StepStatus::Skipped,
+            },
+            approved_calls: if changing {
+                vec![harness::docs::PlannedCall {
+                    tool: "run_command".into(),
+                    arguments: serde_json::json!({"command": detail.clone(), "args": [title.clone()]}),
+                    uses: 1 + u32::from(status),
+                }]
+            } else {
+                Vec::new()
             },
         })
 }

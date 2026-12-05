@@ -183,9 +183,10 @@ conversation is never modified or deleted.
   limits (see above).
 - Records already evicted by the store or record limits.
 - File ownership and timestamps; only content and permission bits return.
-- After a kernel restart checkpoints still list, but an agent's managed
-  workspace is created fresh, so there is nothing to rewind in the old one
-  unless the agent uses a fixed `workspace_dir`.
+- After a kernel restart an agent is re-attached to its managed workspace
+  under `<data_dir>/workspaces` (or `[sandbox] workspace_root`), so file
+  checkpoints still apply to it. An in-memory kernel keeps its workspaces in
+  the system temporary directory, which a restart may have emptied.
 
 The second manifest of a command step trusts size, mtime and mode to skip
 re-hashing unchanged files; a command that rewrites a file with the same size
@@ -216,10 +217,22 @@ true)`. Read-only tools execute normally. For every other tool the gate
 verdict is computed and the model receives a synthetic result,
 
 ```json
-{"dry_run": true, "would": "allow", "note": "not executed"}
+{"dry_run": true, "status": "rehearsed", "would": "allow", "resource": "a.txt",
+ "note": "Rehearsal: this whole turn is a dry run. … Count this change as done …"}
 ```
 
-The final output ends with a table of what would have been done. The turn's
+The note says that every changing tool is simulated, that this is expected
+and not an error, and that the change counts as done for planning. (An
+earlier wording, `"note": "not executed"`, was read by models as a failure,
+and they retried the change with other tools.) A call that repeats a change
+already rehearsed (same tool and resource) gets `"status":
+"already_rehearsed"`; after two such repeats the turn ends and the model is
+asked, with no tools offered, for its closing summary (the receipt's stop
+reason is `tool_call_budget`).
+
+The final output ends with a table of what would have been done, one row per
+requested change: repeats of a change are counted on its row (`write_file
+(x2)`), and the latest verdict stands. The turn's
 receipt has `mode: "dry_run"` and each such tool entry has `executed: false`.
 The model still runs and still costs tokens; only tool side effects are
 withheld.

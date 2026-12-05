@@ -1734,7 +1734,10 @@ async fn dry_run_turn_executes_no_changing_tool_but_runs_read_only_ones() {
         .filter(|message| message.role == "tool" && message.content.contains("\"dry_run\":true"))
         .collect();
     assert_eq!(synthetic.len(), expected.len());
-    assert!(synthetic[0].content.contains("\"note\":\"not executed\""));
+    // The result reads as a rehearsal, not as a failure.
+    assert!(synthetic[0].content.contains("\"status\":\"rehearsed\""));
+    assert!(synthetic[0].content.contains("Rehearsal"));
+    assert!(!synthetic[0].content.contains("not executed"));
     assert!(synthetic[0].content.contains("\"would\""));
 
     assert!(output.content.starts_with("planning finished"));
@@ -1768,6 +1771,79 @@ async fn dry_run_turn_executes_no_changing_tool_but_runs_read_only_ones() {
     // Back in normal mode the same executor executes changing calls again.
     executor.set_dry_run(false);
     assert!(!executor.dry_run());
+}
+
+#[tokio::test]
+async fn a_dry_run_that_repeats_rehearsed_changes_gets_one_row_per_change_and_ends() {
+    let (kernel, agent) = kernel_with_agent("elevated").await;
+    let write = |id: &str, path: &str, content: &str| {
+        tool_call(id, "write_file", json!({"path": path, "content": content}))
+    };
+    let responses = VecDeque::from(vec![
+        write("c1", "a.txt", "one"),
+        // The model misreads the result and retries.
+        write("c2", "a.txt", "one again"),
+        write("c3", "d.txt", "two"),
+        write("c4", "d.txt", "two again"),
+        // The turn ends after the second repeat: the next reply is the
+        // closing summary, asked for with no tools offered.
+        text("I rehearsed both changes."),
+    ]);
+    let spy = Arc::new(SpyBroker::default());
+    let mut executor = AgentExecutor::new(
+        agent,
+        Box::new(Script {
+            id: "scripted".into(),
+            responses: std::sync::Mutex::new(responses),
+        }),
+        Arc::clone(&spy) as Arc<dyn ResourceBroker>,
+        Arc::clone(&kernel.tool_registry),
+        kernel.context_manager.clone(),
+        kernel.syscall_gate.clone(),
+        "system".into(),
+    );
+    executor.set_max_steps(50);
+    executor.set_dry_run(true);
+    let output = executor.run("change a.txt and d.txt").await.unwrap();
+    assert!(spy.executed.lock().unwrap().is_empty());
+
+    // One row per requested change, with the repeat counted on it.
+    assert!(
+        output
+            .content
+            .contains("| 1 | write_file (x2) | a.txt | would be allowed |"),
+        "{}",
+        output.content
+    );
+    assert!(output
+        .content
+        .contains("| 2 | write_file (x2) | d.txt | would be allowed |"));
+    assert!(!output.content.contains("| 3 |"));
+    assert!(output.content.starts_with("I rehearsed both changes."));
+    assert_eq!(executor.dry_run_calls().len(), 4);
+
+    // The repeats were told so; nothing called the result a failure.
+    let results: Vec<&StandardMessage> = executor
+        .messages()
+        .iter()
+        .filter(|message| message.role == "tool")
+        .collect();
+    assert_eq!(results.len(), 4, "{results:#?}");
+    assert!(results[0].content.contains("\"status\":\"rehearsed\""));
+    assert!(results[1]
+        .content
+        .contains("\"status\":\"already_rehearsed\""));
+    assert!(results
+        .iter()
+        .all(|result| !result.content.contains("not executed")));
+    // The turn was ended at the repeat bound and asked for a summary.
+    assert!(executor
+        .messages()
+        .iter()
+        .any(|message| message.role == "user"
+            && message
+                .content
+                .contains("every requested change has been rehearsed")));
 }
 
 #[tokio::test]

@@ -229,6 +229,19 @@ jobs:
           fi
           gnome-keyring-daemon --components=secrets --daemonize --unlock \
             <<< 'starlings-ci-disposable-keyring'
+      - name: Create a disposable unlocked macOS keychain
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          # Headless runners (Namespace's macOS VMs) have no unlocked login
+          # keychain, so the native credential-store test gets Unavailable.
+          # Make a throwaway keychain the default for this job only.
+          keychain="$RUNNER_TEMP/starlings-ci.keychain-db"
+          security create-keychain -p starlings-ci "$keychain"
+          security set-keychain-settings "$keychain"
+          security unlock-keychain -p starlings-ci "$keychain"
+          security list-keychains -d user -s "$keychain"
+          security default-keychain -d user -s "$keychain"
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: tauri-ui-dist

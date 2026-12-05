@@ -364,6 +364,94 @@ impl SandboxManagerImpl {
         Ok(())
     }
 
+    /// Host path of the workspace of the agent's sandbox, when it has one.
+    pub fn workspace_dir_for_agent(&self, agent_id: AgentId) -> Option<PathBuf> {
+        let sandbox = self.get_sandbox_for_agent(agent_id)?;
+        self.sandboxes
+            .get(&sandbox)
+            .map(|state| state.workspace_dir.clone())
+    }
+
+    /// Run one hook program in the native process sandbox (see
+    /// [`crate::hooks`]): the same bubblewrap, seccomp and limit contract as
+    /// `run_command`, with the agent's workspace bound **read-only**, no
+    /// network, the event on standard input, and the hook's own timeout.
+    /// An agent without a sandbox gets an empty private directory as its
+    /// workspace. Where the process sandbox is unavailable the hook is not
+    /// run and the reason is returned; there is no unconfined fallback.
+    pub async fn run_hook_process(
+        &self,
+        invocation: &crate::hooks::HookInvocation,
+    ) -> Result<crate::hooks::HookProcessOutput, String> {
+        #[cfg(target_os = "linux")]
+        {
+            use crate::process_sandbox as native;
+            let settings = self.process_settings();
+            let bwrap = native::availability(&settings)?;
+            let state = self
+                .get_sandbox_for_agent(invocation.agent_id)
+                .and_then(|sandbox| self.sandboxes.get(&sandbox).map(|state| state.clone()));
+            let scratch = match &state {
+                Some(_) => None,
+                None => Some(
+                    PrivateDirectory::create()
+                        .map_err(|error| format!("hook workspace could not be created: {error}"))?,
+                ),
+            };
+            let workspace = match (&state, &scratch) {
+                (Some(state), _) => state.workspace_dir.clone(),
+                (None, Some(directory)) => directory.0.clone(),
+                (None, None) => return Err("hook workspace unavailable".into()),
+            };
+            let mut readonly_paths = settings.readonly_paths.clone();
+            readonly_paths.extend(invocation.readonly_paths.iter().cloned());
+            let mut limits = native::ProcessLimits::for_sandbox(
+                state.as_ref().and_then(|state| state.max_memory_bytes),
+                Some(crate::hooks::HOOK_MAX_FILE_BYTES),
+            );
+            limits.timeout = invocation.timeout;
+            limits.max_output_bytes = crate::hooks::HOOK_MAX_OUTPUT_BYTES;
+            let result = native::execute_with_input(
+                native::LaunchSpec {
+                    bwrap: &bwrap,
+                    workspace: &workspace,
+                    program: &invocation.program,
+                    arguments: &invocation.arguments,
+                    limits,
+                    readonly_paths: &readonly_paths,
+                    writable_paths: &[],
+                    network: None,
+                },
+                native::LaunchInput {
+                    stdin: Some(&invocation.stdin),
+                    workspace_read_only: true,
+                },
+            )
+            .await;
+            drop(scratch);
+            let value = result?;
+            Ok(crate::hooks::HookProcessOutput {
+                stdout: value
+                    .get("stdout")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                exit_code: value
+                    .get("exit_code")
+                    .and_then(serde_json::Value::as_i64)
+                    .and_then(|code| i32::try_from(code).ok()),
+            })
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = invocation;
+            Err(
+                "hooks run only in the Linux process sandbox, which this platform does not have"
+                    .into(),
+            )
+        }
+    }
+
     /// Current operator settings of the native process sandbox.
     pub fn process_settings(&self) -> crate::process_sandbox::ProcessSandboxSettings {
         self.process_settings

@@ -388,6 +388,11 @@ fn classify_result(r: &Result<u64, GateDenial>) -> Expected {
             // The oracle's cases never load a skill.
             panic!("unexpected skill restriction for an agent that loaded no skill");
         }
+        Err(GateDenial::HookDenied { .. }) => {
+            // The gate's decision function never runs hooks; the hook stage
+            // lives in `ToolRegistry::authorize_and_acquire_call`.
+            panic!("unexpected hook denial from the gate's decision function");
+        }
     }
 }
 

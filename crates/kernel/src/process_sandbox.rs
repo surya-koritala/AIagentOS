@@ -440,7 +440,8 @@ impl ProcessLimits {
 
 #[cfg(target_os = "linux")]
 pub use launcher::{
-    availability, execute, forwarder_path, spawn_service, LaunchSpec, NetworkBinding,
+    availability, execute, execute_with_input, forwarder_path, spawn_service, LaunchInput,
+    LaunchSpec, NetworkBinding,
 };
 
 #[cfg(target_os = "linux")]
@@ -527,6 +528,18 @@ mod launcher {
         pub writable_paths: &'a [PathBuf],
         /// Egress proxy binding; `None` leaves the command without network.
         pub network: Option<NetworkBinding<'a>>,
+    }
+
+    /// How one launch differs from a plain command: bytes for its standard
+    /// input and whether the workspace is mounted read-only. The default is
+    /// what [`execute`] uses: no input, a writable workspace.
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct LaunchInput<'a> {
+        /// Written to the command's standard input, which is then closed.
+        /// `None` connects standard input to `/dev/null`.
+        pub stdin: Option<&'a [u8]>,
+        /// Bind the workspace read-only instead of read-write (hooks).
+        pub workspace_read_only: bool,
     }
 
     fn is_executable(path: &Path) -> bool {
@@ -628,6 +641,7 @@ mod launcher {
         protected: &[(&str, RawFd)],
         running_as_root: bool,
         extra_environment: &[(String, String)],
+        workspace_read_only: bool,
     ) -> Vec<OsString> {
         let mut args: Vec<OsString> = NAMESPACE_FLAGS.iter().map(os).collect();
         args.extend(["--cap-drop", "ALL", "--hostname", "sandbox", "--clearenv"].map(os));
@@ -656,7 +670,12 @@ mod launcher {
         for path in spec.readonly_paths {
             args.extend([os("--ro-bind"), os(path), os(path)]);
         }
-        args.extend([os("--bind"), os(spec.workspace), os(WORKSPACE_MOUNT)]);
+        let workspace_bind = if workspace_read_only {
+            "--ro-bind"
+        } else {
+            "--bind"
+        };
+        args.extend([os(workspace_bind), os(spec.workspace), os(WORKSPACE_MOUNT)]);
         for (name, descriptor) in protected {
             args.extend([
                 os("--ro-bind-fd"),
@@ -809,6 +828,7 @@ mod launcher {
         spec: &LaunchSpec<'_>,
         extra_environment: &[(String, String)],
         stdin_piped: bool,
+        workspace_read_only: bool,
     ) -> Result<PreparedLaunch, String> {
         if !spec.workspace.is_absolute() {
             return Err("sandbox workspace must be an absolute path".into());
@@ -827,6 +847,7 @@ mod launcher {
             &protected_fds,
             running_as_root,
             extra_environment,
+            workspace_read_only,
         );
 
         let inherited: Vec<RawFd> = std::iter::once(seccomp.as_raw_fd())
@@ -896,7 +917,7 @@ mod launcher {
             mut command,
             _seccomp,
             _protected,
-        } = prepare_launch(&spec, environment, true)?;
+        } = prepare_launch(&spec, environment, true, false)?;
         command
             .spawn()
             .map_err(|error| format!("failed to start process sandbox: {error}"))
@@ -910,11 +931,21 @@ mod launcher {
     /// `spec.limits`. On timeout or output overflow the whole sandbox is
     /// killed and an error is returned.
     pub async fn execute(spec: LaunchSpec<'_>) -> Result<serde_json::Value, String> {
+        execute_with_input(spec, LaunchInput::default()).await
+    }
+
+    /// [`execute`] with standard input and a read-only workspace when
+    /// `input` asks for them. Everything else (namespaces, seccomp, limits,
+    /// the timeout and output caps) is identical.
+    pub async fn execute_with_input(
+        spec: LaunchSpec<'_>,
+        input: LaunchInput<'_>,
+    ) -> Result<serde_json::Value, String> {
         let PreparedLaunch {
             mut command,
             _seccomp,
             _protected,
-        } = prepare_launch(&spec, &[], false)?;
+        } = prepare_launch(&spec, &[], input.stdin.is_some(), input.workspace_read_only)?;
         let mut child = command
             .spawn()
             .map_err(|error| format!("failed to start process sandbox: {error}"))?;
@@ -942,10 +973,23 @@ mod launcher {
             .take()
             .ok_or_else(|| "sandbox stderr unavailable".to_string())?
             .take(cap + 1);
+        let stdin_pipe = child.stdin.take();
+        let stdin_bytes = input.stdin.unwrap_or_default();
+        let feed = async move {
+            if let Some(mut pipe) = stdin_pipe {
+                use tokio::io::AsyncWriteExt;
+                // A command that exits without reading its input closes the
+                // pipe; that is its business, not a launch failure.
+                let _ = pipe.write_all(stdin_bytes).await;
+                let _ = pipe.shutdown().await;
+            }
+            Ok::<(), String>(())
+        };
         let run = async {
             // `try_join!` stops at the first overflow instead of waiting for
             // the other stream of a command that is still producing output.
-            let (out, err) = tokio::try_join!(
+            let ((), out, err) = tokio::try_join!(
+                feed,
                 read_capped(&mut stdout, cap, "stdout"),
                 read_capped(&mut stderr, cap, "stderr")
             )?;
@@ -1016,6 +1060,7 @@ mod launcher {
                 &[(".git", 9)],
                 true,
                 &[],
+                false,
             ));
             for flag in [
                 "--unshare-user",
@@ -1072,6 +1117,7 @@ mod launcher {
                 &[],
                 false,
                 &[("LOG".into(), "1".into()), ("PATH".into(), "/evil".into())],
+                false,
             ));
             let joined = args.join("\u{1f}");
             assert!(args.iter().any(|arg| arg == "--unshare-net"));

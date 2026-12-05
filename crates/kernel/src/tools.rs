@@ -480,6 +480,9 @@ pub enum GateStage {
     Capability,
     /// The MAC policy denies the action on the resource.
     Mac,
+    /// An operator `pre_tool_use` hook denied the call (see
+    /// [`crate::hooks`]). Dry runs never run hooks, so they never report it.
+    Hook,
     /// The tool needs a single-use approval that has not been granted.
     Approval,
     /// Cgroup membership or admission state is unavailable.
@@ -495,6 +498,7 @@ impl GateStage {
             GateDenial::ApprovalRequired { .. } => Self::Approval,
             GateDenial::MissingCapability(_) => Self::Capability,
             GateDenial::MacDeny { .. } => Self::Mac,
+            GateDenial::HookDenied { .. } => Self::Hook,
             GateDenial::NotInNamespace { .. } => Self::Namespace,
             GateDenial::ChangeRequiresPlanApproval { .. } => Self::RunMode,
             GateDenial::OutsideSkillDeclaration { .. } => Self::SkillScope,
@@ -664,6 +668,9 @@ pub struct ToolRegistry {
     call_assessor: std::sync::OnceLock<Arc<dyn CallAssessor>>,
     /// Per-call classifier for desktop actions.
     desktop_assessor: std::sync::OnceLock<Arc<dyn CallAssessor>>,
+    /// Operator hooks consulted between the MAC and approval stages
+    /// (see [`crate::hooks`]).
+    hooks: std::sync::RwLock<Option<Arc<crate::hooks::HookManager>>>,
 }
 
 /// The built-in tools offered to a model by default (25). Every other built-in
@@ -726,6 +733,7 @@ impl ToolRegistry {
             offer_desktop: std::sync::atomic::AtomicU8::new(0),
             call_assessor: std::sync::OnceLock::new(),
             desktop_assessor: std::sync::OnceLock::new(),
+            hooks: std::sync::RwLock::new(None),
         };
         registry.register_builtins();
         registry
@@ -1514,6 +1522,8 @@ impl ToolRegistry {
     {
         let (mut prepared, request_identity) =
             self.prepare_gated_call(gate, agent_id, name, arguments, binding_id)?;
+        self.run_pre_tool_hooks(gate, agent_id, name, arguments, &prepared)
+            .await?;
         let (_, guard, proof) = gate
             .authorize_and_acquire_tool_call_declared_contract(
                 agent_id,
@@ -1532,6 +1542,67 @@ impl ToolRegistry {
             .map_err(ToolAuthorizationError::Denied)?;
         prepared.request.gate_admission = Some(proof);
         Ok((prepared, guard))
+    }
+
+    /// Install (or remove) the operator hooks consulted on every executable
+    /// call. See [`crate::hooks`].
+    pub fn set_hook_manager(&self, hooks: Option<Arc<crate::hooks::HookManager>>) {
+        if let Ok(mut slot) = self.hooks.write() {
+            *slot = hooks.filter(|hooks| !hooks.is_inert());
+        }
+    }
+
+    /// The installed hook manager, when hooks can run.
+    pub fn hook_manager(&self) -> Option<Arc<crate::hooks::HookManager>> {
+        self.hooks.read().ok().and_then(|slot| slot.clone())
+    }
+
+    /// The hook stage of the gate. It sits after the declaration, namespace,
+    /// run-mode, skill-scope, capability and MAC stages and before approval:
+    /// the hooks run only when the gate's own decision function (evaluated
+    /// without side effects) admits the call or asks only for an approval,
+    /// so a denied call never prompts anyone. A hook can only deny; on "no
+    /// objection" the caller still runs the full gate, approval included.
+    async fn run_pre_tool_hooks(
+        &self,
+        gate: &crate::syscall_gate::SyscallGate,
+        agent_id: AgentId,
+        name: &str,
+        arguments: &serde_json::Value,
+        prepared: &PreparedToolExecution,
+    ) -> Result<(), ToolAuthorizationError> {
+        let Some(hooks) = self.hook_manager() else {
+            return Ok(());
+        };
+        let earlier_stages = gate
+            .dry_run_tool_call_declared_contract(
+                agent_id,
+                name,
+                &prepared.authorization.resource,
+                &prepared.authorization.security,
+                &prepared.approval_contract_digest,
+            )
+            .await;
+        match earlier_stages {
+            Ok(()) | Err(crate::syscall_gate::GateDenial::ApprovalRequired { .. }) => {}
+            // An earlier stage refuses: the full gate call reports it, and
+            // no hook runs for a call that cannot be made.
+            Err(_) => return Ok(()),
+        }
+        // Hooks see the arguments with secret values replaced by digests.
+        let shown = serde_json::from_str(&self.display_arguments(agent_id, name, arguments))
+            .unwrap_or(serde_json::Value::Null);
+        let context = crate::hooks::HookContext::new(agent_id, gate.pid_of(agent_id).unwrap_or(0));
+        if let Err(denial) = hooks.pre_tool_use(&context, name, &shown).await {
+            let denial = crate::syscall_gate::GateDenial::HookDenied {
+                tool: name.to_string(),
+                hook: denial.hook,
+                reason: denial.reason,
+            };
+            gate.record_hook_denial(agent_id, &denial);
+            return Err(ToolAuthorizationError::Denied(denial));
+        }
+        Ok(())
     }
 
     /// Everything [`authorize_and_acquire_bound_call`] does before it asks

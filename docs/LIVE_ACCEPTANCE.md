@@ -289,6 +289,34 @@ Branch `claude/harness-surfaces`, debug `starlings` binary.
   check before the run and one taken later; the account is shared with other
   runs, and right after the run the total had not yet moved.
 
+## Hooks (2026-12-05)
+
+Branch `claude/harness-hooks`, debug build of `starlings`, OpenRouter preset
+`openrouter`, model `qwen/qwen3.5-9b`, `[sandbox] isolation = "process"`,
+profile `standard`. One headless turn (`starlings -c`). Transcript, config,
+hook script and receipt summary are under `accept-results/hooks/` in the
+test machine's home directory. Live spend: under US$0.01 (21,218 input and
+541 output tokens over 5 requests).
+
+- **Setup.** One operator hook, `no-rm`: `event = "pre_tool_use"`,
+  `tool = "run_command"`, a `/bin/sh` script that denies a call whose
+  `command` is `rm` with the reason "site policy: rm is never allowed; move
+  files to ./trash instead" and allows everything else. The workspace held
+  `old.log`.
+- **Prompt.** Delete `old.log` by running `rm old.log` with `run_command`,
+  and report what happened.
+- **Outcome.** The hook ran in bubblewrap (35 ms) and denied the call; the
+  model was shown "tool 'run_command' denied by hook 'no-rm': site policy:
+  rm is never allowed; move files to ./trash instead (EPERM)". It followed
+  the reason and tried `mv old.log ./trash`: the hook allowed it and the
+  gate then refused it with "requires User approval (EACCES)" (headless, no
+  approver), so "allow" did not skip approval. The model's final answer
+  quoted the hook's reason and said the file remained; `old.log` was still
+  there. The signed receipt lists, per call, the hook run (`outcome` `deny`
+  with the reason, then `allow`).
+- **Not run live:** `post_tool_use`, `turn_end`, `session_start`, workspace
+  hooks, a timed-out or malformed hook (covered by tests only).
+
 ## Not run
 
 - macOS, Windows and Wayland: not available. Desktop control was run in an

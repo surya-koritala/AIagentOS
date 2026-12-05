@@ -286,23 +286,28 @@ impl ObservabilityEngine for ObservabilityEngineImpl {
 }
 
 /// Let the syscall gate write MAC `audit` decisions (and denials) into the
-/// agent activity log. The action type is `mac_audit` (allowed) or `mac_deny`,
+/// agent activity log. The action type is `mac_audit` (allowed) or `mac_deny`
+/// (hook runs: `hook_run` or `hook_deny`),
 /// so audit queries can filter for security events via [`LogFilter`].
 impl crate::syscall_gate::AuditSink for ObservabilityEngineImpl {
     fn audit(&self, event: crate::syscall_gate::AuditEvent) {
         use crate::syscall_gate::AuditDecision;
-        let (action_type, verb) = match event.decision {
-            AuditDecision::Allowed => ("mac_audit", "allowed"),
-            AuditDecision::Denied => ("mac_deny", "denied"),
+        let hook = event.action == crate::hooks::HOOK_AUDIT_ACTION;
+        let (action_type, verb) = match (hook, event.decision) {
+            (true, AuditDecision::Allowed) => ("hook_run", "ran"),
+            (true, AuditDecision::Denied) => ("hook_deny", "denied"),
+            (false, AuditDecision::Allowed) => ("mac_audit", "allowed"),
+            (false, AuditDecision::Denied) => ("mac_deny", "denied"),
         };
+        let subsystem = if hook { "hook" } else { "MAC" };
         self.log_action(
             event.agent,
             AgentAction {
                 id: uuid::Uuid::new_v4(),
                 action_type: action_type.into(),
                 description: format!(
-                    "MAC {} {} ({}) on {} [pid {}]",
-                    verb, event.tool, event.action, event.resource, event.pid
+                    "{} {} {} ({}) on {} [pid {}]",
+                    subsystem, verb, event.tool, event.action, event.resource, event.pid
                 ),
                 resources_accessed: vec![event.resource],
                 reasoning: None,

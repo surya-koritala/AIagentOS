@@ -258,6 +258,27 @@ Tests: `tests/src/os_enforcement.rs` (`research_mode_denies_changing_tools_regar
   capability set that is the intersection with the parent's (a read-only step
   gets the `read-only` profile), and the parent's run mode. The Linux
   analogue is `clone` with a bounding set.
+- **Private workspaces (kernel, opt-in).** With
+  `SubagentSpec::private_workspace` a write-capable child gets its own copy
+  of the parent's workspace (`crates/kernel/src/overlay.rs`; the analogue is
+  an overlay mount in a private mount namespace) instead of the parent's
+  workspace, so parallel writers cannot collide. The copy is a managed
+  workspace under the sandbox manager's private root, outside the parent's
+  workspace: it is removed when the child is killed or erased and at
+  shutdown, and an orphaned copy is removed at start-up. A `.git` directory
+  is copied with the rest, so the child's copy is a standalone repository; no
+  `git worktree` or branch is created. The copy is refused, with an error
+  naming the limit, above the parent sandbox's disk budget (at most 256 MiB)
+  or 50,000 entries. `AgentKernelImpl::subagent_workspace_changes(parent,
+  child)` returns the changed files (created, modified, deleted, with
+  digests, and a conflict flag when the parent's copy changed since the
+  spawn) and an `apply_patch` envelope with the changes that apply cleanly.
+  The kernel never merges: the parent applies the patch through the gated
+  `apply_patch` call, deletions through `delete_file`. Read the changes before
+  the child is retired; the record of the copy is kept in memory, so after a
+  restart it is refused. Read-only children always share the parent's
+  workspace. The orchestrator does not set `private_workspace` yet, so
+  orchestrated children still work in the parent's workspace.
 - **Budget.** Each child has `ChildBudget { max_steps, max_tool_calls,
   max_tokens, wall_time }`. Steps, tool calls and the deadline are enforced by
   the kernel per turn; the token total is checked by the harness after each

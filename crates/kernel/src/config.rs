@@ -1160,6 +1160,11 @@ pub struct Config {
     /// provider. See `docs/COMPUTER_CONTROL.md`.
     #[serde(default)]
     pub desktop: crate::desktop::DesktopSettings,
+    /// MCP servers whose tools agents may call (`[mcp]`, `[[mcp.servers]]`).
+    /// stdio servers run only in the Linux process sandbox. See
+    /// `docs/MCP.md`.
+    #[serde(default)]
+    pub mcp: crate::mcp::McpConfig,
     /// Permission profile assigned to agents created by the CLI. Drives both
     /// the syscall-gate capability set (`caps_for_profile`) and the resource
     /// broker's MAC-style access rules. Defaults to "standard" (read/write/
@@ -1596,6 +1601,7 @@ impl Default for Config {
             web_search: None,
             browser: crate::browser::BrowserSettings::default(),
             desktop: crate::desktop::DesktopSettings::default(),
+            mcp: crate::mcp::McpConfig::default(),
             permission_profile: default_permission_profile(),
             budgets: BudgetConfig::default(),
             memory: crate::context::MemoryConfig::default(),

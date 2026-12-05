@@ -276,6 +276,20 @@ async fn main() {
     }
     // Make SendMessage syscalls functional against the configured backend.
     register_providers(&kernel, &config);
+    starlings_cli::providers::register_auxiliary_model(&kernel, &config);
+    // Project guidance from the agents' default workspace (its repository
+    // root down to it), unless `[project_instructions] enabled = false`.
+    let workspace = kernel.sandbox_manager.default_agent_config().workspace_dir;
+    for line in starlings_cli::session::load_project_instructions(
+        &kernel,
+        config.project_instructions.enabled,
+        Some(workspace.as_path()),
+        config.project_instructions.max_bytes,
+    )
+    .await
+    {
+        tracing::info!("{line}");
+    }
     if config.service_dir.is_some() {
         if let Err(error) = kernel.boot_services().await {
             tracing::error!(error = %error, "service boot failed; rolling back started services");
@@ -292,7 +306,14 @@ async fn main() {
     // "unavailable"; everything else on the wire is unaffected.
     match harness_server::HubConfig::from_config(&config) {
         Ok(hub_config) => {
-            harness_server::ConversationHub::install(&kernel, hub_config);
+            let hub = harness_server::ConversationHub::install(&kernel, hub_config);
+            // Turns that were waiting for a client when the server stopped
+            // raise their requests again before clients reconnect.
+            match hub.recover().await {
+                Ok(0) => {}
+                Ok(count) => tracing::info!(count, "conversation turns recovered after restart"),
+                Err(error) => tracing::warn!(%error, "conversation turns could not be recovered"),
+            }
         }
         Err(error) => {
             eprintln!("starlings-server: invalid [orchestrator] configuration: {error}");

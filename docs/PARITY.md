@@ -35,12 +35,12 @@ named under each surface.
 | Plan mode / orchestrator † | yes | no [19] | partial [20] | partial [21] | yes | partial [22] |
 | Sub-agent visibility † | yes | no [23] | yes | partial [24] | yes | pending [25] |
 | Memory commands † | no [26] | no [27] | pending [28] | pending [29] | yes | no [30] |
-| Rewind | partial [31] | pending [32] | pending [33] | pending [34] | pending [35] | pending [36] |
-| Receipts † | no [37] | no [38] | partial [39] | partial [40] | yes | no [41] |
-| Dry-run | yes | pending [42] | pending [43] | pending [44] | pending [45] | pending [46] |
-| Computer/browser control visibility | partial [47] | pending [48] | pending [49] | pending [50] | pending [51] | partial [52] |
-| Skills | partial [53] | pending [54] | partial [55] | pending [56] | partial [57] | partial [58] |
-| Context compaction | partial [59] | partial [60] | partial [61] | pending [62] | yes | partial [63] |
+| Rewind | partial [31] | no [32] | yes | pending [33] | yes | yes |
+| Receipts † | no [34] | no [35] | partial [36] | partial [37] | yes | no [38] |
+| Dry-run | yes | no [39] | yes | pending [40] | yes | yes |
+| Computer/browser control visibility | partial [41] | pending [42] | pending [43] | pending [44] | pending [45] | partial [46] |
+| Skills | partial [47] | no [48] | partial [49] | pending [50] | partial [51] | partial [52] |
+| Context compaction | partial [53] | partial [54] | partial [55] | pending [56] | yes | partial [57] |
 
 ## Notes
 
@@ -75,35 +75,29 @@ named under each surface.
 29. **Memory commands — desktop** (pending): no memory commands in the desktop backend
 30. **Memory commands — ACP** (no): ACP has no memory operations; use `starlingsctl memory`
 31. **Rewind — starlings CLI** (partial): `/checkpoints`, `/rewind` and `/undo` in the interactive REPL; there is no headless flag
-32. **Rewind — starlings-code** (pending): the kernel has file checkpoints and rewind, but the conversation protocol has no rewind operation yet
-33. **Rewind — TUI** (pending): the kernel has file checkpoints and rewind, but the conversation protocol has no rewind operation yet
-34. **Rewind — desktop** (pending): the kernel has file checkpoints and rewind, but the conversation protocol has no rewind operation yet
-35. **Rewind — server / SDK** (pending): the kernel has file checkpoints and rewind, but the conversation protocol has no rewind operation yet
-36. **Rewind — ACP** (pending): the kernel has file checkpoints and rewind, but the conversation protocol has no rewind operation yet
-37. **Receipts — starlings CLI** (no): receipts are listed and verified with `starlingsctl receipts`; the REPL does not print them
-38. **Receipts — starlings-code** (no): receipts are listed and verified with `starlingsctl receipts`
-39. **Receipts — TUI** (partial): a turn's receipt id is shown; listing and verifying is `starlingsctl receipts`
-40. **Receipts — desktop** (partial): a turn's receipt id is returned to the UI; there is no list or verify view
-41. **Receipts — ACP** (no): ACP has no receipt operations; use `starlingsctl receipts`
-42. **Dry-run — starlings-code** (pending): the kernel has dry-run turns, but no wire operation switches them on yet
-43. **Dry-run — TUI** (pending): the kernel has dry-run turns, but no wire operation switches them on yet
-44. **Dry-run — desktop** (pending): the kernel has dry-run turns, but no wire operation switches them on yet
-45. **Dry-run — server / SDK** (pending): the kernel has dry-run turns, but no wire operation switches them on yet
-46. **Dry-run — ACP** (pending): `starlings acp` does not accept `--dry-run`
-47. **Computer/browser control visibility — starlings CLI** (partial): in a build with the `browser` feature and `[browser] enabled`, browser tool calls are shown as tool-call lines; the action class, snapshots and screenshots are not shown
-48. **Computer/browser control visibility — starlings-code** (pending): `starlings-server` installs no browser driver, so browser tools are unavailable to wire clients
-49. **Computer/browser control visibility — TUI** (pending): `starlings-server` installs no browser driver, so browser tools are unavailable to wire clients
-50. **Computer/browser control visibility — desktop** (pending): `starlings-server` installs no browser driver, so browser tools are unavailable to wire clients
-51. **Computer/browser control visibility — server / SDK** (pending): `starlings-server` installs no browser driver, so browser tools are unavailable to wire clients
-52. **Computer/browser control visibility — ACP** (partial): in a build with the `browser` feature and `[browser] enabled`, browser tool calls are sent as tool calls of kind `other`; the action class, snapshots and screenshots are not sent
-53. **Skills — starlings CLI** (partial): the model loads enabled skills through the `skill` and `skill_read` tools and the calls are shown like any tool call; listing, installing and enabling are `starlingsctl skill` commands; not exercised through this surface's own tests
-54. **Skills — starlings-code** (pending): listing and managing skills is `starlingsctl skill`; this surface has not been exercised with a skill
-55. **Skills — TUI** (partial): the model loads enabled skills through the `skill` and `skill_read` tools and the calls are shown like any tool call; listing, installing and enabling are `starlingsctl skill` commands; not exercised through this surface's own tests
-56. **Skills — desktop** (pending): listing and managing skills is `starlingsctl skill`; this surface has not been exercised with a skill
-57. **Skills — server / SDK** (partial): the model loads enabled skills through the `skill` and `skill_read` tools and the calls are shown like any tool call; listing, installing and enabling are `starlingsctl skill` commands; not exercised through this surface's own tests
-58. **Skills — ACP** (partial): the model loads enabled skills through the `skill` and `skill_read` tools and the calls are shown like any tool call; listing, installing and enabling are `starlingsctl skill` commands; not exercised through this surface's own tests
-59. **Context compaction — starlings CLI** (partial): automatic compaction on every turn and `/compact [focus]` in the interactive REPL; there is no headless flag
-60. **Context compaction — starlings-code** (partial): automatic compaction applies to its kernel turns; a batch job has no command to compact by hand
-61. **Context compaction — TUI** (partial): automatic compaction is shown as a note in the conversation view; the TUI has no slash commands, so compacting by hand is `thread_compact` through the SDK
-62. **Context compaction — desktop** (pending): automatic compaction applies to its turns, but no desktop command calls `thread_compact` and no view shows compaction items
-63. **Context compaction — ACP** (partial): automatic compaction applies to its turns; `starlings acp` advertises no slash commands, so there is no compacting by hand
+32. **Rewind — starlings-code** (no): a job has no conversation thread to rewind; each candidate is its own branch, kept or discarded by the job's tests
+33. **Rewind — desktop** (pending): the conversation protocol has `thread_checkpoints_list`, `thread_rewind` and `thread_undo` and the SDK calls them, but this surface does not yet
+34. **Receipts — starlings CLI** (no): receipts are listed and verified with `starlingsctl receipts`; the REPL does not print them
+35. **Receipts — starlings-code** (no): receipts are listed and verified with `starlingsctl receipts`
+36. **Receipts — TUI** (partial): a turn's receipt id is shown; listing and verifying is `starlingsctl receipts`
+37. **Receipts — desktop** (partial): a turn's receipt id is returned to the UI; there is no list or verify view
+38. **Receipts — ACP** (no): ACP has no receipt operations; use `starlingsctl receipts`
+39. **Dry-run — starlings-code** (no): a job's edits are JSON proposals the job applies itself, not tool calls the gate could judge without running
+40. **Dry-run — desktop** (pending): the conversation protocol has `turn_start` with `dry_run` and `thread_dry_run_tool`, but this surface does not call them yet
+41. **Computer/browser control visibility — starlings CLI** (partial): in a build with the `browser` feature and `[browser] enabled`, browser tool calls are shown as tool-call lines; the action class, snapshots and screenshots are not shown
+42. **Computer/browser control visibility — starlings-code** (pending): `starlings-server` installs no browser driver, so browser tools are unavailable to wire clients
+43. **Computer/browser control visibility — TUI** (pending): `starlings-server` installs no browser driver, so browser tools are unavailable to wire clients
+44. **Computer/browser control visibility — desktop** (pending): `starlings-server` installs no browser driver, so browser tools are unavailable to wire clients
+45. **Computer/browser control visibility — server / SDK** (pending): `starlings-server` installs no browser driver, so browser tools are unavailable to wire clients
+46. **Computer/browser control visibility — ACP** (partial): in a build with the `browser` feature and `[browser] enabled`, browser tool calls are sent as tool calls of kind `other`; the action class, snapshots and screenshots are not sent
+47. **Skills — starlings CLI** (partial): the model loads enabled skills through the `skill` and `skill_read` tools and the calls are shown like any tool call; listing, installing and enabling are `starlingsctl skill` commands; not exercised through this surface's own tests
+48. **Skills — starlings-code** (no): the job refuses any model tool call, so a model cannot load a skill; skills are managed with `starlingsctl skill`
+49. **Skills — TUI** (partial): skills that apply to a thread are listed and enabled or disabled over the wire (`thread_skills_list`, `thread_skill_set`), and the model loads enabled ones through the `skill` tools; installing, signing and trusting are `starlingsctl skill` commands on the local store
+50. **Skills — desktop** (pending): the conversation protocol has `thread_skills_list` and `thread_skill_set`, but this surface does not call them yet
+51. **Skills — server / SDK** (partial): skills that apply to a thread are listed and enabled or disabled over the wire (`thread_skills_list`, `thread_skill_set`), and the model loads enabled ones through the `skill` tools; installing, signing and trusting are `starlingsctl skill` commands on the local store
+52. **Skills — ACP** (partial): `/skills` lists the skills that apply to the session and `/skill enable|disable` switches one (announced with `available_commands_update`); the model loads enabled skills through the `skill` tools; installing is `starlingsctl skill`
+53. **Context compaction — starlings CLI** (partial): automatic compaction on every turn and `/compact [focus]` in the interactive REPL; there is no headless flag
+54. **Context compaction — starlings-code** (partial): automatic compaction applies to its kernel turns; a batch job has no command to compact by hand
+55. **Context compaction — TUI** (partial): automatic compaction is shown as a note in the conversation view; the TUI has no `/compact` command, so compacting by hand is `thread_compact` through the SDK
+56. **Context compaction — desktop** (pending): automatic compaction applies to its turns, but no desktop command calls `thread_compact` and no view shows compaction items
+57. **Context compaction — ACP** (partial): automatic compaction applies to its turns; `starlings acp` has no `/compact` command, so there is no compacting by hand

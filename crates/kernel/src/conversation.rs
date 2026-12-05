@@ -678,7 +678,11 @@ impl ConversationCaller {
 
 /// The identity that started a turn. Only it (or an administrator of its
 /// tenant, or the trusted system operator) may answer the turn's requests.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The same identity is recorded as a thread's owner when the thread is
+/// started (see [`authorize_thread_access`]).
+/// Serialisable so a host can keep it with a turn that outlives a restart.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TurnOwner {
     /// The trusted system caller.
     System,
@@ -763,6 +767,127 @@ pub fn authorize_answer(
         }
     }
     Ok(level)
+}
+
+/// What a thread operation does to the thread, for
+/// [`authorize_thread_access`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThreadAccess {
+    /// Reads the thread's history or workspace state (checkpoints, skills,
+    /// a gate dry run).
+    Read,
+    /// Changes the thread's own state (a rewind, or a skill scoped to the
+    /// thread's agent).
+    Change,
+    /// Changes state every agent of the tenant shares (a global or project
+    /// skill): tenant administrators only.
+    TenantAdmin,
+}
+
+/// Whether `caller` may perform an operation of kind `access` on a thread
+/// owned by `owner` (`None` for a thread started before owners were
+/// recorded).
+///
+/// The rule follows [`authorize_answer`]:
+///
+/// - the trusted system caller may do anything;
+/// - a read-only credential may do none of these;
+/// - a tenant principal must be in the thread's tenant (the wire checks
+///   that against the thread's agent before the host runs), and must be the
+///   user who started the thread unless it is a tenant administrator;
+/// - a thread the system operator started, or one with no recorded owner,
+///   is reached by the system operator or, for an unowned thread, a tenant
+///   administrator;
+/// - [`ThreadAccess::TenantAdmin`] needs a tenant administrator whatever
+///   the owner.
+pub fn authorize_thread_access(
+    owner: Option<&TurnOwner>,
+    caller: &ConversationCaller,
+    access: ThreadAccess,
+) -> Result<(), AnswerDenied> {
+    let Some(principal) = caller.principal.as_ref() else {
+        return Ok(());
+    };
+    if principal.role == Role::ReadOnly {
+        return Err(AnswerDenied::Role(principal.role.as_str()));
+    }
+    let admin = principal.role == Role::Admin;
+    match owner {
+        Some(TurnOwner::System) => return Err(AnswerDenied::NotOwner),
+        Some(TurnOwner::User { tenant_id, user_id }) => {
+            if *tenant_id != principal.tenant_id {
+                return Err(AnswerDenied::Tenant);
+            }
+            if *user_id != principal.user_id && !admin {
+                return Err(AnswerDenied::NotOwner);
+            }
+        }
+        None if !admin => return Err(AnswerDenied::NotOwner),
+        None => {}
+    }
+    if access == ThreadAccess::TenantAdmin && !admin {
+        return Err(AnswerDenied::AdministratorRequired);
+    }
+    Ok(())
+}
+
+/// What the conversation host has recorded about who owns an agent's
+/// thread, for the kernel's ownership fence (see
+/// [`ConversationHost::thread_owner`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ThreadOwnership {
+    /// No thread has been started on the agent. Operations on the agent are
+    /// fenced by its tenant only.
+    NoThread,
+    /// A thread whose owner was not recorded: one started before owners
+    /// were recorded, or whose record cannot be read. Only the trusted
+    /// system caller and a tenant administrator may reach it.
+    Unrecorded,
+    /// The identity that started (or forked) the thread.
+    Owned(TurnOwner),
+}
+
+impl ThreadOwnership {
+    /// Whether `caller` may perform an operation of kind `access` on the
+    /// agent: always for an agent with no thread, otherwise
+    /// [`authorize_thread_access`] against the recorded owner.
+    pub fn authorize(
+        &self,
+        caller: &ConversationCaller,
+        access: ThreadAccess,
+    ) -> Result<(), AnswerDenied> {
+        match self {
+            Self::NoThread => Ok(()),
+            Self::Unrecorded => authorize_thread_access(None, caller, access),
+            Self::Owned(owner) => authorize_thread_access(Some(owner), caller, access),
+        }
+    }
+}
+
+/// One skill as a thread sees it (`thread_skills_list`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadSkill {
+    /// Skill name.
+    pub name: String,
+    /// Version.
+    pub version: String,
+    /// What it does.
+    pub description: String,
+    /// `global`, `project:KEY` or `agent:UUID`.
+    pub scope: String,
+    /// Whether it is enabled.
+    pub enabled: bool,
+    /// Whether the thread's agent sees it now: enabled, and not shadowed by
+    /// a more specific skill of the same name.
+    pub visible: bool,
+    /// `trusted` or `untrusted`.
+    pub trust: crate::skills::SkillTrust,
+    /// `installed` or `agent_authored`.
+    pub source: crate::skills::SkillSource,
+    /// `unsigned`, or `KEY_ID (PUBLISHER)`.
+    pub signer: String,
+    /// Digest of the skill's files.
+    pub digest: String,
 }
 
 /// The opaque digest of a tool call's full arguments, identical to the
@@ -952,6 +1077,56 @@ pub enum ConversationRequest {
         /// File name.
         name: String,
     },
+    /// List the file checkpoints of the thread's conversation.
+    CheckpointsList {
+        /// The thread.
+        thread: AgentId,
+    },
+    /// Rewind files and/or the conversation to just before a checkpoint.
+    Rewind {
+        /// The thread.
+        thread: AgentId,
+        /// Checkpoint; `None` is the start of the latest turn.
+        to: Option<crate::file_checkpoints::CheckpointId>,
+        /// What to restore.
+        scope: crate::file_checkpoints::RewindScope,
+        /// Conflict handling and preview.
+        options: crate::file_checkpoints::RewindOptions,
+    },
+    /// Undo the latest checkpointed step (files).
+    Undo {
+        /// The thread.
+        thread: AgentId,
+        /// Conflict handling and preview.
+        options: crate::file_checkpoints::RewindOptions,
+    },
+    /// What the syscall gate would do with one tool call of the thread's
+    /// agent, without doing it.
+    DryRunTool {
+        /// The thread.
+        thread: AgentId,
+        /// Tool name.
+        tool: String,
+        /// Tool arguments.
+        arguments: serde_json::Value,
+    },
+    /// The skills that apply to the thread's agent.
+    SkillsList {
+        /// The thread.
+        thread: AgentId,
+    },
+    /// Enable or disable a skill that applies to the thread's agent.
+    SkillSetEnabled {
+        /// The thread.
+        thread: AgentId,
+        /// Skill name.
+        name: String,
+        /// Scope label; `None` when the name is unique among the skills
+        /// that apply.
+        scope: Option<String>,
+        /// Enable or disable.
+        enabled: bool,
+    },
 }
 
 /// Result of a [`ConversationRequest`].
@@ -986,6 +1161,17 @@ pub enum ConversationResponse {
         /// Its content.
         content: String,
     },
+    /// File checkpoints, oldest first.
+    Checkpoints(Vec<crate::file_checkpoints::CheckpointSummary>),
+    /// What a rewind or undo did.
+    Rewound(crate::file_checkpoints::RewindReport),
+    /// The gate's verdict on a call that was not executed (see
+    /// [`crate::tools::DryRunVerdict::to_json`]).
+    DryRun(serde_json::Value),
+    /// Skills that apply to a thread.
+    Skills(Vec<ThreadSkill>),
+    /// One skill after a change.
+    Skill(ThreadSkill),
 }
 
 /// A request to open a turn stream.
@@ -1003,6 +1189,9 @@ pub enum TurnOpen {
         mode: TurnMode,
         /// What the client can answer.
         client: ClientCapabilities,
+        /// Run the turn in dry-run mode: read-only tools execute, every
+        /// other call is judged by the gate and not executed.
+        dry_run: bool,
     },
     /// Re-attach to a turn after a lost connection. Items after
     /// `after_sequence` are delivered again, followed by live ones.
@@ -1021,7 +1210,10 @@ pub enum TurnOpen {
 #[async_trait::async_trait]
 pub trait ConversationHost: Send + Sync {
     /// Serve one non-streaming operation. The wire has already checked the
-    /// caller's role and its ownership of the thread's agent.
+    /// caller's role, its tenant's ownership of the thread's agent and, for
+    /// an existing thread, the caller's ownership of the thread (see
+    /// [`thread_owner`](Self::thread_owner)). Answers are decided here by
+    /// [`authorize_answer`].
     async fn request(
         &self,
         caller: &ConversationCaller,
@@ -1036,6 +1228,15 @@ pub trait ConversationHost: Send + Sync {
         caller: &ConversationCaller,
         open: TurnOpen,
     ) -> Result<tokio::sync::mpsc::Receiver<TurnFrame>, ConversationError>;
+
+    /// Who owns the thread of `agent`. The wire calls this before it routes
+    /// any operation on an existing thread or turn (and any agent operation
+    /// on a thread's agent) to the host, and refuses the call unless
+    /// [`ThreadOwnership::authorize`] allows it, so every surface inherits
+    /// the same ownership rule. A record that exists but cannot be read
+    /// must be reported as [`ThreadOwnership::Unrecorded`], never as
+    /// [`ThreadOwnership::NoThread`].
+    fn thread_owner(&self, agent: AgentId) -> Result<ThreadOwnership, ConversationError>;
 }
 
 /// What a surface attached to an agent can answer. See
@@ -1192,7 +1393,7 @@ impl AgentKernelImpl {
                 executor.lock().await.clear_event_channel();
             }
         }
-        match result {
+        let outcome = match result {
             Ok((_, Some(output), _)) => Ok(output),
             Ok((_, None, _)) => Err(KernelError::Policy(
                 "the paused turn was no longer waiting for an approval".into(),
@@ -1206,7 +1407,9 @@ impl AgentKernelImpl {
                     .or_insert(pending);
                 Err(error)
             }
-        }
+        };
+        self.sync_pending_question_record(agent_id);
+        outcome
     }
 
     /// The steering queue of `agent_id`'s executor. Messages pushed while a
@@ -1254,6 +1457,7 @@ impl AgentKernelImpl {
                 "agent {agent_id} has no pending request '{question_id}'"
             )));
         };
+        self.sync_pending_question_record(agent_id);
         let lifecycle_lock = self.lifecycle_lock(agent_id);
         let _lifecycle = lifecycle_lock.lock().await;
         if let Some(executor) = self
@@ -1298,6 +1502,66 @@ mod tests {
         TurnOwner::User {
             tenant_id: tenant.into(),
             user_id: user.into(),
+        }
+    }
+
+    #[test]
+    fn thread_access_follows_the_owner_rule() {
+        let alice = owner("acme", "alice");
+        let read = ThreadAccess::Read;
+        let change = ThreadAccess::Change;
+        let shared = ThreadAccess::TenantAdmin;
+        let ok = |owner: Option<&TurnOwner>, caller: &ConversationCaller, access| {
+            authorize_thread_access(owner, caller, access).is_ok()
+        };
+        // The system caller reaches everything.
+        for access in [read, change, shared] {
+            assert!(ok(Some(&alice), &ConversationCaller::system(), access));
+            assert!(ok(
+                Some(&TurnOwner::System),
+                &ConversationCaller::system(),
+                access
+            ));
+            assert!(ok(None, &ConversationCaller::system(), access));
+        }
+        let me = principal("acme", "alice", Role::User);
+        assert!(ok(Some(&alice), &me, read));
+        assert!(ok(Some(&alice), &me, change));
+        assert_eq!(
+            authorize_thread_access(Some(&alice), &me, shared),
+            Err(AnswerDenied::AdministratorRequired)
+        );
+        // Not the owner, read-only, another tenant, the operator's thread,
+        // and an unowned thread for a non-administrator.
+        let bob = principal("acme", "bob", Role::User);
+        assert_eq!(
+            authorize_thread_access(Some(&alice), &bob, read),
+            Err(AnswerDenied::NotOwner)
+        );
+        assert!(!ok(
+            Some(&alice),
+            &principal("acme", "alice", Role::ReadOnly),
+            read
+        ));
+        assert_eq!(
+            authorize_thread_access(
+                Some(&alice),
+                &principal("globex", "alice", Role::Admin),
+                read
+            ),
+            Err(AnswerDenied::Tenant)
+        );
+        assert!(!ok(
+            Some(&TurnOwner::System),
+            &principal("acme", "x", Role::Admin),
+            read
+        ));
+        assert!(!ok(None, &bob, read));
+        // A tenant administrator reaches its users' and unowned threads.
+        let admin = principal("acme", "root", Role::Admin);
+        for access in [read, change, shared] {
+            assert!(ok(Some(&alice), &admin, access));
+            assert!(ok(None, &admin, access));
         }
     }
 

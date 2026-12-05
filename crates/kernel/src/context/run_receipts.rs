@@ -40,7 +40,14 @@ pub(super) fn init_schema(conn: &Connection) -> Result<(), ContextError> {
          CREATE INDEX IF NOT EXISTS idx_run_receipts_agent_request
              ON run_receipts(agent_id, request_id, sequence);
          CREATE INDEX IF NOT EXISTS idx_run_receipts_tenant
-             ON run_receipts(tenant_id);",
+             ON run_receipts(tenant_id);
+         CREATE TABLE IF NOT EXISTS receipt_signing_keys (
+             key_id TEXT PRIMARY KEY,
+             public_key_hex TEXT NOT NULL,
+             source TEXT NOT NULL,
+             first_active_at TEXT NOT NULL,
+             last_active_at TEXT NOT NULL
+         );",
     )
     .map_err(|error| ContextError::StorageError(error.to_string()))
 }
@@ -95,6 +102,71 @@ impl SqliteContextManager {
             )
             .optional()
             .map_err(failed)
+    }
+
+    /// Record that `key` signs receipts from now on. A key seen before keeps
+    /// its first activation time; its last activation time moves.
+    pub(crate) fn record_receipt_signing_key(
+        &self,
+        key: &crate::receipt::TrustedReceiptKey,
+        source: &str,
+    ) -> Result<(), ContextError> {
+        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        self.locked_conn()
+            .execute(
+                "INSERT INTO receipt_signing_keys
+                     (key_id, public_key_hex, source, first_active_at, last_active_at)
+                 VALUES (?1, ?2, ?3, ?4, ?4)
+                 ON CONFLICT(key_id) DO UPDATE SET
+                     source = excluded.source,
+                     last_active_at = excluded.last_active_at",
+                params![
+                    key.key_id(),
+                    crate::storage::hex_encode(key.public_key()),
+                    source,
+                    now,
+                ],
+            )
+            .map_err(failed)?;
+        Ok(())
+    }
+
+    /// Every key recorded as having signed receipts here, oldest first.
+    pub(crate) fn receipt_signing_keys(
+        &self,
+    ) -> Result<Vec<crate::receipt::ReceiptKeyRecord>, ContextError> {
+        let conn = self.locked_conn();
+        let mut statement = conn
+            .prepare(
+                "SELECT public_key_hex, source, first_active_at, last_active_at
+                 FROM receipt_signing_keys ORDER BY rowid",
+            )
+            .map_err(failed)?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            })
+            .map_err(failed)?;
+        let mut keys = Vec::new();
+        for row in rows {
+            let (public_key_hex, source, first_active_at, last_active_at) = row.map_err(failed)?;
+            let public_key = crate::storage::hex_decode(&public_key_hex)
+                .ok_or_else(|| failed("stored receipt public key is not hex"))?;
+            let key =
+                crate::receipt::TrustedReceiptKey::from_public_key(&public_key).map_err(failed)?;
+            keys.push(crate::receipt::ReceiptKeyRecord {
+                key,
+                source,
+                first_active_at,
+                last_active_at,
+            });
+        }
+        Ok(keys)
     }
 
     pub(crate) fn insert_run_receipt(

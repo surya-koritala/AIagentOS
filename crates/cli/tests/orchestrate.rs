@@ -237,19 +237,39 @@ async fn session(config: HarnessConfig) -> Session {
 
 /// Run one headless turn (`-c` / pipe mode): nobody answers.
 async fn headless(session: &Session, input: &str, mode: TurnMode) -> (TurnReport, String) {
+    let (report, text, _) = headless_events(session, input, mode).await;
+    (report, text)
+}
+
+/// [`headless`] with `--output json`: also the event lines written.
+async fn headless_events(
+    session: &Session,
+    input: &str,
+    mode: TurnMode,
+) -> (TurnReport, String, Vec<serde_json::Value>) {
     let mut out = Vec::new();
     let mut progress = Vec::new();
-    let mut terminal = Terminal {
-        read_line: None,
-        out: &mut out,
-        progress: &mut progress,
-        interrupt: Arc::new(Notify::new()),
+    let mut events = Vec::new();
+    let report = {
+        let mut terminal = Terminal {
+            read_line: None,
+            out: &mut out,
+            progress: &mut progress,
+            interrupt: Arc::new(Notify::new()),
+            events: Some(&mut events),
+        };
+        run_turn(&session.hub, session.thread, input, mode, &mut terminal)
+            .await
+            .unwrap()
     };
-    let report = run_turn(&session.hub, session.thread, input, mode, &mut terminal)
-        .await
-        .unwrap();
     let text = report.headless_text();
-    (report, text)
+    let mut lines: Vec<serde_json::Value> = String::from_utf8(events)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("every event line is JSON"))
+        .collect();
+    lines.push(report.result_event(session.thread));
+    (report, text, lines)
 }
 
 /// Run one interactive turn with these typed lines. Returns the report, the
@@ -274,6 +294,7 @@ async fn interactive(
             out: &mut out,
             progress: &mut progress,
             interrupt: Arc::new(Notify::new()),
+            events: None,
         };
         run_turn(&session.hub, session.thread, input, mode, &mut terminal)
             .await
@@ -282,6 +303,36 @@ async fn interactive(
     let mut text = String::from_utf8(out).unwrap();
     text.push_str(&report.outcome.content);
     (report, text, prompts, String::from_utf8(progress).unwrap())
+}
+
+#[tokio::test]
+async fn json_events_of_a_plan_that_needs_approval_end_with_exit_status_3() {
+    let session = session(HarnessConfig::default()).await;
+    let (report, _, events) = headless_events(&session, "add a note", TurnMode::Auto).await;
+    assert_eq!(report.exit_code(), EXIT_APPROVAL_NEEDED);
+    for event in &events {
+        assert_eq!(event["schema"], starlings_cli::session::HEADLESS_SCHEMA);
+    }
+    let items: Vec<&str> = events
+        .iter()
+        .filter(|event| event["type"] == "item")
+        .map(|event| event["item"]["item"].as_str().unwrap())
+        .collect();
+    assert_eq!(items.first(), Some(&"turn_started"), "{items:?}");
+    assert_eq!(items.last(), Some(&"turn_completed"), "{items:?}");
+    assert!(items.contains(&"report"), "{items:?}");
+    // Sequence numbers are the wire's: consecutive from 0.
+    let sequences: Vec<u64> = events
+        .iter()
+        .filter_map(|event| event["sequence"].as_u64())
+        .collect();
+    assert_eq!(sequences, (0..sequences.len() as u64).collect::<Vec<_>>());
+    let result = events.last().unwrap();
+    assert_eq!(result["type"], "result");
+    assert_eq!(result["exit_code"], 3);
+    assert_eq!(result["stop_reason"], "awaiting_approval");
+    assert_eq!(result["approval_needed"]["plan_version"], 1);
+    assert!(!session.workspace.join("notes.txt").exists());
 }
 
 #[tokio::test]

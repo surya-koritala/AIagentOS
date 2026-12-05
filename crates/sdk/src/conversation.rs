@@ -26,8 +26,22 @@ use std::sync::{Arc, Mutex};
 
 use kernel::conversation::{
     ClientCapabilities, ServerRequest, ServerRequestAnswer, StopReason, ThreadFile, ThreadInfo,
-    TurnItem, TurnMode, TurnStatus, TurnUsage,
+    ThreadSkill, TurnItem, TurnMode, TurnStatus, TurnUsage,
 };
+use kernel::file_checkpoints::{CheckpointId, CheckpointSummary, RewindReport, RewindScope};
+
+/// Arguments of [`KernelClient::thread_rewind`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RewindRequest {
+    /// Checkpoint to rewind to; the start of the latest turn when unset.
+    pub to: Option<CheckpointId>,
+    /// Files, conversation, or both (the default).
+    pub scope: RewindScope,
+    /// Overwrite files changed outside the checkpointed steps.
+    pub force: bool,
+    /// Report what would happen without changing anything.
+    pub preview: bool,
+}
 use kernel::syscall_server::{Syscall, SyscallReply};
 
 use crate::{unexpected, KernelClient, SdkError};
@@ -54,6 +68,9 @@ pub struct TurnOptions {
     pub client: ClientCapabilities,
     /// Turn id; a fresh UUID when unset.
     pub turn_id: Option<String>,
+    /// Run a direct turn in dry-run mode: read-only tools execute, every
+    /// other call is judged by the gate and not executed.
+    pub dry_run: bool,
 }
 
 impl TurnOptions {
@@ -74,6 +91,12 @@ impl TurnOptions {
     /// The same options in another mode.
     pub fn with_mode(mut self, mode: TurnMode) -> Self {
         self.mode = mode;
+        self
+    }
+
+    /// The same options in dry-run mode (direct turns only).
+    pub fn with_dry_run(mut self, dry_run: bool) -> Self {
+        self.dry_run = dry_run;
         self
     }
 
@@ -492,6 +515,127 @@ impl KernelClient {
         }
     }
 
+    /// The file checkpoints of a thread's conversation, oldest first.
+    pub async fn thread_checkpoints(
+        &mut self,
+        thread_id: impl Into<String>,
+    ) -> Result<Vec<CheckpointSummary>, SdkError> {
+        match self
+            .call(Syscall::ThreadCheckpointsList {
+                thread_id: thread_id.into(),
+            })
+            .await?
+        {
+            SyscallReply::ThreadCheckpoints { checkpoints } => Ok(checkpoints),
+            other => Err(unexpected("ThreadCheckpoints", &other)),
+        }
+    }
+
+    /// Rewind a thread's files and/or conversation. Refused while a turn
+    /// runs, and for anyone but the thread's owner, a tenant administrator
+    /// or the system operator.
+    pub async fn thread_rewind(
+        &mut self,
+        thread_id: impl Into<String>,
+        request: RewindRequest,
+    ) -> Result<RewindReport, SdkError> {
+        match self
+            .call(Syscall::ThreadRewind {
+                thread_id: thread_id.into(),
+                to: request.to.map(|id| id.0),
+                scope: request.scope,
+                force: request.force,
+                preview: request.preview,
+            })
+            .await?
+        {
+            SyscallReply::ThreadRewound { report } => Ok(report),
+            other => Err(unexpected("ThreadRewound", &other)),
+        }
+    }
+
+    /// Undo a thread's latest checkpointed step (files).
+    pub async fn thread_undo(
+        &mut self,
+        thread_id: impl Into<String>,
+        force: bool,
+        preview: bool,
+    ) -> Result<RewindReport, SdkError> {
+        match self
+            .call(Syscall::ThreadUndo {
+                thread_id: thread_id.into(),
+                force,
+                preview,
+            })
+            .await?
+        {
+            SyscallReply::ThreadRewound { report } => Ok(report),
+            other => Err(unexpected("ThreadRewound", &other)),
+        }
+    }
+
+    /// What the syscall gate would do with one tool call of the thread's
+    /// agent: `{would, read_only, resource, capabilities_required}`.
+    /// Nothing executes.
+    pub async fn thread_dry_run_tool(
+        &mut self,
+        thread_id: impl Into<String>,
+        tool: impl Into<String>,
+        arguments: serde_json::Value,
+    ) -> Result<serde_json::Value, SdkError> {
+        match self
+            .call(Syscall::ThreadDryRunTool {
+                thread_id: thread_id.into(),
+                tool: tool.into(),
+                arguments,
+            })
+            .await?
+        {
+            SyscallReply::ToolDryRun { verdict } => Ok(verdict),
+            other => Err(unexpected("ToolDryRun", &other)),
+        }
+    }
+
+    /// The skills that apply to a thread's agent.
+    pub async fn thread_skills(
+        &mut self,
+        thread_id: impl Into<String>,
+    ) -> Result<Vec<ThreadSkill>, SdkError> {
+        match self
+            .call(Syscall::ThreadSkillsList {
+                thread_id: thread_id.into(),
+            })
+            .await?
+        {
+            SyscallReply::ThreadSkills { skills } => Ok(skills),
+            other => Err(unexpected("ThreadSkills", &other)),
+        }
+    }
+
+    /// Enable or disable a skill that applies to a thread's agent. `scope`
+    /// (`global`, `project:KEY`, `agent:UUID`) is needed only when the name
+    /// exists in several scopes.
+    pub async fn thread_skill_set_enabled(
+        &mut self,
+        thread_id: impl Into<String>,
+        name: impl Into<String>,
+        scope: Option<String>,
+        enabled: bool,
+    ) -> Result<ThreadSkill, SdkError> {
+        match self
+            .call(Syscall::ThreadSkillSet {
+                thread_id: thread_id.into(),
+                name: name.into(),
+                scope,
+                enabled,
+            })
+            .await?
+        {
+            SyscallReply::ThreadSkill { skill } => Ok(skill),
+            other => Err(unexpected("ThreadSkill", &other)),
+        }
+    }
+
     async fn open_turn_stream(
         mut self,
         call: Syscall,
@@ -553,6 +697,7 @@ impl KernelClient {
             input: input.into(),
             mode: options.mode,
             client: options.client,
+            dry_run: options.dry_run,
         };
         self.drive_turn(call, &thread_id, &turn_id, None, on_event)
             .await
@@ -645,6 +790,7 @@ impl KernelClient {
             input: input.into(),
             mode: options.mode,
             client: options.client,
+            dry_run: options.dry_run,
         };
         self.open_turn_stream(call, thread_id, turn_id, None, None)
             .await
@@ -821,6 +967,7 @@ impl ThreadClient {
             input: input.into(),
             mode: options.mode,
             client: options.client,
+            dry_run: options.dry_run,
         };
         self.open(call, turn_id, None).await
     }
@@ -876,6 +1023,57 @@ impl ThreadClient {
     /// Status of the current or most recent turn.
     pub async fn status(&mut self) -> Result<Option<TurnStatus>, SdkError> {
         self.control.turn_status(self.info.thread_id.clone()).await
+    }
+
+    /// The thread's file checkpoints, oldest first.
+    pub async fn checkpoints(&mut self) -> Result<Vec<CheckpointSummary>, SdkError> {
+        self.control
+            .thread_checkpoints(self.info.thread_id.clone())
+            .await
+    }
+
+    /// Rewind the thread's files and/or conversation.
+    pub async fn rewind(&mut self, request: RewindRequest) -> Result<RewindReport, SdkError> {
+        self.control
+            .thread_rewind(self.info.thread_id.clone(), request)
+            .await
+    }
+
+    /// Undo the thread's latest checkpointed step (files).
+    pub async fn undo(&mut self, force: bool) -> Result<RewindReport, SdkError> {
+        self.control
+            .thread_undo(self.info.thread_id.clone(), force, false)
+            .await
+    }
+
+    /// What the gate would do with one tool call of the thread's agent.
+    pub async fn dry_run_tool(
+        &mut self,
+        tool: impl Into<String>,
+        arguments: serde_json::Value,
+    ) -> Result<serde_json::Value, SdkError> {
+        self.control
+            .thread_dry_run_tool(self.info.thread_id.clone(), tool, arguments)
+            .await
+    }
+
+    /// The skills that apply to the thread's agent.
+    pub async fn skills(&mut self) -> Result<Vec<ThreadSkill>, SdkError> {
+        self.control
+            .thread_skills(self.info.thread_id.clone())
+            .await
+    }
+
+    /// Enable or disable a skill that applies to the thread's agent.
+    pub async fn set_skill_enabled(
+        &mut self,
+        name: impl Into<String>,
+        scope: Option<String>,
+        enabled: bool,
+    ) -> Result<ThreadSkill, SdkError> {
+        self.control
+            .thread_skill_set_enabled(self.info.thread_id.clone(), name, scope, enabled)
+            .await
     }
 
     /// Answer a server request.

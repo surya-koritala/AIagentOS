@@ -149,11 +149,15 @@ Manifests descend at most 64 directory levels. Change them with
 /undo [--force]                      undo the latest step
 ```
 
-These are `starlings` REPL commands. `/rewind` without an id goes back to the
+These are `starlings` REPL commands, and the same slash commands in
+`starlings-tui` and `starlings acp`. `/rewind` without an id goes back to the
 start of the latest turn; the default scope is `--both`. The same operations
-are kernel API: `list_checkpoints`, `rewind_files`, `rewind_conversation`,
-`rewind`, `undo_last_step`. **There is no wire syscall and no `starlingsctl`
-subcommand for them yet**; they are in-process only.
+are kernel API (`list_checkpoints`, `rewind_files`, `rewind_conversation`,
+`rewind`, `undo_last_step`) and conversation-protocol operations
+(`thread_checkpoints_list`, `thread_rewind`, `thread_undo`; see
+[PROTOCOL.md](PROTOCOL.md#operator-operations-on-a-thread)), which only the
+thread's owner, an administrator of its tenant or the system operator may
+call. There is no `starlingsctl` subcommand for them yet.
 
 Rewinding to checkpoint N restores every path changed at or after N to its
 state just before N:
@@ -183,9 +187,10 @@ conversation is never modified or deleted.
   limits (see above).
 - Records already evicted by the store or record limits.
 - File ownership and timestamps; only content and permission bits return.
-- After a kernel restart checkpoints still list, but an agent's managed
-  workspace is created fresh, so there is nothing to rewind in the old one
-  unless the agent uses a fixed `workspace_dir`.
+- After a kernel restart an agent is re-attached to its managed workspace
+  under `<data_dir>/workspaces` (or `[sandbox] workspace_root`), so file
+  checkpoints still apply to it. An in-memory kernel keeps its workspaces in
+  the system temporary directory, which a restart may have emptied.
 
 The second manifest of a command step trusts size, mtime and mode to skip
 re-hashing unchanged files; a command that rewrites a file with the same size
@@ -212,7 +217,9 @@ starlings --dry-run -c "tidy up the workspace"
 ```
 
 or `AgentExecutor::set_dry_run(true)` / `AgentKernelImpl::set_dry_run(agent,
-true)`. Read-only tools execute normally. For every other tool the gate
+true)`, or over the wire with `turn_start {..., dry_run: true}` (one direct
+turn; `/dry-run` in `starlings-tui` and `starlings acp`). A single call is
+judged without a turn by `thread_dry_run_tool`. Read-only tools execute normally. For every other tool the gate
 verdict is computed and the model receives a synthetic result,
 
 ```json

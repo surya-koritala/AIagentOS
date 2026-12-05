@@ -10,8 +10,8 @@
 use std::collections::VecDeque;
 
 use starlings_sdk::{
-    ServerRequest, ServerRequestAnswer, ServerRequestBody, StopReason, TurnEvent, TurnItem,
-    TurnMode,
+    CheckpointId, CheckpointSummary, RewindAction, RewindReport, RewindScope, ServerRequest,
+    ServerRequestAnswer, ServerRequestBody, StopReason, ThreadSkill, TurnEvent, TurnItem, TurnMode,
 };
 
 use crate::app::Key;
@@ -32,6 +32,14 @@ pub enum ConversationAction {
         turn_id: String,
         input: String,
         mode: TurnMode,
+        /// Run the turn in dry-run mode (`/dry-run`).
+        dry_run: bool,
+    },
+    /// An operator command on the thread (a slash command); the result is
+    /// reported as [`ConversationUpdate::CommandOutput`].
+    Command {
+        thread_id: String,
+        command: ThreadCommand,
     },
     /// Queue a message for the running turn.
     Steer {
@@ -70,6 +78,195 @@ pub enum ConversationUpdate {
     ControlFailed { thread_id: String, error: String },
     /// A steering message was not taken (no direct turn is running).
     SteerNotTaken { thread_id: String },
+    /// The text a [`ConversationAction::Command`] produced.
+    CommandOutput {
+        thread_id: String,
+        lines: Vec<String>,
+    },
+}
+
+/// An operator command typed as a slash command in the conversation view.
+/// Each is one wire operation, authorized by the kernel against the
+/// thread's owner; none is a tool the model can call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ThreadCommand {
+    /// `/checkpoints`
+    Checkpoints,
+    /// `/rewind [ID] [--files|--conversation|--both] [--force]`
+    Rewind {
+        to: Option<CheckpointId>,
+        scope: RewindScope,
+        force: bool,
+    },
+    /// `/undo [--force]`
+    Undo { force: bool },
+    /// `/skills`
+    Skills,
+    /// `/skill enable|disable NAME [SCOPE]`
+    SetSkill {
+        name: String,
+        scope: Option<String>,
+        enabled: bool,
+    },
+}
+
+/// Text of `/help` in the conversation view.
+pub const COMMAND_HELP: &[&str] = &[
+    "/checkpoints                 list this thread's file checkpoints",
+    "/rewind [ID] [--files|--conversation|--both] [--force]",
+    "                             restore files and/or fork the conversation to before step ID",
+    "/undo [--force]              undo the last changing step (files)",
+    "/dry-run [on|off]            judge changing tool calls instead of running them",
+    "/skills                      list the skills that apply to this thread",
+    "/skill enable|disable NAME [SCOPE]",
+];
+
+/// What a typed `/` line means: a command for the server, a local switch,
+/// or a usage message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SlashLine {
+    /// Send this command.
+    Command(ThreadCommand),
+    /// `/dry-run`: `None` toggles.
+    DryRun(Option<bool>),
+    /// `/help`
+    Help,
+    /// Not understood; the text says how to type it.
+    Usage(String),
+}
+
+/// Parse a line that starts with `/`.
+pub fn parse_slash(line: &str) -> SlashLine {
+    let mut words = line.split_whitespace();
+    let command = words.next().unwrap_or("");
+    let rest: Vec<&str> = words.collect();
+    match (command, rest.as_slice()) {
+        ("/help", _) => SlashLine::Help,
+        ("/checkpoints", []) => SlashLine::Command(ThreadCommand::Checkpoints),
+        ("/skills", []) => SlashLine::Command(ThreadCommand::Skills),
+        ("/undo", []) => SlashLine::Command(ThreadCommand::Undo { force: false }),
+        ("/undo", ["--force"]) => SlashLine::Command(ThreadCommand::Undo { force: true }),
+        ("/dry-run", []) => SlashLine::DryRun(None),
+        ("/dry-run", ["on"]) => SlashLine::DryRun(Some(true)),
+        ("/dry-run", ["off"]) => SlashLine::DryRun(Some(false)),
+        ("/skill", [action @ ("enable" | "disable"), name, scope @ ..]) if scope.len() <= 1 => {
+            SlashLine::Command(ThreadCommand::SetSkill {
+                name: (*name).to_string(),
+                scope: scope.first().map(|scope| (*scope).to_string()),
+                enabled: *action == "enable",
+            })
+        }
+        ("/rewind", options) => {
+            let (mut to, mut scope, mut force) = (None, RewindScope::Both, false);
+            for option in options {
+                match *option {
+                    "--files" => scope = RewindScope::FilesOnly,
+                    "--conversation" => scope = RewindScope::ConversationOnly,
+                    "--both" => scope = RewindScope::Both,
+                    "--force" => force = true,
+                    id if to.is_none() && id.parse::<u64>().is_ok() => {
+                        to = id.parse().ok().map(CheckpointId)
+                    }
+                    _ => {
+                        return SlashLine::Usage(
+                            "use: /rewind [ID] [--files|--conversation|--both] [--force]".into(),
+                        )
+                    }
+                }
+            }
+            SlashLine::Command(ThreadCommand::Rewind { to, scope, force })
+        }
+        ("/checkpoints" | "/skills", _) => SlashLine::Usage(format!("use: {command}")),
+        ("/undo", _) => SlashLine::Usage("use: /undo [--force]".into()),
+        ("/dry-run", _) => SlashLine::Usage("use: /dry-run [on|off]".into()),
+        ("/skill", _) => SlashLine::Usage("use: /skill enable|disable NAME [SCOPE]".into()),
+        _ => SlashLine::Usage(format!("unknown command {command}; /help lists them")),
+    }
+}
+
+/// The checkpoint list as transcript lines.
+pub fn render_checkpoints(checkpoints: &[CheckpointSummary]) -> Vec<String> {
+    if checkpoints.is_empty() {
+        return vec!["no checkpoints in this thread".into()];
+    }
+    checkpoints
+        .iter()
+        .map(|checkpoint| {
+            format!(
+                "#{} {} {}{}",
+                checkpoint.id,
+                checkpoint.tool,
+                checkpoint.paths.join(", "),
+                if checkpoint.restorable {
+                    String::new()
+                } else {
+                    format!(
+                        " (not fully restorable: {})",
+                        checkpoint.note.as_deref().unwrap_or("unknown")
+                    )
+                }
+            )
+        })
+        .collect()
+}
+
+/// A rewind report as transcript lines.
+pub fn render_rewind(report: &RewindReport) -> Vec<String> {
+    let mut lines = vec![format!(
+        "{} to before checkpoint #{} ({} step(s))",
+        if report.applied {
+            "rewound"
+        } else {
+            "would rewind"
+        },
+        report.to,
+        report.undone.len()
+    )];
+    for file in &report.files {
+        let action = match file.action {
+            RewindAction::Restored => "restored",
+            RewindAction::Removed => "removed",
+            RewindAction::DirectoryCreated => "directory created",
+            RewindAction::DirectoryRemoved => "directory removed",
+            RewindAction::Unchanged => "unchanged",
+            RewindAction::Conflict => "conflict, left alone (--force overwrites)",
+            RewindAction::NotRestorable => "not restorable",
+            RewindAction::Failed => "failed",
+        };
+        lines.push(format!("  {} — {action}", file.path));
+    }
+    if let Some(fork) = &report.conversation {
+        lines.push(format!(
+            "  conversation continues from a fork with {} message(s)",
+            fork.messages_kept
+        ));
+    }
+    lines
+}
+
+/// The skills of a thread as transcript lines.
+pub fn render_skills(skills: &[ThreadSkill]) -> Vec<String> {
+    if skills.is_empty() {
+        return vec!["no skills apply to this thread".into()];
+    }
+    skills
+        .iter()
+        .map(|skill| {
+            format!(
+                "{} {} [{}] {}{} — {}",
+                skill.name,
+                skill.version,
+                skill.scope,
+                if skill.enabled { "enabled" } else { "disabled" },
+                if skill.enabled && !skill.visible {
+                    " (shadowed)"
+                } else {
+                    ""
+                },
+                skill.description
+            )
+        })
+        .collect()
 }
 
 /// How a tool call stands.
@@ -141,6 +338,8 @@ pub struct ConversationView {
     pub input: String,
     /// One-line status.
     pub status: String,
+    /// Run the next turns in dry-run mode (`/dry-run`).
+    pub dry_run: bool,
     /// An answer was sent and its resolution has not arrived yet.
     answering: bool,
     /// Typing feedback for "request changes" on a plan.
@@ -250,7 +449,8 @@ impl ConversationView {
             turn_mode: TurnMode::Direct,
             pending: None,
             input: String::new(),
-            status: "type a message · Tab mode · Esc back".into(),
+            status: "type a message · Tab mode · /help commands · Esc back".into(),
+            dry_run: false,
             answering: false,
             typing_changes: false,
             interrupted: false,
@@ -319,6 +519,14 @@ impl ConversationView {
                     // A refused answer leaves the request pending.
                     self.answering = false;
                     self.status = format!("refused: {error}");
+                }
+            }
+            ConversationUpdate::CommandOutput { thread_id, lines } => {
+                if thread_id == self.thread_id {
+                    for line in lines {
+                        self.note(line);
+                    }
+                    self.status = "done".into();
                 }
             }
             ConversationUpdate::SteerNotTaken { thread_id } => {
@@ -589,7 +797,39 @@ impl ConversationView {
             turn_id,
             input,
             mode: self.mode,
+            dry_run: self.dry_run,
         })
+    }
+
+    fn slash(&mut self, line: &str) -> Option<ConversationAction> {
+        match parse_slash(line) {
+            SlashLine::Command(command) => {
+                self.status = "sent…".into();
+                Some(ConversationAction::Command {
+                    thread_id: self.thread_id.clone(),
+                    command,
+                })
+            }
+            SlashLine::DryRun(setting) => {
+                self.dry_run = setting.unwrap_or(!self.dry_run);
+                self.status = if self.dry_run {
+                    "dry run on: changing tool calls are judged, not executed".into()
+                } else {
+                    "dry run off".into()
+                };
+                None
+            }
+            SlashLine::Help => {
+                for line in COMMAND_HELP {
+                    self.note((*line).to_string());
+                }
+                None
+            }
+            SlashLine::Usage(usage) => {
+                self.status = usage;
+                None
+            }
+        }
     }
 
     fn answer(&mut self, answer: ServerRequestAnswer) -> Option<ConversationAction> {
@@ -749,6 +989,9 @@ impl ConversationView {
                     return None;
                 }
                 self.input.clear();
+                if text.starts_with('/') {
+                    return self.slash(&text);
+                }
                 self.start(text)
             }
             _ => None,
@@ -768,6 +1011,7 @@ impl ConversationView {
             }
             Some(ServerRequestBody::PlanApproval { .. }) => "plan? [a/c/r] ".into(),
             None if self.in_turn() => "steer> ".into(),
+            None if self.dry_run => format!("{} dry-run> ", mode_name(self.mode)),
             None => format!("{}> ", mode_name(self.mode)),
         }
     }
@@ -1369,5 +1613,44 @@ mod tests {
             .lines()
             .iter()
             .any(|line| line.contains("connection reset")));
+    }
+
+    #[test]
+    fn slash_lines_parse_into_commands_or_usage() {
+        assert_eq!(
+            parse_slash("/rewind 4 --files --force"),
+            SlashLine::Command(ThreadCommand::Rewind {
+                to: Some(CheckpointId(4)),
+                scope: RewindScope::FilesOnly,
+                force: true,
+            })
+        );
+        assert_eq!(
+            parse_slash("/rewind"),
+            SlashLine::Command(ThreadCommand::Rewind {
+                to: None,
+                scope: RewindScope::Both,
+                force: false,
+            })
+        );
+        assert_eq!(
+            parse_slash("/skill disable notes global"),
+            SlashLine::Command(ThreadCommand::SetSkill {
+                name: "notes".into(),
+                scope: Some("global".into()),
+                enabled: false,
+            })
+        );
+        assert_eq!(parse_slash("/dry-run on"), SlashLine::DryRun(Some(true)));
+        assert_eq!(parse_slash("/help"), SlashLine::Help);
+        for line in [
+            "/rewind x",
+            "/undo now",
+            "/skill on x",
+            "/nope",
+            "/checkpoints 1",
+        ] {
+            assert!(matches!(parse_slash(line), SlashLine::Usage(_)), "{line}");
+        }
     }
 }

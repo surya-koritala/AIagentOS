@@ -134,8 +134,6 @@ impl LlmSession for AnthropicSession {
                     .as_str()
                     .unwrap_or("")
                     .to_string();
-                let input_tokens = json["usage"]["input_tokens"].as_u64().unwrap_or(0);
-                let output_tokens = json["usage"]["output_tokens"].as_u64().unwrap_or(0);
                 let tool_calls = json["content"]
                     .as_array()
                     .map(|arr| {
@@ -159,12 +157,8 @@ impl LlmSession for AnthropicSession {
                     provider_metadata: None,
                     content,
                     finish_reason: json["stop_reason"].as_str().map(|s| s.to_string()),
-                    tokens_used: crate::saturating_usage_sum(input_tokens, output_tokens),
-                    usage: kernel::connector::LlmUsage::reported(
-                        crate::saturating_usage_u32(input_tokens),
-                        crate::saturating_usage_u32(output_tokens),
-                        crate::json_usage_u32(&json["usage"]["cache_read_input_tokens"]),
-                    ),
+                    tokens_used: protocol::usage(&json["usage"]).total(),
+                    usage: protocol::usage(&json["usage"]),
                     tool_calls,
                 })
             }
@@ -257,6 +251,11 @@ impl LlmProviderAdapter for AnthropicAdapter {
             parallel_tool_calls: true,
             prompt_cancellation: true,
             api_family: "anthropic-messages-v1".into(),
+            // Messages API: explicit `cache_control` breakpoints and the
+            // `output_config.effort` setting. A model that rejects effort
+            // is configured with `reasoning_effort = "none"`.
+            prompt_caching: true,
+            reasoning_effort: ReasoningEffortParameter::Native,
             ..Default::default()
         }
     }

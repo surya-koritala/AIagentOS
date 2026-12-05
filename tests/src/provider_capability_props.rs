@@ -3,7 +3,9 @@
 //! left unset.
 
 use kernel::config::Config;
-use kernel::connector::{CapabilityOverrides, ModelInfo, ModelSource, ProviderCapabilities};
+use kernel::connector::{
+    CapabilityOverrides, ModelInfo, ModelSource, ProviderCapabilities, ReasoningEffortParameter,
+};
 use proptest::prelude::*;
 
 fn window() -> impl Strategy<Value = Option<u32>> {
@@ -54,6 +56,13 @@ prop_compose! {
         forced_tool_choice in flag(),
         vision in flag(),
         reasoning_content in flag(),
+        prompt_caching in flag(),
+        reasoning_effort in proptest::option::of(prop_oneof![
+            Just(ReasoningEffortParameter::None),
+            Just(ReasoningEffortParameter::ReasoningEffort),
+            Just(ReasoningEffortParameter::Reasoning),
+            Just(ReasoningEffortParameter::Native),
+        ]),
     ) -> CapabilityOverrides {
         CapabilityOverrides {
             context_window,
@@ -63,6 +72,8 @@ prop_compose! {
             forced_tool_choice,
             vision,
             reasoning_content,
+            prompt_caching,
+            reasoning_effort,
         }
     }
 }
@@ -101,6 +112,14 @@ proptest! {
         prop_assert_eq!(
             after.capabilities.reasoning_content,
             overrides.reasoning_content.unwrap_or(before.capabilities.reasoning_content)
+        );
+        prop_assert_eq!(
+            after.capabilities.prompt_caching,
+            overrides.prompt_caching.unwrap_or(before.capabilities.prompt_caching)
+        );
+        prop_assert_eq!(
+            after.capabilities.reasoning_effort,
+            overrides.reasoning_effort.unwrap_or(before.capabilities.reasoning_effort)
         );
         if let Some(forced) = overrides.forced_tool_choice {
             prop_assert_eq!(after.capabilities.forced_tool_choice, forced);

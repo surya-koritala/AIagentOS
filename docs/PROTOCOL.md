@@ -374,9 +374,58 @@ A thread is a conversation with one agent, and `thread_id` is the agent's id.
 | `thread_start {agent_id?, title?, provider?, profile?}` | `thread` | Without `agent_id` a new agent is created in the caller's tenant. |
 | `thread_resume {thread_id}` | `thread` | The thread, its current turn and its pending server requests. |
 | `thread_fork {thread_id, title?}` | `thread` | A new agent that starts with a copy of the conversation. |
-| `thread_compact {thread_id, focus?}` | `thread_compacted {report}` | Compacts the conversation between turns: messages before the newest exchange are spilled losslessly and summarised by the agent's model (`focus` steers the summary, at most 256 bytes). Authorized like `thread_fork` (role `user`, same tenant); refused with `conflict` while a turn is in progress. The summary call is charged to the agent. See [CONTEXT_PRESSURE.md](CONTEXT_PRESSURE.md). |
-| `thread_list` | `threads` | Threads visible to the caller. |
+| `thread_compact {thread_id, focus?}` | `thread_compacted {report}` | Compacts the conversation between turns: messages before the newest exchange are spilled losslessly and summarised by the agent's model (`focus` steers the summary, at most 256 bytes). Changes the thread, so only its owner or a tenant administrator may (see [Authorization](#authorization)); a read-only credential is refused; refused with `conflict` while a turn is in progress. The summary call is charged to the agent. See [CONTEXT_PRESSURE.md](CONTEXT_PRESSURE.md). |
+| `thread_list` | `threads` | Threads the caller may read (see [Authorization](#authorization)). |
 | `thread_files_list {thread_id}` / `thread_files_read {thread_id, name}` | `thread_files` / `thread_file` | The orchestrator's session documents (`brief.md`, `plan.md`, ...). |
+
+### Operator operations on a thread
+
+These reach kernel features that are operator actions, not tools: no model
+can call them. Like every operation on an existing thread they are authorized
+by the wire's role and tenant fence and then by the thread-ownership fence
+(see [Authorization](#authorization)); enabling a shared skill additionally
+needs a tenant administrator, which the host checks once it knows the
+skill's scope.
+
+| Operation | Reply | Notes |
+|---|---|---|
+| `thread_checkpoints_list {thread_id}` | `thread_checkpoints {checkpoints}` | File checkpoints of the thread's current conversation, oldest first (see [CHECKPOINTS.md](CHECKPOINTS.md)). |
+| `thread_rewind {thread_id, to?, scope?, force?, preview?}` | `thread_rewound {report}` | Restore files (`files_only`), fork the conversation (`conversation_only`) or both (default) to just before checkpoint `to`; without `to`, the start of the latest turn. Refused (`conflict`) while a turn runs. |
+| `thread_undo {thread_id, force?, preview?}` | `thread_rewound {report}` | Undo the latest checkpointed step (files). Undoing a rewind redoes it. |
+| `thread_dry_run_tool {thread_id, tool, arguments?}` | `tool_dry_run {verdict}` | What the syscall gate would do with this call for the thread's agent: `{would: {verdict: allow\|deny\|needs_approval, ...}, read_only, resource, capabilities_required}`. Nothing executes, no approval is consumed, nothing is counted or audited. |
+| `thread_skills_list {thread_id}` | `thread_skills {skills}` | Skills whose scope covers the thread's agent (the tenant's global skills, its project's and its own), enabled or not, with `visible`. |
+| `thread_skill_set {thread_id, name, scope?, enabled}` | `thread_skill {skill}` | Enable or disable one of those. `scope` is needed only when the name exists in several scopes. |
+
+`turn_start` also takes `dry_run` (default `false`): a direct turn in which
+read-only tools execute and every other call is judged by the gate and
+answered with a synthetic `{"dry_run": true, ...}` result, as `starlings
+--dry-run` does. It applies to that turn only and is refused for orchestrated
+turns, which already wait for plan approval before changing anything.
+
+Who may (`authorize_thread_access`):
+
+- the trusted system caller (the open loopback server, the shared-secret
+  operator, and every in-process surface: the CLI, `starlings acp`) may do all
+  of them;
+- a tenant principal must hold at least the `user` role and must be the user
+  who started (or forked) the thread, unless it is an administrator of the
+  thread's tenant; a read-only credential is refused;
+- a thread the system operator started is reached by the system operator
+  only; a thread started before owners were recorded, by its tenant's
+  administrators;
+- enabling or disabling a global or project skill changes every agent of the
+  tenant and needs a tenant administrator; a skill scoped to the thread's own
+  agent (for example one it proposed) is switched by the thread's owner.
+
+Refusals are `authorization_denied`; another tenant's thread is not
+addressable at all. The tests:
+`only_the_thread_owner_or_a_tenant_admin_may_list_or_rewind_checkpoints`,
+`skills_are_listed_and_switched_by_who_may_switch_them` and
+`checkpoints_are_listed_rewound_and_redone_over_the_wire` in
+`crates/harness-server/tests/wire.rs`.
+
+The same rule now covers every thread and turn operation; see
+[Authorization](#authorization).
 
 ### Turns
 
@@ -474,8 +523,42 @@ refuses those calls and the run's report lists them. Approving the plan
 grants no tool approvals.
 
 A pending request survives a lost connection: `thread_resume` lists it, and
-`turn_attach` delivers the `server_request` item again. It does not survive a
-server restart, since turns live in the hosting process.
+`turn_attach` delivers the `server_request` item again.
+
+### After a server restart
+
+A turn's id, mode, owner, declared client capabilities and the request it
+waits on are kept in the thread agent's data (`session:conversation-turn`,
+which agent tools cannot write), and a paused agent's question or approval is
+kept by the kernel beside its durable checkpoint. `starlings-server` calls
+`ConversationHub::recover` at start-up, before it accepts clients, so a client
+that reconnects with `thread_resume` and `turn_attach` finds the turn:
+
+- A direct turn that waited for a `user_question` or `tool_approval` raises
+  the same request again, under the same `request_id`, and continues when it
+  is answered. Only the wait survives: a tool approval is granted when the
+  answer arrives, so one given before the restart that had not yet taken
+  effect must be given again. Who may answer is unchanged, because the owner
+  is kept with the turn.
+- An orchestrated turn resumes its saved run (as `turn_start` with empty input
+  does). A plan that waited for approval is asked for again; it keeps its
+  `request_id` when the plan version and digest are unchanged. A run that was
+  already executing asks for plan approval again under a new request id,
+  because a plan approval never survives a restart
+  ([HARNESS.md](HARNESS.md)); a sub-agent's tool approval that was pending is
+  replaced by that plan approval.
+- A direct turn that was running with nothing to wait on cannot be continued.
+  It ends with `turn_completed {stop_reason: interrupted}` after an `error`
+  item with code `unavailable` and `retryable: true`; what it did before the
+  restart is in the conversation.
+
+The timeout of a request raised again starts afresh, and its `created_at` is
+the time it was raised again. Items produced before the restart are not
+replayed; sequence numbers continue from the recorded position. A side effect
+that completed just before a crash may run again when its call is re-made
+(at-least-once, see [CHECKPOINTS.md](CHECKPOINTS.md)). Turns hosted in
+process by the `starlings` CLI are not recovered; their paused agent keeps its
+checkpoint for 24 hours.
 
 ### Who may answer
 
@@ -503,12 +586,75 @@ approval through its tools
 `a_tenant_credential_cannot_answer_a_turn_the_operator_started`,
 `an_agent_cannot_approve_its_own_call`).
 
+### Authorization
+
+Inside a tenant, a thread belongs to the user who started (or forked) it.
+The kernel's wire enforces this in one place, `authorize` in
+`crates/kernel/src/syscall_server.rs`, before any operation is routed to the
+conversation host, so the SDK, `starlings-tui`, the desktop app and raw JSON
+clients all get the same answer. It asks the host who owns the thread
+(`ConversationHost::thread_owner`, which reads the record the hub writes at
+`thread_start` / `thread_fork`) and applies
+`conversation::authorize_thread_access`:
+
+- the tenant fence always applies first: another tenant's thread is not
+  addressable (`authorization_denied`, identical to an absent id);
+- the trusted system caller (open loopback server, shared-secret operator,
+  and every in-process surface: the CLI, `starlings acp`) may do anything;
+- a tenant principal needs at least the `user` role and must be the thread's
+  owner or an administrator of its tenant. A read-only credential is refused
+  every thread operation: it cannot start a thread, so it owns none;
+- a thread the system operator started is reached by the system operator
+  only;
+- a thread with no recorded owner (one started before owners were recorded,
+  that is by any server before this change, or whose record cannot be read)
+  is reached by its tenant's administrators and the system operator only.
+  Owners were not recorded before, so an existing database does hold such
+  threads; there is no operation to assign an owner to one.
+
+The same fence applies to every agent operation (`send_message`,
+`list_receipts`, workspace and memory operations, ...) whose agent is a
+thread, with read access for read-only operations and change access for the
+rest, so the older agent operations are not a way around it. An agent with
+no thread keeps the tenant fence alone.
+
+| Operation | Before this change | Now | Access |
+|---|---|---|---|
+| `thread_start` without `agent_id` | tenant `user` | unchanged: creates an agent; the caller becomes the owner | creation |
+| `thread_start` with `agent_id` of an agent with no thread | tenant `user` | unchanged: the caller becomes the owner | creation |
+| `thread_start` with `agent_id` of an existing thread (idempotent attach, returns the thread) | tenant `user` | owner, tenant admin, system | read |
+| `thread_resume` | tenant, any role | owner, tenant admin, system | read |
+| `thread_fork` | tenant `user` | owner, tenant admin, system; the fork belongs to whoever forked | read |
+| `thread_compact` | tenant `user` | owner, tenant admin, system | change |
+| `thread_list` | every thread of the tenant | only the threads the caller may read | read (filter) |
+| `turn_start` | tenant `user` | owner, tenant admin, system | change |
+| `turn_attach` | tenant, any role | owner, tenant admin, system | read |
+| `turn_steer` | tenant `user` | owner, tenant admin, system | change |
+| `turn_interrupt` | tenant `user` | owner, tenant admin, system | change |
+| `turn_status` | tenant, any role | owner, tenant admin, system | read |
+| `thread_files_list` / `thread_files_read` | tenant, any role | owner, tenant admin, system | read |
+| `thread_checkpoints_list`, `thread_dry_run_tool`, `thread_skills_list` | owner, tenant admin, system (in the host) | same, enforced by the wire | read |
+| `thread_rewind` / `thread_undo` | owner, tenant admin, system (in the host) | same, enforced by the wire | read with `preview`, otherwise change |
+| `thread_skill_set` | owner (agent-scoped skill) or tenant admin (shared skill), system | same; the shared-skill check stays in the host | change, plus tenant admin for a shared skill |
+| `server_request_answer` | `authorize_answer` (turn owner, tenant admin, system) | unchanged: `authorize_answer` stays the only decider | — |
+| agent operations on a thread's agent | tenant fence (role per operation) | owner, tenant admin, system | read for read-only operations, otherwise change |
+
+`approve_tool_call` stays off the wire and off MCP. The MCP server exposes
+tools only and no conversation operation. The tests are
+`every_thread_and_turn_operation_belongs_to_the_thread_owner` and
+`a_thread_with_no_recorded_owner_is_for_administrators_only` in
+`crates/harness-server/tests/wire.rs`, and `tests/src/thread_authz.rs`, which
+drives the wire with a stub host and proves each refusal happens before the
+host is reached.
+
 ### SDK
 
 `starlings_sdk::ThreadClient` wraps two connections (stream and control):
 `start` / `resume` / `fork`, `start_turn(input, options) -> TurnStream`,
 `attach_turn`, `steer`, `interrupt`, `status`, `answer_question`, `approve`,
-`deny`, `request_changes`, `reject`, `files`, `read_file`. `TurnStream::next`
+`deny`, `request_changes`, `reject`, `files`, `read_file`, `checkpoints`,
+`rewind(RewindRequest)`, `undo`, `dry_run_tool`, `skills`,
+`set_skill_enabled`; `TurnOptions::with_dry_run` sets `dry_run`. `TurnStream::next`
 yields `TurnEvent::Item` and `TurnEvent::Request`. `KernelClient` keeps every
 existing method and gains the same operations one call at a time.
 
@@ -905,7 +1051,7 @@ Versioned fixtures:
 - `protocol/v2/hello.json`
 - `protocol/v2/typed-error.json`
 - `protocol/v2/describe-protocol-request.json`
-- `protocol/v2/requests.json` (all 145 v2 operations)
+- `protocol/v2/requests.json` (all 151 v2 operations)
 - `protocol/v2/send-message-stream.json`
 - `protocol/v2/stream-event.json`
 - `protocol/v2/stream-completed.json`

@@ -131,6 +131,54 @@ impl TuiMessageClient {
             .await
     }
 
+    /// Run an operator command on a thread over the control connection and
+    /// render its result as transcript lines. The thread is started on the
+    /// agent first (idempotent), as for a turn.
+    pub async fn run_command(
+        &self,
+        thread_id: impl Into<String>,
+        command: conversation::ThreadCommand,
+    ) -> Result<Vec<String>, SdkError> {
+        use conversation::{render_checkpoints, render_rewind, render_skills, ThreadCommand};
+        let thread_id = thread_id.into();
+        let mut control = self.cancellation.lock().await;
+        control
+            .thread_start(ThreadStartOptions {
+                agent_id: Some(thread_id.clone()),
+                ..ThreadStartOptions::default()
+            })
+            .await?;
+        Ok(match command {
+            ThreadCommand::Checkpoints => {
+                render_checkpoints(&control.thread_checkpoints(thread_id).await?)
+            }
+            ThreadCommand::Rewind { to, scope, force } => render_rewind(
+                &control
+                    .thread_rewind(
+                        thread_id,
+                        starlings_sdk::RewindRequest {
+                            to,
+                            scope,
+                            force,
+                            preview: false,
+                        },
+                    )
+                    .await?,
+            ),
+            ThreadCommand::Undo { force } => {
+                render_rewind(&control.thread_undo(thread_id, force, false).await?)
+            }
+            ThreadCommand::Skills => render_skills(&control.thread_skills(thread_id).await?),
+            ThreadCommand::SetSkill {
+                name,
+                scope,
+                enabled,
+            } => render_skills(&[control
+                .thread_skill_set_enabled(thread_id, name, scope, enabled)
+                .await?]),
+        })
+    }
+
     /// Answer a server request over the control connection.
     pub async fn answer_request(
         &self,
@@ -229,13 +277,15 @@ pub fn surface_capabilities() -> starlings_sdk::parity::SurfaceCapabilities {
         Feature::Receipts,
         Support::Partial("a turn's receipt id is shown; listing and verifying is `starlingsctl receipts`"),
     )
-    .with_unbuilt(UnbuiltReasons::WAITING_ON_PROTOCOL)
+    .with_unbuilt(UnbuiltReasons::NOT_CALLED_YET)
+    .with(Feature::Rewind, Support::Supported)
+    .with(Feature::DryRun, Support::Supported)
     .with(
         Feature::Compaction,
-        Support::Partial("automatic compaction is shown as a note in the conversation view; the TUI has no slash commands, so compacting by hand is `thread_compact` through the SDK"),
+        Support::Partial("automatic compaction is shown as a note in the conversation view; the TUI has no `/compact` command, so compacting by hand is `thread_compact` through the SDK"),
     )
     .with(
         Feature::Skills,
-        Support::Partial(starlings_sdk::parity::SKILLS_AS_TOOL_CALLS),
+        Support::Partial(starlings_sdk::parity::SKILLS_OVER_THE_WIRE),
     )
 }

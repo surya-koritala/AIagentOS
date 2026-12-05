@@ -10,6 +10,25 @@ moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
 
+- Headless JSON event stream: `starlings -c ... --output json` (and pipe
+  mode) writes newline-delimited JSON to standard output, schema
+  `starlings.headless.v1`: every typed turn item as the conversation protocol
+  carries it (turn started, message deltas, tool calls with gate decision and
+  error, server requests, usage), then one `result` line with the stop
+  reason and the exit status (unchanged, including 3 for a plan that needs
+  approval). Logs stay on standard error; `--output text` stays the default.
+  See `docs/HEADLESS.md`.
+- Conversation-protocol operations for the kernel's operator features:
+  `thread_checkpoints_list`, `thread_rewind`, `thread_undo`,
+  `thread_dry_run_tool`, `thread_skills_list`, `thread_skill_set`, and
+  `dry_run` on `turn_start`. A thread now records who started it, and
+  `conversation::authorize_thread_access` lets only that user, an
+  administrator of its tenant or the system operator reach these; enabling
+  a skill every agent of the tenant shares needs a tenant administrator.
+  SDK methods on `KernelClient` and `ThreadClient`; `/checkpoints`,
+  `/rewind`, `/undo`, `/dry-run`, `/skills` and `/skill` in `starlings-tui`
+  and `starlings acp` (announced with `available_commands_update`). The
+  desktop backend does not call them yet. `docs/PARITY.md` regenerated.
 - `ui_locate` coordinates: the grounding request states the image size and
   one coordinate convention, and replies are converted to pixels in one
   place. New `[desktop.grounding] coordinate_format` (`auto`, the default,

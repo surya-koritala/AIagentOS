@@ -5,10 +5,14 @@
 //! `starlings acp`) run on the single runtime instead of building an
 //! executor of their own.
 
+use kernel::conversation::ThreadSkill;
 use kernel::conversation::{
     ClientCapabilities, ConversationCaller, ConversationError, ConversationHost,
     ConversationRequest, ConversationResponse, ServerRequest, ServerRequestAnswer, StopReason,
     ThreadFile, ThreadInfo, TurnFrame, TurnItem, TurnMode, TurnOpen, TurnStatus, TurnUsage,
+};
+use kernel::file_checkpoints::{
+    CheckpointId, CheckpointSummary, RewindOptions, RewindReport, RewindScope,
 };
 use kernel::AgentId;
 use tokio::sync::mpsc;
@@ -174,6 +178,21 @@ impl ConversationHub {
         mode: TurnMode,
         client: ClientCapabilities,
     ) -> Result<LocalTurn, ConversationError> {
+        self.start_local_turn_with(thread, input, mode, client, false)
+            .await
+    }
+
+    /// [`start_local_turn`](Self::start_local_turn), optionally in dry-run
+    /// mode (direct turns only): read-only tools execute, every other call
+    /// is judged by the gate and not executed.
+    pub async fn start_local_turn_with(
+        &self,
+        thread: AgentId,
+        input: impl Into<String>,
+        mode: TurnMode,
+        client: ClientCapabilities,
+        dry_run: bool,
+    ) -> Result<LocalTurn, ConversationError> {
         let turn_id = uuid::Uuid::new_v4().to_string();
         let frames = ConversationHost::open_turn(
             self,
@@ -184,6 +203,7 @@ impl ConversationHub {
                 input: input.into(),
                 mode,
                 client,
+                dry_run,
             },
         )
         .await?;
@@ -323,6 +343,94 @@ impl ConversationHub {
             .await?
         {
             ConversationResponse::File { file, content } => Ok((file, content)),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// The thread's file checkpoints, oldest first.
+    pub async fn thread_checkpoints(
+        &self,
+        thread: AgentId,
+    ) -> Result<Vec<CheckpointSummary>, ConversationError> {
+        match self
+            .local(ConversationRequest::CheckpointsList { thread })
+            .await?
+        {
+            ConversationResponse::Checkpoints(checkpoints) => Ok(checkpoints),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// Rewind the thread's files and/or conversation to just before `to`
+    /// (the start of the latest turn for `None`).
+    pub async fn rewind_thread(
+        &self,
+        thread: AgentId,
+        to: Option<CheckpointId>,
+        scope: RewindScope,
+        options: RewindOptions,
+    ) -> Result<RewindReport, ConversationError> {
+        match self
+            .local(ConversationRequest::Rewind {
+                thread,
+                to,
+                scope,
+                options,
+            })
+            .await?
+        {
+            ConversationResponse::Rewound(report) => Ok(report),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// Undo the thread's latest checkpointed step (files).
+    pub async fn undo_thread(
+        &self,
+        thread: AgentId,
+        options: RewindOptions,
+    ) -> Result<RewindReport, ConversationError> {
+        match self
+            .local(ConversationRequest::Undo { thread, options })
+            .await?
+        {
+            ConversationResponse::Rewound(report) => Ok(report),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// The skills that apply to the thread's agent.
+    pub async fn thread_skills(
+        &self,
+        thread: AgentId,
+    ) -> Result<Vec<ThreadSkill>, ConversationError> {
+        match self
+            .local(ConversationRequest::SkillsList { thread })
+            .await?
+        {
+            ConversationResponse::Skills(skills) => Ok(skills),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// Enable or disable a skill that applies to the thread's agent.
+    pub async fn set_thread_skill(
+        &self,
+        thread: AgentId,
+        name: impl Into<String>,
+        scope: Option<String>,
+        enabled: bool,
+    ) -> Result<ThreadSkill, ConversationError> {
+        match self
+            .local(ConversationRequest::SkillSetEnabled {
+                thread,
+                name: name.into(),
+                scope,
+                enabled,
+            })
+            .await?
+        {
+            ConversationResponse::Skill(skill) => Ok(skill),
             other => Err(unexpected(other)),
         }
     }

@@ -1013,6 +1013,7 @@ const REQUEST_VARIANTS: &[Variant] = &[
             Field::required("input", S),
             Field::optional("mode", S),
             Field::optional("client", O),
+            Field::optional("dry_run", B),
         ],
     },
     Variant {
@@ -1058,6 +1059,49 @@ const REQUEST_VARIANTS: &[Variant] = &[
         tag: "thread_files_read",
         fields: &[Field::required("thread_id", S), Field::required("name", S)],
     },
+    Variant {
+        tag: "thread_checkpoints_list",
+        fields: &[Field::required("thread_id", S)],
+    },
+    Variant {
+        tag: "thread_rewind",
+        fields: &[
+            Field::required("thread_id", S),
+            Field::optional("to", NI),
+            Field::optional("scope", S),
+            Field::optional("force", B),
+            Field::optional("preview", B),
+        ],
+    },
+    Variant {
+        tag: "thread_undo",
+        fields: &[
+            Field::required("thread_id", S),
+            Field::optional("force", B),
+            Field::optional("preview", B),
+        ],
+    },
+    Variant {
+        tag: "thread_dry_run_tool",
+        fields: &[
+            Field::required("thread_id", S),
+            Field::required("tool", S),
+            Field::optional("arguments", X),
+        ],
+    },
+    Variant {
+        tag: "thread_skills_list",
+        fields: &[Field::required("thread_id", S)],
+    },
+    Variant {
+        tag: "thread_skill_set",
+        fields: &[
+            Field::required("thread_id", S),
+            Field::required("name", S),
+            Field::optional("scope", N),
+            Field::required("enabled", B),
+        ],
+    },
 ];
 
 /// Operations of the conversation layer. All are protocol-2-only.
@@ -1074,6 +1118,12 @@ pub const CONVERSATION_OPERATIONS: &[&str] = &[
     "server_request_answer",
     "thread_files_list",
     "thread_files_read",
+    "thread_checkpoints_list",
+    "thread_rewind",
+    "thread_undo",
+    "thread_dry_run_tool",
+    "thread_skills_list",
+    "thread_skill_set",
 ];
 
 /// Generate one deterministic, syntactically valid request fixture for every
@@ -1164,6 +1214,7 @@ pub fn conformance_request_fixtures(protocol_version: u32) -> Result<Vec<Value>,
                         Value::String("00000000-0000-0000-0000-000000000001".into())
                     }
                     ("mode", JsonKind::String) => Value::String("direct".into()),
+                    ("scope", JsonKind::String) => Value::String("both".into()),
                     ("answer", JsonKind::Object) => serde_json::json!({"decision": "approve"}),
                     ("child_agent_id", JsonKind::String) => {
                         Value::String("00000000-0000-0000-0000-000000000005".into())
@@ -1723,6 +1774,26 @@ const REPLY_VARIANTS: &[Variant] = &[
         fields: &[Field::required("file", O), Field::required("content", S)],
     },
     Variant {
+        tag: "thread_checkpoints",
+        fields: &[Field::required("checkpoints", A)],
+    },
+    Variant {
+        tag: "thread_rewound",
+        fields: &[Field::required("report", O)],
+    },
+    Variant {
+        tag: "tool_dry_run",
+        fields: &[Field::required("verdict", O)],
+    },
+    Variant {
+        tag: "thread_skills",
+        fields: &[Field::required("skills", A)],
+    },
+    Variant {
+        tag: "thread_skill",
+        fields: &[Field::required("skill", O)],
+    },
+    Variant {
         tag: "error",
         fields: &[Field::required("message", S)],
     },
@@ -2221,7 +2292,7 @@ mod tests {
             }
         }
         assert_eq!(conformance_request_fixtures(1).unwrap().len(), 100);
-        assert_eq!(conformance_request_fixtures(2).unwrap().len(), 144);
+        assert_eq!(conformance_request_fixtures(2).unwrap().len(), 150);
         assert!(conformance_request_fixtures(0).is_err());
         assert!(conformance_request_fixtures(PROTOCOL_VERSION + 1).is_err());
     }

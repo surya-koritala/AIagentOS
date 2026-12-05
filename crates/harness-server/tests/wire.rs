@@ -960,6 +960,7 @@ async fn a_tenant_credential_cannot_answer_a_turn_the_operator_started() {
                 input: "format".into(),
                 mode: TurnMode::Direct,
                 client: starlings_sdk::ClientCapabilities::interactive(),
+                dry_run: false,
             },
         )
         .await
@@ -1495,4 +1496,318 @@ async fn a_headless_orchestrated_turn_refuses_a_sub_agents_call_without_asking()
         )),
         "{items:#?}"
     );
+}
+
+// ─── Rewind, dry run and skills over the wire ────────────────────────────────
+
+fn writing_script(call: &Call) -> Reply {
+    match call.round() {
+        0 if call.prompt.contains("note") => Reply::Tool(
+            "write_file",
+            json!({"path": "notes.txt", "content": "hello"}),
+        ),
+        _ => Reply::Text("done".into()),
+    }
+}
+
+async fn write_the_note(thread: &mut ThreadClient, options: TurnOptions) -> TurnOutcome {
+    let turn = thread.start_turn("write the note", options).await.unwrap();
+    let (outcome, _, _) = drive(thread, turn, |_| None).await;
+    outcome
+}
+
+#[tokio::test]
+async fn checkpoints_are_listed_rewound_and_redone_over_the_wire() {
+    let server = Server::new(writing_script).await;
+    let note = server.workspace.join("notes.txt");
+    let mut thread = server.thread().await;
+    let outcome = write_the_note(&mut thread, TurnOptions::headless()).await;
+    assert_eq!(outcome.stop_reason, StopReason::Completed);
+    assert_eq!(std::fs::read_to_string(&note).unwrap(), "hello");
+
+    let checkpoints = thread.checkpoints().await.unwrap();
+    assert_eq!(checkpoints.len(), 1, "{checkpoints:?}");
+    assert_eq!(checkpoints[0].tool, "write_file");
+    assert_eq!(checkpoints[0].paths, vec!["notes.txt".to_string()]);
+
+    // A preview changes nothing.
+    let preview = thread
+        .rewind(starlings_sdk::RewindRequest {
+            preview: true,
+            scope: starlings_sdk::RewindScope::FilesOnly,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(!preview.applied);
+    assert!(note.exists());
+
+    // Without an id: back to the start of the latest turn.
+    let report = thread
+        .rewind(starlings_sdk::RewindRequest {
+            scope: starlings_sdk::RewindScope::FilesOnly,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(report.applied, "{report:?}");
+    assert_eq!(report.to, checkpoints[0].id);
+    assert!(report.conversation.is_none());
+    assert!(!note.exists());
+
+    // Undoing the rewind redoes the step.
+    let redo = thread.undo(false).await.unwrap();
+    assert!(redo.applied);
+    assert_eq!(std::fs::read_to_string(&note).unwrap(), "hello");
+
+    // Files and conversation (the default): the conversation is forked to
+    // before the turn, and the thread continues on the fork.
+    let report = thread
+        .rewind(starlings_sdk::RewindRequest {
+            to: Some(checkpoints[0].id),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(!note.exists());
+    let fork = report.conversation.expect("the conversation was forked");
+    assert_ne!(fork.forked, fork.original);
+    assert_eq!(
+        server
+            .kernel
+            .agent_conversation_id(thread.thread_id().parse().unwrap())
+            .await
+            .unwrap(),
+        fork.forked
+    );
+}
+
+#[tokio::test]
+async fn only_the_thread_owner_or_a_tenant_admin_may_list_or_rewind_checkpoints() {
+    let world = tenancy(writing_script).await;
+    let note = world.server.workspace.join("notes.txt");
+    let mut thread = world.owner_thread().await;
+    let thread_id = thread.thread_id().to_string();
+    assert_eq!(
+        write_the_note(&mut thread, TurnOptions::headless())
+            .await
+            .stop_reason,
+        StopReason::Completed
+    );
+    assert!(note.exists());
+    let denied = |error: SdkError| {
+        assert_eq!(
+            wire_code(&error),
+            Some(WireErrorCode::AuthorizationDenied),
+            "{error}"
+        )
+    };
+
+    // Another user of the same tenant: neither list nor rewind nor undo.
+    let mut colleague = world.server.connect_as(&world.colleague, "colleague").await;
+    denied(colleague.thread_checkpoints(&thread_id).await.unwrap_err());
+    denied(
+        colleague
+            .thread_rewind(&thread_id, starlings_sdk::RewindRequest::default())
+            .await
+            .unwrap_err(),
+    );
+    denied(
+        colleague
+            .thread_undo(&thread_id, true, false)
+            .await
+            .unwrap_err(),
+    );
+    denied(
+        colleague
+            .thread_dry_run_tool(&thread_id, "delete_file", json!({"path": "notes.txt"}))
+            .await
+            .unwrap_err(),
+    );
+    // A read-only credential of the same tenant.
+    let mut reader = world.server.connect_as(&world.reader, "reader").await;
+    denied(reader.thread_checkpoints(&thread_id).await.unwrap_err());
+    denied(
+        reader
+            .thread_rewind(&thread_id, starlings_sdk::RewindRequest::default())
+            .await
+            .unwrap_err(),
+    );
+    // Another tenant cannot address the thread at all.
+    let mut outsider = world.server.connect_as(&world.outsider, "outsider").await;
+    let error = outsider.thread_checkpoints(&thread_id).await.unwrap_err();
+    assert!(wire_code(&error).is_some(), "{error}");
+    let error = outsider
+        .thread_rewind(&thread_id, starlings_sdk::RewindRequest::default())
+        .await
+        .unwrap_err();
+    assert!(wire_code(&error).is_some(), "{error}");
+    assert!(note.exists(), "no refused rewind changed a file");
+
+    // A tenant administrator may look; the owner rewinds.
+    let mut admin = world.server.connect_as(&world.admin, "admin").await;
+    assert_eq!(admin.thread_checkpoints(&thread_id).await.unwrap().len(), 1);
+    let report = thread
+        .rewind(starlings_sdk::RewindRequest {
+            scope: starlings_sdk::RewindScope::FilesOnly,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(report.applied);
+    assert!(!note.exists());
+}
+
+#[tokio::test]
+async fn a_dry_run_turn_judges_changes_without_making_them() {
+    let server = Server::new(writing_script).await;
+    let note = server.workspace.join("notes.txt");
+    let mut thread = server.thread().await;
+
+    // One call, judged: nothing runs, nothing is counted.
+    let verdict = thread
+        .dry_run_tool("delete_file", json!({"path": "notes.txt"}))
+        .await
+        .unwrap();
+    assert_eq!(verdict["would"]["verdict"], "needs_approval", "{verdict}");
+    assert_eq!(verdict["would"]["policy"], "user", "{verdict}");
+    assert_eq!(verdict["read_only"], false);
+    let verdict = thread
+        .dry_run_tool("read_file", json!({"path": "notes.txt"}))
+        .await
+        .unwrap();
+    assert_eq!(verdict["read_only"], true, "{verdict}");
+
+    let turn = thread
+        .start_turn("write the note", TurnOptions::headless().with_dry_run(true))
+        .await
+        .unwrap();
+    let (outcome, items, _) = drive(&mut thread, turn, |_| None).await;
+    assert_eq!(outcome.stop_reason, StopReason::Completed);
+    assert!(!note.exists(), "a dry-run turn wrote a file");
+    let previews = completed(&items);
+    assert_eq!(previews.len(), 1, "{items:?}");
+    assert!(previews[0].3.contains("dry_run"), "{previews:?}");
+    assert!(thread.checkpoints().await.unwrap().is_empty());
+
+    // The next turn is not a dry run.
+    assert_eq!(
+        write_the_note(&mut thread, TurnOptions::headless())
+            .await
+            .stop_reason,
+        StopReason::Completed
+    );
+    assert!(note.exists());
+
+    // An orchestrated turn already waits for approval; dry run is refused.
+    let error = thread
+        .start_turn(
+            "write the note",
+            TurnOptions::headless()
+                .with_mode(TurnMode::Orchestrate)
+                .with_dry_run(true),
+        )
+        .await
+        .unwrap()
+        .next()
+        .await
+        .unwrap_err();
+    assert_eq!(
+        wire_code(&error),
+        Some(WireErrorCode::InvalidArgument),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn skills_are_listed_and_switched_by_who_may_switch_them() {
+    let world = tenancy(writing_script).await;
+    let tenant = world
+        .server
+        .kernel
+        .context_manager
+        .agent_tenant(world.agent)
+        .unwrap()
+        .unwrap();
+    let store =
+        kernel::skills::SkillStore::from_store(Arc::clone(&world.server.kernel.context_manager));
+    let bundle = kernel::skills::SkillBundle::from_parts(
+        "---\nname: release-notes\ndescription: Draft release notes.\n---\n\nWrite NOTES.md.\n",
+        None,
+        Vec::new(),
+    )
+    .unwrap();
+    store
+        .install_unsigned(
+            &tenant,
+            "admin",
+            &bundle,
+            kernel::skills::SkillScope::Global,
+        )
+        .unwrap();
+    store
+        .propose(
+            world.agent,
+            "tidy-imports",
+            "Sort imports.",
+            "Sort the imports.",
+        )
+        .unwrap();
+    let mut thread = world.owner_thread().await;
+    let thread_id = thread.thread_id().to_string();
+
+    let skills = thread.skills().await.unwrap();
+    let names: Vec<(&str, bool, bool)> = skills
+        .iter()
+        .map(|skill| (skill.name.as_str(), skill.enabled, skill.visible))
+        .collect();
+    assert_eq!(
+        names,
+        vec![
+            ("release-notes", true, true),
+            ("tidy-imports", false, false)
+        ],
+        "{skills:?}"
+    );
+
+    // The owner may enable the skill its own agent proposed, but not switch
+    // off one every agent of the tenant shares.
+    let enabled = thread
+        .set_skill_enabled("tidy-imports", None, true)
+        .await
+        .unwrap();
+    assert!(enabled.enabled && enabled.visible, "{enabled:?}");
+    let error = thread
+        .set_skill_enabled("release-notes", None, false)
+        .await
+        .unwrap_err();
+    assert_eq!(wire_code(&error), Some(WireErrorCode::AuthorizationDenied));
+    // Another user of the tenant may do neither, nor list them.
+    let mut colleague = world.server.connect_as(&world.colleague, "colleague").await;
+    for result in [
+        colleague
+            .thread_skill_set_enabled(&thread_id, "tidy-imports", None, false)
+            .await
+            .map(|_| ()),
+        colleague.thread_skills(&thread_id).await.map(|_| ()),
+    ] {
+        assert_eq!(
+            wire_code(&result.unwrap_err()),
+            Some(WireErrorCode::AuthorizationDenied)
+        );
+    }
+    let mut outsider = world.server.connect_as(&world.outsider, "outsider").await;
+    assert!(outsider.thread_skills(&thread_id).await.is_err());
+    // A tenant administrator may.
+    let mut admin = world.server.connect_as(&world.admin, "admin").await;
+    let disabled = admin
+        .thread_skill_set_enabled(&thread_id, "release-notes", Some("global".into()), false)
+        .await
+        .unwrap();
+    assert!(!disabled.enabled && !disabled.visible);
+    assert!(!store
+        .visible_to_agent(world.agent)
+        .unwrap()
+        .iter()
+        .any(|record| record.name == "release-notes"));
 }

@@ -377,6 +377,53 @@ A thread is a conversation with one agent, and `thread_id` is the agent's id.
 | `thread_list` | `threads` | Threads visible to the caller. |
 | `thread_files_list {thread_id}` / `thread_files_read {thread_id, name}` | `thread_files` / `thread_file` | The orchestrator's session documents (`brief.md`, `plan.md`, ...). |
 
+### Operator operations on a thread
+
+These reach kernel features that are operator actions, not tools: no model
+can call them. Each is authorized twice: by the wire's role and tenant fence
+(at least the `user` role, the thread's agent in the caller's tenant), then by
+`conversation::authorize_thread_access` against the thread's recorded owner.
+
+| Operation | Reply | Notes |
+|---|---|---|
+| `thread_checkpoints_list {thread_id}` | `thread_checkpoints {checkpoints}` | File checkpoints of the thread's current conversation, oldest first (see [CHECKPOINTS.md](CHECKPOINTS.md)). |
+| `thread_rewind {thread_id, to?, scope?, force?, preview?}` | `thread_rewound {report}` | Restore files (`files_only`), fork the conversation (`conversation_only`) or both (default) to just before checkpoint `to`; without `to`, the start of the latest turn. Refused (`conflict`) while a turn runs. |
+| `thread_undo {thread_id, force?, preview?}` | `thread_rewound {report}` | Undo the latest checkpointed step (files). Undoing a rewind redoes it. |
+| `thread_dry_run_tool {thread_id, tool, arguments?}` | `tool_dry_run {verdict}` | What the syscall gate would do with this call for the thread's agent: `{would: {verdict: allow\|deny\|needs_approval, ...}, read_only, resource, capabilities_required}`. Nothing executes, no approval is consumed, nothing is counted or audited. |
+| `thread_skills_list {thread_id}` | `thread_skills {skills}` | Skills whose scope covers the thread's agent (the tenant's global skills, its project's and its own), enabled or not, with `visible`. |
+| `thread_skill_set {thread_id, name, scope?, enabled}` | `thread_skill {skill}` | Enable or disable one of those. `scope` is needed only when the name exists in several scopes. |
+
+`turn_start` also takes `dry_run` (default `false`): a direct turn in which
+read-only tools execute and every other call is judged by the gate and
+answered with a synthetic `{"dry_run": true, ...}` result, as `starlings
+--dry-run` does. It applies to that turn only and is refused for orchestrated
+turns, which already wait for plan approval before changing anything.
+
+Who may (`authorize_thread_access`):
+
+- the trusted system caller (the open loopback server, the shared-secret
+  operator, and every in-process surface: the CLI, `starlings acp`) may do all
+  of them;
+- a tenant principal must hold at least the `user` role and must be the user
+  who started (or forked) the thread, unless it is an administrator of the
+  thread's tenant; a read-only credential is refused;
+- a thread the system operator started is reached by the system operator
+  only; a thread started before owners were recorded, by its tenant's
+  administrators;
+- enabling or disabling a global or project skill changes every agent of the
+  tenant and needs a tenant administrator; a skill scoped to the thread's own
+  agent (for example one it proposed) is switched by the thread's owner.
+
+Refusals are `authorization_denied`; another tenant's thread is not
+addressable at all. The tests:
+`only_the_thread_owner_or_a_tenant_admin_may_list_or_rewind_checkpoints`,
+`skills_are_listed_and_switched_by_who_may_switch_them` and
+`checkpoints_are_listed_rewound_and_redone_over_the_wire` in
+`crates/harness-server/tests/wire.rs`.
+
+Ownership is recorded from this change on; it does not yet restrict the
+older thread and turn operations above, which keep the tenant-level fence.
+
 ### Turns
 
 | Operation | Reply | Notes |
@@ -505,7 +552,9 @@ approval through its tools
 `starlings_sdk::ThreadClient` wraps two connections (stream and control):
 `start` / `resume` / `fork`, `start_turn(input, options) -> TurnStream`,
 `attach_turn`, `steer`, `interrupt`, `status`, `answer_question`, `approve`,
-`deny`, `request_changes`, `reject`, `files`, `read_file`. `TurnStream::next`
+`deny`, `request_changes`, `reject`, `files`, `read_file`, `checkpoints`,
+`rewind(RewindRequest)`, `undo`, `dry_run_tool`, `skills`,
+`set_skill_enabled`; `TurnOptions::with_dry_run` sets `dry_run`. `TurnStream::next`
 yields `TurnEvent::Item` and `TurnEvent::Request`. `KernelClient` keeps every
 existing method and gains the same operations one call at a time.
 

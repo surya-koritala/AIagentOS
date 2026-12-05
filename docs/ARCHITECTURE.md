@@ -127,6 +127,7 @@ which CI verifies against every public kernel module.
 | `tools`; experimental `tool_descriptors`, `mount_table` | Governed named tools; VFS prototypes are outside v1 | `syscall-vfs` |
 | `ipc`, `delegation` | Inter-agent messaging + delegation | `agent-lifecycle` |
 | `mac`, `permissions`, `namespaces`, `auth`, `policy` | SELinux-style MAC, capabilities, isolation, tenancy | `tenant-authorization`, `tool-governance` |
+| `overlay` | Overlay mount in a private mount namespace: a write-capable sub-agent's private copy of the workspace, read back as a patch ([HARNESS.md](HARNESS.md#sub-agents)) | `tool-governance` |
 | `hooks` | LSM / audit hooks in the syscall path, decided in user space like `seccomp` user notification ([HOOKS.md](HOOKS.md)) | `tool-governance` |
 | `sandbox`, `docker_sandbox`, `process_sandbox`, `seccomp`, `netfilter`, `resources` | Process/container/resource isolation | `sandbox-isolation` |
 | `cgroups`, `budget`, `rate_limit`, `metrics` | Resource control and accounting | `resource-accounting` |

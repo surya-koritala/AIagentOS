@@ -10,6 +10,15 @@ moves it to a versioned, dated section. See [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
 
+- Private sub-agent workspaces (`crates/kernel/src/overlay.rs`): a
+  write-capable sub-agent spawned with `SubagentSpec::private_workspace` works
+  in its own managed copy of the parent's workspace, so parallel writers do
+  not collide. `AgentKernelImpl::subagent_workspace_changes` returns the
+  changed files, conflicts with the parent and an `apply_patch` envelope; the
+  kernel never applies it. Copies over the disk budget are refused; copies
+  are removed with the child, at shutdown and (orphans) at start-up.
+  Read-only sub-agents still share the parent's workspace. The orchestrator
+  does not use it yet, and no `git worktree` is created.
 - Hooks (`crates/kernel/src/hooks.rs`, `docs/HOOKS.md`): operator `[[hooks]]`
   for `pre_tool_use`, `post_tool_use`, `turn_end` and `session_start`, with an
   exact or `*`-glob tool-name matcher. They run in the Linux process sandbox

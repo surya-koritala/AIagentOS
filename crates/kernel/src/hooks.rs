@@ -1299,9 +1299,11 @@ mod tests {
 
     #[test]
     fn configuration_round_trips_through_toml() {
-        let mut config = crate::config::Config::default();
-        config.hooks = vec![spec(HookEvent::PreToolUse, Some("mcp__github__*"), "gh")];
-        config.allow_workspace_hooks = true;
+        let config = crate::config::Config {
+            hooks: vec![spec(HookEvent::PreToolUse, Some("mcp__github__*"), "gh")],
+            allow_workspace_hooks: true,
+            ..Default::default()
+        };
         let text = toml::to_string(&config).unwrap();
         assert!(text.contains("[[hooks]]"), "{text}");
         let back: crate::config::Config = toml::from_str(&text).unwrap();

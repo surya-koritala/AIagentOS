@@ -123,6 +123,7 @@ cargo test --package starlings-cli --test acp
 | `tools`, `tool_descriptors`, `mount_table`, `custom_tools` | VFS: tools are files, descriptors mount at paths |
 | `ipc` | Inter-agent messaging + delegation, broker-routed; agent discovery is via the agent directory (`discover_agents`). (Raw socket/pipe primitives were unwired scaffold and removed — `IpcManager` is the live path.) |
 | `mac`, `permissions`, `namespaces`, `sandbox`, `cgroups` | Security: SELinux-style MAC, capabilities, isolation |
+| `overlay` | Overlay mount in a private mount namespace: a write-capable sub-agent's private workspace copy (`SubagentSpec::private_workspace`), returned to the parent as an `apply_patch` envelope, never merged by the kernel |
 | `hooks` | LSM/audit hooks in the syscall path (decided in user space like `seccomp` user notification): operator programs run in the process sandbox before/after tool calls, at turn end and session start; can only deny (`docs/HOOKS.md`) |
 | `init_system`, `starlingsctl`, `agentps` | systemd-style service files + dependency ordering |
 | `syscall_interface` | Numbered syscalls with errno + capability checks |

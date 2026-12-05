@@ -9386,7 +9386,10 @@ mod tests {
                 "stub",
                 "stub",
                 &sample_generation_checkpoint(agent),
-                std::time::Duration::from_secs(60),
+                // Opening the store prunes expired checkpoints, so a short TTL
+                // would make the crash-step fingerprints depend on how long the
+                // child processes take (slow Windows runners crossed 60 s).
+                std::time::Duration::from_secs(7 * 24 * 60 * 60),
             )
             .unwrap();
 

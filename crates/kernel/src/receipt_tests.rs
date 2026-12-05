@@ -986,14 +986,20 @@ async fn policy_version_changes_with_policy_and_capabilities() {
 /// mount one from a secret store.
 fn mounted_key(dir: &std::path::Path, name: &str, mode: u32) -> std::path::PathBuf {
     let path = dir.join(name);
-    std::fs::write(&path, ReceiptSigner::generate_pkcs8().unwrap()).unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
+        std::fs::write(&path, ReceiptSigner::generate_pkcs8().unwrap()).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
     }
+    // Elsewhere the loader requires an owner-only file (a protected DACL on
+    // Windows), so create it the way `starlingsctl receipt keygen` does.
     #[cfg(not(unix))]
-    let _ = mode;
+    {
+        let _ = mode;
+        ReceiptSigner::write_new_key_file(&path, &ReceiptSigner::generate_pkcs8().unwrap())
+            .unwrap();
+    }
     path
 }
 

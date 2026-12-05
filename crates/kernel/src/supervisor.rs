@@ -36,6 +36,13 @@ pub struct SubagentSpec {
     pub read_only: bool,
     /// Capability names to drop in addition to everything the parent lacks.
     pub drop_capabilities: Vec<String>,
+    /// Give a write-capable child (`read_only == false`) its own copy of the
+    /// parent's workspace instead of the parent's workspace itself, so
+    /// parallel writers cannot collide. Its changes are read with
+    /// [`AgentKernelImpl::subagent_workspace_changes`] and never applied by
+    /// the kernel. Ignored for read-only children, which share the parent's
+    /// workspace (read-only by their profile).
+    pub private_workspace: bool,
 }
 
 /// What to start an independent verifier with.
@@ -132,6 +139,7 @@ impl AgentKernelImpl {
                     task: spec.task,
                     read_only: true,
                     drop_capabilities: Vec::new(),
+                    private_workspace: false,
                 },
                 Some((spec.llm_provider, conversation)),
             )
@@ -200,11 +208,20 @@ impl AgentKernelImpl {
             .permission_manager
             .profile_for_agent(parent)
             .unwrap_or_else(|| parent_config.permission_profile.clone());
-        let sandbox_config = self
+        let mut sandbox_config = self
             .sandbox_manager
             .get_sandbox_for_agent(parent)
             .and_then(|sandbox| self.sandbox_manager.sandbox_config(sandbox))
             .ok_or_else(|| policy("sub-agent parent sandbox is unavailable"))?;
+        // A private workspace is a managed workspace (owned and removed by
+        // the sandbox manager's lifecycle), filled with a copy below.
+        let private = spec.private_workspace && !spec.read_only && verifier.is_none();
+        let parent_workspace = sandbox_config.workspace_dir.clone();
+        let disk_budget = sandbox_config.max_disk_usage_bytes;
+        if private {
+            sandbox_config.workspace_dir = crate::sandbox::SandboxManagerImpl::managed_root()
+                .join(uuid::Uuid::new_v4().to_string());
+        }
         let config = AgentConfig {
             name: spec.name,
             task: spec.task,
@@ -224,9 +241,18 @@ impl AgentKernelImpl {
             .as_deref()
             .or_else(|| (tenant != crate::context::DEFAULT_TENANT).then_some(tenant.as_str()));
         let handle = self
-            .create_agent_grouped(config, group, &tenant, None)
+            .create_agent_grouped_owned(config, group, &tenant, None, private)
             .await?;
         let child = handle.id;
+        if private {
+            if let Err(error) = self
+                .fork_workspace(parent, child, parent_workspace, disk_budget)
+                .await
+            {
+                let _ = self.kill_agent(child).await;
+                return Err(error);
+            }
+        }
 
         // Bounding set: the child keeps only what its profile grants *and* the
         // parent currently holds, minus the explicit drops.
@@ -316,6 +342,54 @@ impl AgentKernelImpl {
             self.agent_reasoning_effort.insert(child, effort);
         }
         Ok(child)
+    }
+
+    /// Fill `child`'s (empty, managed) workspace with a copy of `source`.
+    async fn fork_workspace(
+        &self,
+        parent: AgentId,
+        child: AgentId,
+        source: std::path::PathBuf,
+        disk_budget: Option<u64>,
+    ) -> Result<(), KernelError> {
+        let target = self
+            .sandbox_manager
+            .workspace_dir_for_agent(child)
+            .ok_or_else(|| policy("sub-agent workspace is unavailable"))?;
+        let fork = tokio::task::spawn_blocking(move || {
+            crate::overlay::WorkspaceFork::create(parent, &source, &target, disk_budget)
+        })
+        .await
+        .map_err(|error| policy(format!("sub-agent workspace copy failed: {error}")))?
+        .map_err(|error| policy(format!("sub-agent workspace copy failed: {error}")))?;
+        self.workspace_forks.insert(child, fork);
+        Ok(())
+    }
+
+    /// What sub-agent `child` (spawned by `parent` with a private workspace)
+    /// changed in its copy: every changed file and an `apply_patch` envelope
+    /// for the changes that apply cleanly. Nothing is applied: the parent
+    /// applies the patch, if it wants it, through the gated `apply_patch`
+    /// tool (and deletions with `delete_file`). Call it before the child is
+    /// retired; killing the child removes its workspace. The record of the
+    /// fork is in memory, so after a restart this is refused.
+    pub async fn subagent_workspace_changes(
+        &self,
+        parent: AgentId,
+        child: AgentId,
+    ) -> Result<crate::overlay::WorkspaceChanges, KernelError> {
+        let fork = self
+            .workspace_forks
+            .get(&child)
+            .map(|fork| fork.clone())
+            .filter(|fork| fork.parent == parent)
+            .ok_or_else(|| {
+                policy("no private workspace of this sub-agent is recorded for this parent")
+            })?;
+        tokio::task::spawn_blocking(move || fork.changes())
+            .await
+            .map_err(|error| policy(format!("sub-agent changes unavailable: {error}")))?
+            .map_err(|error| policy(format!("sub-agent changes unavailable: {error}")))
     }
 
     /// Apply per-turn limits to `agent_id`'s executor (creating it if needed).

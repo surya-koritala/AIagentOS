@@ -1314,11 +1314,17 @@ pub(crate) struct ActiveRequestFence {
 }
 
 /// A paused turn waiting for the user's answer to an `ask_user` question.
-#[derive(Clone)]
+/// Also recorded in the agent's KV under [`PENDING_QUESTION_KV_KEY`] so the
+/// wait survives a restart.
+#[derive(Clone, Serialize, Deserialize)]
 struct PendingUserQuestion {
     question: crate::execution::UserQuestion,
     checkpoint_id: uuid::Uuid,
 }
+
+/// KV key of the question or tool approval an agent's paused turn waits on.
+/// Under the reserved `session:` prefix, so agent tools cannot write it.
+const PENDING_QUESTION_KV_KEY: &str = "session:pending-question";
 
 struct ActiveRequestHandle {
     cancellation: tokio_util::sync::CancellationToken,
@@ -1441,6 +1447,14 @@ impl AgentKernelImpl {
             Arc::new(crate::quota_clock::SystemQuotaClock::new()),
             Some(storage_lease),
         )?;
+        // Managed workspaces live beside the database, so they survive a
+        // restart together with the agents that own them.
+        if let Some(directory) = db_path.parent() {
+            kernel
+                .sandbox_manager
+                .set_workspace_root(&directory.join(crate::process_sandbox::DEFAULT_WORKSPACE_DIR))
+                .map_err(KernelError::Sandbox)?;
+        }
         // Bring back any agents persisted by a previous run on this DB so a
         // restart restores the full registry (and re-arms enforcement).
         kernel.rehydrate_agents_blocking();
@@ -1568,7 +1582,18 @@ impl AgentKernelImpl {
         kernel
             .sandbox_manager
             .configure_process_sandbox(config.sandbox.resolved(&config.data_dir));
+        kernel
+            .sandbox_manager
+            .set_workspace_root(&config.sandbox.workspace_root_for(&config.data_dir))
+            .map_err(KernelError::Sandbox)?;
         kernel.turn_audit.configure(config);
+        if let Some(path) = &config.receipts.signing_key_path {
+            let signer = crate::receipt::ReceiptSigner::load_from_file(path)
+                .map_err(|error| KernelError::Policy(error.to_string()))?;
+            kernel
+                .set_receipt_signer(signer)
+                .map_err(|error| KernelError::Policy(error.to_string()))?;
+        }
         for (provider, policy) in &config.provider_routing {
             kernel
                 .connector
@@ -1955,7 +1980,7 @@ impl AgentKernelImpl {
                 "managed application bootstrap requires an isolated backend".into(),
             ));
         }
-        sandbox.workspace_dir = SandboxManagerImpl::default_config().workspace_dir;
+        sandbox.workspace_dir = self.sandbox_manager.new_managed_workspace_path();
         config.sandbox_config = Some(sandbox);
         self.create_agent_grouped_owned(config, None, crate::context::DEFAULT_TENANT, None, true)
             .await
@@ -2908,11 +2933,23 @@ impl AgentKernelImpl {
             })
             .filter_map(|record| record.sandbox_config_json.as_deref())
             .filter_map(|serialized| serde_json::from_str::<SandboxConfig>(serialized).ok())
-            .filter(SandboxManagerImpl::is_managed_config)
+            .filter(|config| self.sandbox_manager.is_managed_workspace(config))
             .map(|config| config.workspace_dir)
             .collect::<std::collections::HashSet<_>>();
         self.sandbox_manager
             .reconcile_managed_workspaces(&active_managed_workspaces)
+            .map_err(KernelError::Sandbox)?;
+        // Workspaces recorded under the legacy shared root are not swept, so
+        // reclaim the ones whose agents are no longer live explicitly.
+        let retired_managed_workspaces = persisted
+            .iter()
+            .filter_map(|record| record.sandbox_config_json.as_deref())
+            .filter_map(|serialized| serde_json::from_str::<SandboxConfig>(serialized).ok())
+            .map(|config| config.workspace_dir)
+            .filter(|path| !active_managed_workspaces.contains(path))
+            .collect::<std::collections::HashSet<_>>();
+        self.sandbox_manager
+            .reclaim_legacy_managed_workspaces(&retired_managed_workspaces)
             .map_err(KernelError::Sandbox)?;
         let mut restored = Vec::new();
         for p in persisted {
@@ -2996,7 +3033,7 @@ impl AgentKernelImpl {
                     continue;
                 }
             };
-            let sandbox_result = if SandboxManagerImpl::is_managed_config(&sandbox_config) {
+            let sandbox_result = if self.sandbox_manager.is_managed_workspace(&sandbox_config) {
                 self.sandbox_manager
                     .create_managed_sandbox(p.id, &sandbox_config)
             } else {
@@ -3079,10 +3116,75 @@ impl AgentKernelImpl {
                 self.scheduler.set_paused(p.id);
             }
             self.restore_run_mode(p.id);
+            if state == AgentState::Paused {
+                self.restore_pending_question(p.id, &p.tenant_id);
+            }
             let _ = self.event_tx.send(KernelEvent::AgentCreated(p.id));
             restored.push(p.id);
         }
         Ok(restored)
+    }
+
+    /// Bring back the question or tool approval a paused agent was waiting
+    /// on before a restart, if its checkpoint is still resumable. A record
+    /// whose checkpoint is gone (answered, abandoned or expired) is dropped.
+    /// Only the wait is restored: an approval that had been granted is not,
+    /// so the request has to be answered again.
+    fn restore_pending_question(&self, agent_id: AgentId, tenant_id: &str) {
+        let record = match self
+            .context_manager
+            .kv_get(agent_id, PENDING_QUESTION_KV_KEY)
+        {
+            Ok(Some(record)) => record,
+            Ok(None) => return,
+            Err(error) => {
+                tracing::warn!(agent = %agent_id, %error, "could not read a pending question");
+                return;
+            }
+        };
+        let pending = serde_json::from_str::<PendingUserQuestion>(&record)
+            .ok()
+            .filter(|pending| {
+                self.context_manager
+                    .list_generation_checkpoints(tenant_id, Some(agent_id))
+                    .is_ok_and(|checkpoints| {
+                        checkpoints
+                            .iter()
+                            .any(|checkpoint| checkpoint.id == pending.checkpoint_id)
+                    })
+            });
+        match pending {
+            Some(pending) => {
+                self.pending_user_questions.insert(agent_id, pending);
+            }
+            None => {
+                let _ = self
+                    .context_manager
+                    .kv_delete(agent_id, PENDING_QUESTION_KV_KEY);
+            }
+        }
+    }
+
+    /// Make the durable record of `agent_id`'s pending question match the
+    /// in-memory one: written while a question is pending, removed when none
+    /// is. Best effort: a failure only loses the wait across a restart.
+    fn sync_pending_question_record(&self, agent_id: AgentId) {
+        let current = self
+            .pending_user_questions
+            .get(&agent_id)
+            .and_then(|pending| serde_json::to_string(pending.value()).ok());
+        let result = match current {
+            Some(record) => self
+                .context_manager
+                .kv_put(agent_id, PENDING_QUESTION_KV_KEY, &record),
+            None => self
+                .context_manager
+                .kv_delete(agent_id, PENDING_QUESTION_KV_KEY)
+                .map(|_| ()),
+        };
+        if let Err(error) = result {
+            tracing::warn!(agent = %agent_id, %error, "could not record a pending question");
+        }
     }
 
     /// Rehydrate the multi-tenant auth state (tenants, users, hashed api-keys,
@@ -5595,6 +5697,7 @@ impl AgentKernelImpl {
                                 checkpoint_id: new_id,
                             },
                         );
+                        self.sync_pending_question_record(agent_id);
                         content
                     }
                     None => format!("Paused at durable checkpoint {new_id}."),
@@ -6103,7 +6206,7 @@ impl AgentKernelImpl {
                 executor.lock().await.clear_event_channel();
             }
         }
-        match result {
+        let outcome = match result {
             Ok((_, Some(output), _)) => Ok(output),
             Ok((_, None, _)) => Err(KernelError::Policy(
                 "the paused turn was no longer waiting for an answer".into(),
@@ -6115,7 +6218,9 @@ impl AgentKernelImpl {
                     .or_insert(pending);
                 Err(error)
             }
-        }
+        };
+        self.sync_pending_question_record(agent_id);
+        outcome
     }
 
     fn waiting_for_user_text(question: &crate::execution::UserQuestion) -> String {
@@ -6404,6 +6509,7 @@ impl AgentKernelImpl {
                                 checkpoint_id,
                             },
                         );
+                        self.sync_pending_question_record(agent_id);
                         content
                     }
                     None => format!("Paused at durable checkpoint {checkpoint_id}."),

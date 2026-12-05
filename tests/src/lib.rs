@@ -94,6 +94,12 @@ mod os_enforcement;
 mod browser_control;
 
 #[cfg(test)]
+mod hooks;
+
+#[cfg(test)]
+mod subagent_workspaces;
+
+#[cfg(test)]
 mod browser_action_props;
 
 #[cfg(all(test, feature = "browser"))]

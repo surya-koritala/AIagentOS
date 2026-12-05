@@ -137,6 +137,7 @@ fn sample_receipt(sequence: u64, previous: Option<String>) -> RunReceipt {
         approval_used: None,
         executed: true,
         approval_source: None,
+        hooks: Vec::new(),
     };
     RunReceipt {
         schema_version: RECEIPT_SCHEMA_VERSION,
@@ -187,6 +188,7 @@ fn sample_receipt(sequence: u64, previous: Option<String>) -> RunReceipt {
         previous_receipt_hash: previous,
         compactions: Vec::new(),
         content: None,
+        hooks: Vec::new(),
         project_instructions: Vec::new(),
     }
 }

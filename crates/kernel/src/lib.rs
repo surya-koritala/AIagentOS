@@ -30,6 +30,7 @@ pub mod editing;
 pub mod execution;
 pub mod file_checkpoints;
 pub mod function_calling;
+pub mod hooks;
 pub mod indexer;
 pub mod init_system;
 pub mod ipc;
@@ -47,6 +48,7 @@ pub mod namespaces;
 pub mod netfilter;
 pub mod observability;
 pub mod operator_control;
+pub mod overlay;
 pub mod package;
 pub mod permissions;
 pub mod planning;
@@ -1331,6 +1333,8 @@ pub struct AgentKernelImpl {
     pending_user_questions: DashMap<AgentId, PendingUserQuestion>,
     /// Agents with a supervising orchestrator attached (see `supervisor.rs`).
     supervised_agents: dashmap::DashSet<AgentId>,
+    /// Private workspaces of sub-agents spawned with `private_workspace`.
+    workspace_forks: dashmap::DashMap<AgentId, crate::overlay::WorkspaceFork>,
     /// What the surface attached to each agent can answer (see
     /// `conversation.rs`). Absent means headless.
     agent_interaction: DashMap<AgentId, crate::conversation::AgentInteraction>,
@@ -1665,6 +1669,7 @@ impl AgentKernelImpl {
             .set_workspace_root(&config.sandbox.workspace_root_for(&config.data_dir))
             .map_err(KernelError::Sandbox)?;
         kernel.turn_audit.configure(config);
+        kernel.configure_hooks(&config.hooks, config.allow_workspace_hooks)?;
         if let Some(path) = &config.receipts.signing_key_path {
             let signer = crate::receipt::ReceiptSigner::load_from_file(path)
                 .map_err(|error| KernelError::Policy(error.to_string()))?;
@@ -1705,6 +1710,27 @@ impl AgentKernelImpl {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = config.provider.reasoning_effort;
         Ok(kernel)
+    }
+
+    /// Install operator hooks (see [`crate::hooks`]): validated here, run in
+    /// the native process sandbox, audited to the observability log. An
+    /// empty list with workspace hooks disabled removes every hook.
+    pub fn configure_hooks(
+        &self,
+        hooks: &[crate::hooks::HookSpec],
+        allow_workspace_hooks: bool,
+    ) -> Result<(), KernelError> {
+        let manager = crate::hooks::HookManager::new(
+            hooks,
+            allow_workspace_hooks,
+            Arc::new(crate::hooks::SandboxHookRunner::new(
+                self.sandbox_manager.clone(),
+            )),
+        )
+        .map_err(|error| KernelError::Policy(format!("invalid hooks configuration: {error}")))?
+        .with_audit_sink(self.observability.clone());
+        self.tool_registry.set_hook_manager(Some(Arc::new(manager)));
+        Ok(())
     }
 
     /// Build a kernel around a provided context manager + budget/MAC config.
@@ -2022,6 +2048,7 @@ impl AgentKernelImpl {
             user_interactive: std::sync::atomic::AtomicBool::new(false),
             pending_user_questions: DashMap::new(),
             supervised_agents: dashmap::DashSet::new(),
+            workspace_forks: dashmap::DashMap::new(),
             agent_interaction: DashMap::new(),
             conversation_host: std::sync::OnceLock::new(),
             lifecycle_counters: crate::metrics::LifecycleCounters::default(),

@@ -2050,6 +2050,7 @@ async fn supervised_sub_agents_are_attenuated() {
                 task: "step".into(),
                 read_only,
                 drop_capabilities: drop,
+                private_workspace: false,
             },
         )
     };

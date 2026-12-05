@@ -439,6 +439,43 @@ async fn agent_operations_on_a_threads_agent_follow_the_thread_owner() {
     }
 }
 
+/// Session approval rules are served by the kernel, not the host, but they
+/// are policy over a thread's tool calls: listing and revoking them follows
+/// the thread owner (with change access) like every other thread operation.
+#[tokio::test]
+async fn approval_rule_operations_follow_the_thread_owner() {
+    let world = World::new().await;
+    let thread = world.thread(world.user_owner(&world.owner)).await;
+    let calls = || {
+        [
+            Syscall::ApprovalRulesList {
+                thread_id: thread.to_string(),
+            },
+            Syscall::ApprovalRuleRevoke {
+                thread_id: thread.to_string(),
+                rule_id: "no-such-rule".into(),
+            },
+        ]
+    };
+    for (user, allowed) in [
+        (Some(&world.owner), true),
+        (Some(&world.admin), true),
+        (None, true),
+        (Some(&world.colleague), false),
+        (Some(&world.reader), false),
+        (Some(&world.outsider), false),
+    ] {
+        let mut client = world.connect(user.map(String::as_str)).await;
+        for call in calls() {
+            let result = client.call(call).await;
+            assert_eq!(result.is_ok(), allowed, "{user:?}: {result:?}");
+            if let Err(error) = result {
+                assert_eq!(code(&error), Some(WireErrorCode::AuthorizationDenied));
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn starting_a_thread_on_an_agent_with_none_is_open_to_the_tenant() {
     let world = World::new().await;

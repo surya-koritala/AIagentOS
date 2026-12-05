@@ -87,6 +87,7 @@ pub use kernel::storage::{
     BackupRetentionEntry, BackupRetentionIssue, BackupRetentionPolicy, BackupRetentionReport,
     BackupTrustRoot, CorruptStorageRecoveryReport, RestoreReport,
 };
+pub use kernel::syscall_gate::{ApprovalRule, RuleMatcher, SessionRuleOffer, SessionRuleRequest};
 pub use kernel::syscall_server::AgentMutationFenceProof;
 pub use kernel::syscall_server::{
     AgentSummary, FactSummary, GenerationCheckpointSummary, MemoryDeleteOptions,
@@ -3971,6 +3972,7 @@ fn safe_to_replay_after_reconnect(call: &Syscall) -> bool {
             | Syscall::TurnStatus { .. }
             | Syscall::ThreadFilesList { .. }
             | Syscall::ThreadFilesRead { .. }
+            | Syscall::ApprovalRulesList { .. }
             | Syscall::ThreadCheckpointsList { .. }
             | Syscall::ThreadSkillsList { .. }
             | Syscall::ThreadDryRunTool { .. }

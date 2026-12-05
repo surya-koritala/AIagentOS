@@ -40,7 +40,8 @@ named under each surface.
 | Dry-run | yes | no [39] | yes | pending [40] | yes | yes |
 | Computer/browser control visibility | partial [41] | pending [42] | pending [43] | pending [44] | pending [45] | partial [46] |
 | Skills | partial [47] | no [48] | partial [49] | pending [50] | partial [51] | partial [52] |
-| Context compaction | partial [53] | partial [54] | partial [55] | pending [56] | yes | partial [57] |
+| Session approval rules | partial [53] | pending [54] | partial [55] | pending [56] | yes | pending [57] |
+| Context compaction | partial [58] | partial [59] | partial [60] | pending [61] | yes | partial [62] |
 
 ## Notes
 
@@ -96,8 +97,13 @@ named under each surface.
 50. **Skills — desktop** (pending): the conversation protocol has `thread_skills_list` and `thread_skill_set`, but this surface does not call them yet
 51. **Skills — server / SDK** (partial): skills that apply to a thread are listed and enabled or disabled over the wire (`thread_skills_list`, `thread_skill_set`), and the model loads enabled ones through the `skill` tools; installing, signing and trusting are `starlingsctl skill` commands on the local store
 52. **Skills — ACP** (partial): `/skills` lists the skills that apply to the session and `/skill enable|disable` switches one (announced with `available_commands_update`); the model loads enabled skills through the `skill` tools; installing is `starlingsctl skill`
-53. **Context compaction — starlings CLI** (partial): automatic compaction on every turn and `/compact [focus]` in the interactive REPL; there is no headless flag
-54. **Context compaction — starlings-code** (partial): automatic compaction applies to its kernel turns; a batch job has no command to compact by hand
-55. **Context compaction — TUI** (partial): automatic compaction is shown as a note in the conversation view; the TUI has no `/compact` command, so compacting by hand is `thread_compact` through the SDK
-56. **Context compaction — desktop** (pending): automatic compaction applies to its turns, but no desktop command calls `thread_compact` and no view shows compaction items
-57. **Context compaction — ACP** (partial): automatic compaction applies to its turns; `starlings acp` has no `/compact` command, so there is no compacting by hand
+53. **Session approval rules — starlings CLI** (partial): the approval prompt offers `[s]ession rule` with an editable prefix; listing and revoking rules is a wire operation the REPL does not expose
+54. **Session approval rules — starlings-code** (pending): the kernel and the wire support session approval rules (`approve_session`, `approval_rules_list`, `approval_rule_revoke`), but this surface offers only allow-once
+55. **Session approval rules — TUI** (partial): `s` at an approval prompt installs the rule the server suggests; the prefix cannot be edited and rules are not listed in the TUI
+56. **Session approval rules — desktop** (pending): the kernel and the wire support session approval rules (`approve_session`, `approval_rules_list`, `approval_rule_revoke`), but this surface offers only allow-once
+57. **Session approval rules — ACP** (pending): the kernel and the wire support session approval rules (`approve_session`, `approval_rules_list`, `approval_rule_revoke`), but this surface offers only allow-once
+58. **Context compaction — starlings CLI** (partial): automatic compaction on every turn and `/compact [focus]` in the interactive REPL; there is no headless flag
+59. **Context compaction — starlings-code** (partial): automatic compaction applies to its kernel turns; a batch job has no command to compact by hand
+60. **Context compaction — TUI** (partial): automatic compaction is shown as a note in the conversation view; the TUI has no `/compact` command, so compacting by hand is `thread_compact` through the SDK
+61. **Context compaction — desktop** (pending): automatic compaction applies to its turns, but no desktop command calls `thread_compact` and no view shows compaction items
+62. **Context compaction — ACP** (partial): automatic compaction applies to its turns; `starlings acp` has no `/compact` command, so there is no compacting by hand

@@ -1188,3 +1188,95 @@ proptest! {
         })?;
     }
 }
+
+// ---------------------------------------------------------------------------
+// Session approval rules: a rule approves exactly the calls its argv-token
+// prefix covers, on its own thread only.
+// ---------------------------------------------------------------------------
+
+struct RuleWorld {
+    runtime: Runtime,
+    kernel: kernel::AgentKernelImpl,
+    owner: uuid::Uuid,
+    other: uuid::Uuid,
+}
+
+fn rule_world() -> &'static RuleWorld {
+    static WORLD: OnceLock<RuleWorld> = OnceLock::new();
+    WORLD.get_or_init(|| {
+        let runtime = Runtime::new().unwrap();
+        let config = |name: &str| kernel::AgentConfig {
+            name: name.into(),
+            task: "props".into(),
+            llm_provider: "stub".into(),
+            permission_profile: "full-access".into(),
+            priority: kernel::Priority::new(3).unwrap(),
+            sandbox_config: None,
+        };
+        let kernel = kernel::AgentKernelImpl::new().unwrap();
+        let (owner, other) = runtime.block_on(async {
+            let owner = kernel.create_agent_full(config("owner")).await.unwrap().id;
+            let other = kernel.create_agent_full(config("other")).await.unwrap().id;
+            (owner, other)
+        });
+        kernel
+            .grant_session_approval_rule(
+                owner,
+                "run_command",
+                &serde_json::json!({"command": "git", "args": ["status"]}),
+                &kernel::syscall_gate::SessionRuleRequest {
+                    command_prefix: Some(vec!["git".into(), "status".into()]),
+                    ..Default::default()
+                },
+                "props",
+            )
+            .unwrap();
+        RuleWorld {
+            runtime,
+            kernel,
+            owner,
+            other,
+        }
+    })
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 256, .. ProptestConfig::default() })]
+
+    /// INVARIANT: a `git status` rule admits a call iff the call is made on
+    /// the rule's own thread and its argv starts with exactly the tokens
+    /// `git`, `status`. Near-misses (`statusx`, `status;`, a joined string,
+    /// another subcommand, shell wrappers) and other threads still need an
+    /// approval.
+    #[test]
+    fn a_session_rule_admits_exactly_its_prefix_on_its_thread(
+        argv in proptest::collection::vec(
+            proptest::sample::select(vec![
+                "git", "status", "statusx", "status;", "git status", "push",
+                "rm", "-rf", "/", ";", "&&", "sh", "-c", "--short", "",
+            ]),
+            1..6,
+        ),
+        same_thread in any::<bool>(),
+    ) {
+        let world = rule_world();
+        let agent = if same_thread { world.owner } else { world.other };
+        let arguments = serde_json::json!({"command": argv[0], "args": &argv[1..]});
+        let result = world.runtime.block_on(async {
+            world
+                .kernel
+                .tool_registry
+                .authorize_and_acquire_call(&world.kernel.syscall_gate, agent, "run_command", &arguments)
+                .await
+                .map(|(prepared, _slot)| prepared.approval_rule.is_some())
+        });
+        let covered = same_thread && argv.len() >= 2 && argv[0] == "git" && argv[1] == "status";
+        match result {
+            Ok(by_rule) => {
+                prop_assert!(covered, "{:?} admitted without a covering rule", argv);
+                prop_assert!(by_rule, "{:?} admitted, but not by the rule", argv);
+            }
+            Err(error) => prop_assert!(!covered, "{:?} covered but refused: {}", argv, error),
+        }
+    }
+}

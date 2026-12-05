@@ -377,6 +377,8 @@ A thread is a conversation with one agent, and `thread_id` is the agent's id.
 | `thread_compact {thread_id, focus?}` | `thread_compacted {report}` | Compacts the conversation between turns: messages before the newest exchange are spilled losslessly and summarised by the agent's model (`focus` steers the summary, at most 256 bytes). Changes the thread, so only its owner or a tenant administrator may (see [Authorization](#authorization)); a read-only credential is refused; refused with `conflict` while a turn is in progress. The summary call is charged to the agent. See [CONTEXT_PRESSURE.md](CONTEXT_PRESSURE.md). |
 | `thread_list` | `threads` | Threads the caller may read (see [Authorization](#authorization)). |
 | `thread_files_list {thread_id}` / `thread_files_read {thread_id, name}` | `thread_files` / `thread_file` | The orchestrator's session documents (`brief.md`, `plan.md`, ...). |
+| `approval_rules_list {thread_id}` | `approval_rules {rules}` | The thread's live session approval rules (see [Session approval rules](#session-approval-rules)). Only the thread's owner, a tenant administrator or the system operator (see [Authorization](#authorization)). |
+| `approval_rule_revoke {thread_id, rule_id}` | `approval_rule_revoked {revoked}` | Revoke one rule, effective for every call not yet admitted. Only the thread's owner, a tenant administrator or the system operator. There is no operation that creates a rule. |
 
 ### Operator operations on a thread
 
@@ -493,7 +495,7 @@ state `waiting_for_client`. It carries `request_id`, `created_at`,
 | Kind | Asked when | Valid answers | Default timeout | On timeout |
 |---|---|---|---|---|
 | `user_question` | the agent calls `ask_user`, or the orchestrator has questions | `answer {text}` | 30 minutes | `proceed_unanswered`: the agent is told nobody answered |
-| `tool_approval` | the gate needs an exact approval for one call | `approve`, `deny {reason?}` | 10 minutes | `deny` |
+| `tool_approval` | the gate needs an exact approval for one call | `approve`, `deny {reason?}`, `approve_session {rule}` (only when the body has `session_rule`) | 10 minutes | `deny` |
 | `plan_approval` | the orchestrator's plan needs a decision | `approve`, `request_changes {feedback}`, `reject` | 60 minutes | `leave_pending`: the turn ends `awaiting_approval`, nothing changed |
 
 Answer with `server_request_answer {thread_id, request_id, answer}`; the reply
@@ -521,6 +523,57 @@ later identical call. Sub-agents that run side by side ask one at a time. A
 client that did not declare `tool_approvals` is never asked; the kernel
 refuses those calls and the run's report lists them. Approving the plan
 grants no tool approvals.
+
+### Session approval rules
+
+A `tool_approval` request for the thread's own call (no `origin`) may carry
+`session_rule {kind, suggested}`: the call can be approved for the rest of the
+session. `kind` is `command_prefix` (command tools such as `run_command`),
+`path_prefix` (file tools) or `exact_arguments` (everything else that
+qualifies); `suggested` is a prefix the client may offer as the default
+(argv tokens as observers see them, stopping before any token that looks
+secret, or the path). The field is absent for tools that always need a
+person: an `administrator` approval policy, deletions, credential access,
+package installation, browser and desktop actions, peripherals,
+`memory_confirm`, and a `run_command` call that asks for a sandbox
+escalation. An old client ignores the field and answers as before.
+
+The answer is
+
+```json
+{"decision": "approve_session",
+ "rule": {"command_prefix": ["git", "status"], "path_prefix": null, "ttl_seconds": 3600}}
+```
+
+with at most one of `command_prefix` and `path_prefix`; with neither the rule
+covers exactly the paused call's arguments. It is authorized exactly like
+`approve`, then checked before it is accepted: a command prefix must be a
+prefix of the paused call's argv (`command` followed by `args`, compared as
+whole tokens, never as a string or pattern), a path prefix must be
+workspace-relative and contain the paused call's path (compared by whole
+components), and `ttl_seconds` is at most seven days. A command interpreter or
+wrapper (`sh`, `bash`, `python`, `env`, `sudo`, ...) gets only an exact rule. A
+rejected rule is refused with `invalid_argument` and the request stays
+answerable. The resolution is `approved_for_session`.
+
+The kernel then holds the rule, bound to that thread's agent (and its current
+registration, so it never reaches another thread, tenant or a restarted
+agent), and resumes the turn. The paused call and every later call of the same
+tool on the thread that the rule covers pass the gate's approval stage without
+asking; every other stage (declaration, namespace, run mode, skill scope,
+capability, MAC, cgroup admission) still applies, so a rule never lifts
+research-mode lockdown or a MAC deny. Exact single-use grants are consulted
+first. Receipts record the call's `approval_source` as
+`session_rule:<rule id>`. A rule ends when it is revoked, when its time-to-live
+passes, when the thread's agent stops, and when the server restarts (rules are
+recorded in the database for audit but never restored). `rule` is the only
+field read from the client: who approved is taken from the connection.
+
+`ApprovalRule` (in `approval_rules`): `id`, `thread_id`, `tenant_id`, `tool`,
+`matcher` (`{"kind": "command_prefix", "argv": [...]}`,
+`{"kind": "path_prefix", "path": "..."}` or
+`{"kind": "exact_arguments", "digest": "sha256:..."}`), `level`, `created_by`,
+`created_at`, `expires_at?`, `uses`.
 
 A pending request survives a lost connection: `thread_resume` lists it, and
 `turn_attach` delivers the `server_request` item again.
@@ -636,6 +689,7 @@ no thread keeps the tenant fence alone.
 | `thread_checkpoints_list`, `thread_dry_run_tool`, `thread_skills_list` | owner, tenant admin, system (in the host) | same, enforced by the wire | read |
 | `thread_rewind` / `thread_undo` | owner, tenant admin, system (in the host) | same, enforced by the wire | read with `preview`, otherwise change |
 | `thread_skill_set` | owner (agent-scoped skill) or tenant admin (shared skill), system | same; the shared-skill check stays in the host | change, plus tenant admin for a shared skill |
+| `approval_rules_list` / `approval_rule_revoke` | tenant `user` | owner, tenant admin, system (served by the kernel, not the host) | change |
 | `server_request_answer` | `authorize_answer` (turn owner, tenant admin, system) | unchanged: `authorize_answer` stays the only decider | — |
 | agent operations on a thread's agent | tenant fence (role per operation) | owner, tenant admin, system | read for read-only operations, otherwise change |
 
@@ -652,7 +706,8 @@ host is reached.
 `starlings_sdk::ThreadClient` wraps two connections (stream and control):
 `start` / `resume` / `fork`, `start_turn(input, options) -> TurnStream`,
 `attach_turn`, `steer`, `interrupt`, `status`, `answer_question`, `approve`,
-`deny`, `request_changes`, `reject`, `files`, `read_file`, `checkpoints`,
+`approve_for_session`, `deny`, `request_changes`, `reject`, `files`,
+`read_file`, `approval_rules`, `revoke_approval_rule`, `checkpoints`,
 `rewind(RewindRequest)`, `undo`, `dry_run_tool`, `skills`,
 `set_skill_enabled`; `TurnOptions::with_dry_run` sets `dry_run`. `TurnStream::next`
 yields `TurnEvent::Item` and `TurnEvent::Request`. `KernelClient` keeps every
@@ -1051,7 +1106,7 @@ Versioned fixtures:
 - `protocol/v2/hello.json`
 - `protocol/v2/typed-error.json`
 - `protocol/v2/describe-protocol-request.json`
-- `protocol/v2/requests.json` (all 151 v2 operations)
+- `protocol/v2/requests.json` (all 153 v2 operations)
 - `protocol/v2/send-message-stream.json`
 - `protocol/v2/stream-event.json`
 - `protocol/v2/stream-completed.json`

@@ -1060,6 +1060,137 @@ async fn an_agent_cannot_approve_its_own_call() {
     assert!(done.iter().all(|call| call.2 != "allowed"), "{done:?}");
 }
 
+/// Runs `git status`, `git status --short`, then `git push`, then reports.
+fn git_script(call: &Call) -> Reply {
+    match call.round() {
+        0 => Reply::Tool("run_command", json!({"command": "git", "args": ["status"]})),
+        1 => Reply::Tool(
+            "run_command",
+            json!({"command": "git", "args": ["status", "--short"]}),
+        ),
+        2 => Reply::Tool("run_command", json!({"command": "git", "args": ["push"]})),
+        _ => Reply::Text("done".into()),
+    }
+}
+
+#[tokio::test]
+async fn a_session_rule_approves_matching_calls_and_nothing_else() {
+    let server = Server::new(git_script).await;
+    let mut thread = server.thread().await;
+    let mut turn = thread
+        .start_turn("check the repository", TurnOptions::interactive())
+        .await
+        .unwrap();
+    let mut items = Vec::new();
+
+    let first = next_request(&mut turn, &mut items).await;
+    let ServerRequestBody::ToolApproval {
+        tool, session_rule, ..
+    } = &first.body
+    else {
+        panic!("expected a tool approval, got {first:?}");
+    };
+    assert_eq!(tool, "run_command");
+    let offer = session_rule
+        .clone()
+        .expect("run_command offers a session rule");
+    assert_eq!(offer.kind, "command_prefix");
+    assert_eq!(
+        offer.suggested,
+        vec!["git".to_string(), "status".to_string()]
+    );
+
+    // A prefix that does not cover the paused call is refused, and the
+    // request stays answerable.
+    let refused = thread
+        .approve_for_session(
+            &first.request_id,
+            starlings_sdk::SessionRuleRequest {
+                command_prefix: Some(vec!["git".into(), "push".into()]),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(wire_code(&refused), Some(WireErrorCode::InvalidArgument));
+    thread
+        .approve_for_session(
+            &first.request_id,
+            starlings_sdk::SessionRuleRequest {
+                command_prefix: Some(offer.suggested.clone()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    // `git status --short` runs without asking; `git push` asks again.
+    let second = next_request(&mut turn, &mut items).await;
+    let ServerRequestBody::ToolApproval {
+        arguments_summary, ..
+    } = &second.body
+    else {
+        panic!("expected a tool approval, got {second:?}");
+    };
+    assert!(arguments_summary.contains("push"), "{arguments_summary}");
+    let rules = thread.approval_rules().await.unwrap();
+    assert_eq!(rules.len(), 1);
+    assert_eq!(rules[0].uses, 2, "{rules:?}");
+    thread.deny(&second.request_id, None).await.unwrap();
+    let (outcome, rest, more) = drive(&mut thread, turn, |_| None).await;
+    items.extend(rest);
+    assert!(more.is_empty());
+    assert_eq!(outcome.stop_reason, StopReason::Completed);
+    let done = completed(&items);
+    assert_eq!(done.len(), 3, "{items:#?}");
+    assert_ne!(done[2].2, "allowed", "git push was denied");
+
+    // Both admitted calls name the rule in their receipts.
+    let agent: kernel::AgentId = thread.thread_id().parse().unwrap();
+    let receipts = server.kernel.verify_stored_receipt_chain(agent).unwrap();
+    let sources: Vec<_> = receipts
+        .iter()
+        .flat_map(|verified| verified.receipt.tool_calls.iter())
+        .filter(|call| call.executed)
+        .map(|call| call.approval_source.clone().unwrap_or_default())
+        .collect();
+    let expected = format!("session_rule:{}", rules[0].id);
+    assert_eq!(sources, vec![expected.clone(), expected], "{sources:?}");
+
+    // Revoked over the wire, the rule is gone at once.
+    assert!(thread.revoke_approval_rule(&rules[0].id).await.unwrap());
+    assert!(thread.approval_rules().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_call_without_a_rule_offer_cannot_be_approved_for_the_session() {
+    let server = Server::new(deleting_script).await;
+    std::fs::write(server.workspace.join("victim.txt"), "precious").unwrap();
+    let mut thread = server.thread().await;
+    let mut turn = thread
+        .start_turn("clean up", TurnOptions::interactive())
+        .await
+        .unwrap();
+    let mut items = Vec::new();
+    let request = next_request(&mut turn, &mut items).await;
+    let ServerRequestBody::ToolApproval { session_rule, .. } = &request.body else {
+        panic!("expected a tool approval, got {request:?}");
+    };
+    assert!(session_rule.is_none(), "deleting always asks a person");
+    let refused = thread
+        .approve_for_session(&request.request_id, Default::default())
+        .await
+        .unwrap_err();
+    assert_eq!(wire_code(&refused), Some(WireErrorCode::InvalidArgument));
+    assert!(thread.approval_rules().await.unwrap().is_empty());
+    thread.deny(&request.request_id, None).await.unwrap();
+    let (_, _, more) = drive(&mut thread, turn, |_| {
+        Some(ServerRequestAnswer::Deny { reason: None })
+    })
+    .await;
+    assert!(more.len() <= 1);
+}
+
 // ─── Reconnect ───────────────────────────────────────────────────────────────
 
 #[tokio::test]

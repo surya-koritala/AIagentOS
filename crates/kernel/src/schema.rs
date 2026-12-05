@@ -12,7 +12,7 @@ use crate::ContextError;
 /// ASCII `AIOS`, registered on every database owned by this kernel.
 pub(crate) const APPLICATION_ID: i64 = 0x4149_4f53;
 /// Latest schema this binary can read and write.
-pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 14;
+pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 15;
 const MIN_READABLE_SCHEMA_VERSION: i64 = 1;
 // Older adapters flatten streamed native Content boundaries even when they
 // retain opaque metadata. Refuse them before they can mutate this history.
@@ -33,6 +33,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (12, "preserve-streamed-native-content-boundaries"),
     (13, "add-signed-run-receipts"),
     (14, "add-memory-provenance-history-and-consolidation"),
+    (15, "add-session-approval-rules"),
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,6 +108,7 @@ const REQUIRED_TABLES: &[&str] = &[
     "deletion_receipts",
     "run_receipts",
     "receipt_signing_keys",
+    "approval_rules",
 ];
 
 const LEGACY_MARKER_TABLES: &[&str] = &[

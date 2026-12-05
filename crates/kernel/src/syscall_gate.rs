@@ -21,8 +21,17 @@ use crate::cgroups::{CgroupError, CgroupId, CgroupManager};
 use crate::mac::{MacDecision, MacEngine};
 use crate::namespaces::NamespaceId;
 
+mod approval_rules;
 mod run_mode;
 mod skill_scope;
+pub(crate) use approval_rules::{
+    matcher_for as approval_rules_matcher_for, offer_for as approval_rules_offer_for,
+    NewApprovalRule, RuleSubject, SubjectShape,
+};
+pub use approval_rules::{
+    ApprovalRule, RuleMatcher, SessionRuleOffer, SessionRuleRequest, MAX_RULES_PER_THREAD,
+    MAX_RULE_TTL_SECONDS, SESSION_RULE_SOURCE_PREFIX,
+};
 pub use run_mode::{PlanApprovalError, PlanIdentity, RunMode, RunModeStatus};
 pub use skill_scope::SkillScopeStatus;
 
@@ -152,6 +161,9 @@ struct ToolCallContract<'a> {
     /// Whether the call is free of side effects. Consulted only by the
     /// run-mode (lockdown) stage.
     read_only: bool,
+    /// The call as session approval rules see it; `None` means no rule can
+    /// approve it.
+    rule_subject: Option<&'a RuleSubject>,
 }
 
 pub(crate) struct GateAdmissionContract<'a> {
@@ -161,6 +173,8 @@ pub(crate) struct GateAdmissionContract<'a> {
     /// The registry's side-effect classification of the bound operation
     /// ([`ToolBinding::is_read_only`](crate::tools::ToolBinding::is_read_only)).
     pub(crate) read_only: bool,
+    /// The call as session approval rules see it (see [`approval_rules`]).
+    pub(crate) rule_subject: Option<&'a RuleSubject>,
 }
 
 /// Side effects of one gate evaluation (counters and audit events). A dry
@@ -516,6 +530,9 @@ pub struct SyscallGate {
     /// Per-agent, per-turn skill restriction (see [`skill_scope`]). Absent
     /// means no skill restricted the current turn.
     skill_scopes: DashMap<uuid::Uuid, skill_scope::SkillScopeRecord>,
+    /// Session-scoped approval rules per thread agent (see
+    /// [`approval_rules`]). Held in memory only: a restart drops them.
+    approval_rules: DashMap<uuid::Uuid, Vec<approval_rules::RuleRecord>>,
     /// Gate-admitted peripheral calls, registered atomically with consumption
     /// of their exact single-use grant. Only opaque contract/request digests
     /// and cooperative cancellation handles are retained.
@@ -745,6 +762,7 @@ impl SyscallGate {
             approvals: DashMap::new(),
             run_modes: DashMap::new(),
             skill_scopes: DashMap::new(),
+            approval_rules: DashMap::new(),
             peripheral_activity: std::sync::Arc::new(DashMap::new()),
             next_pid: AtomicU64::new(1),
             next_cgroup_revision: AtomicU64::new(1),
@@ -1158,6 +1176,7 @@ impl SyscallGate {
             .retain(|(agent, _, _, _, _), _| *agent != kid);
         self.run_modes.remove(&kid);
         self.skill_scopes.remove(&kid);
+        self.approval_rules.remove(&kid);
         self.cancel_peripheral_for_agent_locked(kid);
         Ok(())
     }
@@ -1179,6 +1198,7 @@ impl SyscallGate {
             .retain(|(agent, _, _, _, _), _| *agent != kid);
         self.run_modes.remove(&kid);
         self.skill_scopes.remove(&kid);
+        self.approval_rules.remove(&kid);
         self.cancel_peripheral_for_agent_locked(kid);
         Ok(())
     }
@@ -1576,6 +1596,7 @@ impl SyscallGate {
                 approval_policy: crate::tools::ApprovalPolicy::None,
                 approval_contract: None,
                 read_only: false,
+                rule_subject: None,
             },
             true,
         )
@@ -1610,6 +1631,7 @@ impl SyscallGate {
                 // Without the binding only the declared action is known, so
                 // this compatibility path is conservative: `Read` only.
                 read_only: security.is_read_only(),
+                rule_subject: None,
             },
             true,
         )
@@ -1631,7 +1653,7 @@ impl SyscallGate {
     ) -> Result<(Pid, crate::cgroups::ToolCallGuard), GateDenial> {
         let approval_contract = serde_json::to_string(security)
             .expect("validated ToolSecurity serialization is infallible");
-        let (pid, guard, _) = self
+        let (pid, guard, _, _) = self
             .authorize_and_acquire_tool_call_declared_contract(
                 kid,
                 tool_name,
@@ -1642,6 +1664,7 @@ impl SyscallGate {
                     request_identity: "legacy-test-request",
                     track_peripheral_activity: false,
                     read_only: security.is_read_only(),
+                    rule_subject: None,
                 },
             )
             .await?;
@@ -1649,7 +1672,8 @@ impl SyscallGate {
     }
 
     /// Declaration-backed admission using an exact, caller-prepared provider
-    /// contract for approval matching.
+    /// contract for approval matching. The last element names the session
+    /// approval rule that approved the call when no exact grant did.
     pub(crate) async fn authorize_and_acquire_tool_call_declared_contract(
         &self,
         kid: uuid::Uuid,
@@ -1662,6 +1686,7 @@ impl SyscallGate {
             Pid,
             crate::cgroups::ToolCallGuard,
             crate::resources::GateAdmissionProof,
+            Option<String>,
         ),
         GateDenial,
     > {
@@ -1670,6 +1695,7 @@ impl SyscallGate {
             request_identity,
             track_peripheral_activity,
             read_only,
+            rule_subject,
         } = admission;
         let authorized = self
             .check_tool_call_contract(
@@ -1682,6 +1708,7 @@ impl SyscallGate {
                     approval_policy: security.approval_policy,
                     approval_contract: Some(approval_contract),
                     read_only,
+                    rule_subject,
                 },
                 false,
             )
@@ -1712,11 +1739,14 @@ impl SyscallGate {
             .pending_approval
             .as_ref()
             .map(|(_, required)| *required);
-        let (approval_satisfied, peripheral_activity) = {
+        let (approval_satisfied, peripheral_activity, approval_rule) = {
             // Revocation uses the same mutation fence. A call can therefore be
             // observed either as an unconsumed grant or as a cancellable
             // admitted lease, never in an uncancellable gap between the two.
+            // Rule revocation shares it too, so a revoked rule approves no
+            // call that has not already passed this point.
             let _mutation = self.mutation_lock.lock().unwrap();
+            let mut approval_rule = None;
             let approval_satisfied = if self.unconfined {
                 true
             } else if let Some((key, required)) = authorized.pending_approval.as_ref() {
@@ -1727,7 +1757,23 @@ impl SyscallGate {
                         entry.remove();
                         true
                     }
-                    _ => false,
+                    _ => {
+                        // Session rules come after exact grants. The
+                        // registration generation in the key binds the
+                        // rule to this agent lifetime.
+                        approval_rule = rule_subject.and_then(|subject| {
+                            self.matching_approval_rule_locked(
+                                kid,
+                                key.1,
+                                tool_name,
+                                subject,
+                                approval_contract,
+                                *required,
+                                true,
+                            )
+                        });
+                        approval_rule.is_some()
+                    }
                 }
             } else {
                 false
@@ -1742,7 +1788,7 @@ impl SyscallGate {
                         identity,
                     )
                 });
-            (approval_satisfied, peripheral_activity)
+            (approval_satisfied, peripheral_activity, approval_rule)
         };
         if let Some(required) = pending_required.filter(|_| !approval_satisfied) {
             self.denied_approval.fetch_add(1, Ordering::Relaxed);
@@ -1785,7 +1831,7 @@ impl SyscallGate {
             approval_satisfied,
             peripheral_activity,
         );
-        Ok((authorized.pid, guard, proof))
+        Ok((authorized.pid, guard, proof, approval_rule))
     }
 
     async fn check_tool_call_contract(
@@ -1822,6 +1868,7 @@ impl SyscallGate {
             approval_policy,
             approval_contract,
             read_only,
+            rule_subject,
         } = contract;
         // Explicitly-ungoverned gate (test / non-OS contexts only — see
         // `SyscallGate::unconfined`): allow everything without registration.
@@ -2025,7 +2072,20 @@ impl SyscallGate {
             let approved = self
                 .approvals
                 .get(&key)
-                .is_some_and(|entry| (*entry).satisfies(approval_policy));
+                .is_some_and(|entry| (*entry).satisfies(approval_policy))
+                || rule_subject.is_some_and(|subject| {
+                    // Checked again, and counted, at final admission.
+                    self.matching_approval_rule_locked(
+                        kid,
+                        agent.registration_revision,
+                        tool_name,
+                        subject,
+                        contract,
+                        approval_policy,
+                        false,
+                    )
+                    .is_some()
+                });
             if !approved {
                 fx.count(&self.denied_approval);
                 fx.record_agent_denial(
@@ -2094,6 +2154,7 @@ impl SyscallGate {
         resource: &str,
         security: &crate::tools::ToolSecurity,
         approval_contract: &str,
+        rule_subject: Option<&RuleSubject>,
     ) -> Result<(), GateDenial> {
         self.evaluate_tool_call_contract(
             kid,
@@ -2105,6 +2166,7 @@ impl SyscallGate {
                 approval_policy: security.approval_policy,
                 approval_contract: Some(approval_contract),
                 read_only: security.is_read_only(),
+                rule_subject,
             },
             false,
             true,

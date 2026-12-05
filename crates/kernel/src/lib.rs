@@ -6651,6 +6651,9 @@ pub fn boot_in_memory() -> Result<Arc<AgentKernelImpl>, KernelError> {
 // ─── Tests ───────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
+pub(crate) mod test_support;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

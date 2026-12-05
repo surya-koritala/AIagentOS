@@ -540,6 +540,41 @@ impl ReceiptSigner {
             .map_err(|_| ReceiptError::Key("Ed25519 key generation failed".into()))
     }
 
+    /// Create `path` as a new owner-only file holding `pkcs8`, in the form
+    /// [`ReceiptSigner::load_from_file`] accepts: mode 0600 and no symlink
+    /// followed on Unix, a protected owner-only DACL on Windows. Refuses to
+    /// replace an existing file.
+    pub fn write_new_key_file(path: &Path, pkcs8: &[u8]) -> Result<(), ReceiptError> {
+        use std::io::Write;
+        let failed = |error: std::io::Error| {
+            ReceiptError::Key(format!(
+                "failed to create receipt signing key {}: {error}",
+                path.display()
+            ))
+        };
+        #[cfg(unix)]
+        let mut file = {
+            use std::os::unix::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
+                .open(path)
+                .map_err(failed)?
+        };
+        #[cfg(windows)]
+        let mut file = crate::windows_private_fs::create_new_file(path).map_err(failed)?;
+        #[cfg(not(any(unix, windows)))]
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .map_err(failed)?;
+        file.write_all(pkcs8).map_err(failed)?;
+        file.sync_all().map_err(failed)
+    }
+
     /// Load the installation key from `data_dir`, creating it on first use.
     /// The key file is created owner-only and is refused when group or other
     /// users can read it.

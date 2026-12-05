@@ -544,22 +544,10 @@ fn run_receipt_keygen_offline(arguments: &[String]) -> bool {
         .unwrap_or_else(|error| fail_operator(error.to_string()));
     let signer = kernel::receipt::ReceiptSigner::from_pkcs8(&pkcs8)
         .unwrap_or_else(|error| fail_operator(error.to_string()));
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
+    if let Err(error) =
+        kernel::receipt::ReceiptSigner::write_new_key_file(std::path::Path::new(key_file), &pkcs8)
     {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let write = options.open(key_file).and_then(|mut file| {
-        use std::io::Write;
-        file.write_all(&pkcs8)?;
-        file.sync_all()
-    });
-    if let Err(error) = write {
-        fail_operator(format!(
-            "failed to create receipt signing key {key_file}: {error}"
-        ));
+        fail_operator(error.to_string());
     }
     let public = signer.public_key().to_json();
     match public_file {

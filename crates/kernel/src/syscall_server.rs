@@ -2880,8 +2880,11 @@ fn mutable_agent_target(call: &Syscall) -> Option<&str> {
         | Syscall::TurnSteer { thread_id, .. }
         | Syscall::TurnInterrupt { thread_id, .. }
         | Syscall::ServerRequestAnswer { thread_id, .. }
+        | Syscall::ThreadCheckpointsList { thread_id }
         | Syscall::ThreadRewind { thread_id, .. }
         | Syscall::ThreadUndo { thread_id, .. }
+        | Syscall::ThreadDryRunTool { thread_id, .. }
+        | Syscall::ThreadSkillsList { thread_id }
         | Syscall::ThreadSkillSet { thread_id, .. } => Some(thread_id),
         _ => None,
     }
@@ -12539,7 +12542,7 @@ memory = ["remember this"]
                     .to_string()
             })
             .collect::<std::collections::HashSet<_>>();
-        assert_eq!(calls.len(), 144);
+        assert_eq!(calls.len(), 150);
         assert_eq!(fixture_tags, schema_tags);
     }
 

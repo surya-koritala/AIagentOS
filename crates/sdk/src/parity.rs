@@ -382,7 +382,7 @@ mod tests {
         }
         assert!(text.contains("| Steering † | partial [1] |"));
         assert!(text.contains("1. **Steering — server / SDK** (partial): direct turns only"));
-        assert!(text.contains("| Rewind | pending ["));
+        assert!(text.contains("| Rewind | yes |"));
         assert!(text.contains("| Skills | partial ["));
         assert!(text.contains("| Receipts † | yes |"));
     }

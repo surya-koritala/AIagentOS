@@ -224,6 +224,7 @@ mod tests {
             tools: Vec::new(),
             depends_on: Vec::new(),
             status,
+            approved_calls: Vec::new(),
         }
     }
 

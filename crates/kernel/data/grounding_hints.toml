@@ -1,0 +1,24 @@
+# Coordinate conventions of vision grounding models, by model id.
+#
+# `ui_locate` asks a vision model where an element is. Models answer in
+# different units: pixels of the image they were given, a 0-1000 grid over
+# each axis, or 0-1 fractions. When `[desktop.grounding] coordinate_format`
+# is `auto` (the default), the first entry whose `model` pattern matches the
+# grounding model's id decides the convention. Entries under
+# `[[desktop.grounding.coordinate_hints]]` in config.toml are checked before
+# these, and a hint of "auto" means "no hint": the model is then calibrated
+# with one request about a reference image of known geometry.
+#
+# `model` is matched case-insensitively against the whole model id; `*`
+# matches any run of characters. Only conventions seen in live runs are
+# listed (docs/LIVE_ACCEPTANCE.md).
+
+[[hint]]
+model = "*qwen3-vl*"
+coordinate_format = "normalized_1000"
+note = "Qwen3-VL answers on a 0-1000 grid, sometimes while labelling it pixels"
+
+[[hint]]
+model = "*claude*"
+coordinate_format = "pixels"
+note = "answers in pixels of the image it was given"

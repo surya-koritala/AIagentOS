@@ -1616,6 +1616,32 @@ impl SkillStore {
         Ok(chosen.into_values().collect())
     }
 
+    /// Every skill whose scope covers `agent` (its tenant's global skills,
+    /// its current project's and its own), enabled or not, with whether the
+    /// agent sees it now (see [`visible_to_agent`](Self::visible_to_agent)).
+    pub fn applicable_to_agent(
+        &self,
+        agent: AgentId,
+    ) -> Result<(String, Vec<(SkillRecord, bool)>), SkillError> {
+        let tenant = self.agent_tenant(agent)?;
+        let project = self.store.memory_project(agent).map_err(storage)?;
+        let visible = self.visible_to_agent(agent)?;
+        let records = self
+            .list(&tenant)?
+            .into_iter()
+            .filter(|record| match &record.scope {
+                SkillScope::Global => true,
+                SkillScope::Project(key) => project.as_deref() == Some(key.as_str()),
+                SkillScope::Agent(owner) => *owner == agent,
+            })
+            .map(|record| {
+                let seen = visible.contains(&record);
+                (record, seen)
+            })
+            .collect();
+        Ok((tenant, records))
+    }
+
     fn resolve(&self, agent: AgentId, name: &str) -> Result<(String, SkillRecord), SkillError> {
         if !self.config().enabled {
             return Err(refused("skills are switched off"));
@@ -1861,16 +1887,60 @@ pub fn materialize(workspace: &Path, bundle: &SkillBundle) -> Result<Option<Stri
         directory.push(component);
         real_directory(&directory)?;
     }
-    directory.push(&bundle.manifest.name);
+    let skills_root = directory.clone();
+    let name = bundle.manifest.name.as_str();
+    remove_stale_materializations(&skills_root, name);
+    // Write the new copy beside the old one and swap it in by rename: on
+    // Windows a removed file can stay "delete pending" while a scanner or
+    // indexer holds it, so recreating the same path right after removing
+    // it fails with a sharing violation.
+    let staging = skills_root.join(format!(".{name}.staging-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&staging).map_err(io)?;
+    let written = write_skill_files(&staging, bundle, &real_directory, &io);
+    if let Err(error) = written {
+        make_writable(&staging);
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(error);
+    }
+    directory.push(name);
+    let mut retired = None;
     match std::fs::symlink_metadata(&directory) {
         Ok(metadata) if metadata.is_dir() => {
-            make_writable(&directory);
-            std::fs::remove_dir_all(&directory).map_err(io)?;
+            let old = skills_root.join(format!(".{name}.old-{}", uuid::Uuid::new_v4()));
+            retry_transient(|| std::fs::rename(&directory, &old)).map_err(io)?;
+            retired = Some(old);
         }
-        Ok(_) => std::fs::remove_file(&directory).map_err(io)?,
+        Ok(_) => retry_transient(|| std::fs::remove_file(&directory)).map_err(io)?,
         Err(_) => {}
     }
-    std::fs::create_dir(&directory).map_err(io)?;
+    if let Err(error) = retry_transient(|| std::fs::rename(&staging, &directory)) {
+        if let Some(old) = &retired {
+            let _ = std::fs::rename(old, &directory);
+        }
+        make_writable(&staging);
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(io(error));
+    }
+    if let Some(old) = retired {
+        make_writable(&old);
+        // Best effort: a copy a scanner still holds is removed on a later load.
+        let _ = std::fs::remove_dir_all(&old);
+    }
+    Ok(Some(format!(
+        "{SKILL_MATERIALIZE_DIR}/{}",
+        bundle.manifest.name
+    )))
+}
+
+/// Write a bundle's files (`SKILL.md` and its bundled files) under
+/// `directory`. Links are never followed. Scripts are written
+/// read-and-execute, everything else read-only.
+fn write_skill_files(
+    directory: &Path,
+    bundle: &SkillBundle,
+    real_directory: &dyn Fn(&Path) -> Result<(), SkillError>,
+    io: &dyn Fn(std::io::Error) -> SkillError,
+) -> Result<(), SkillError> {
     let mut entries: Vec<(&str, &[u8])> = vec![(SKILL_MD, bundle.skill_md.as_bytes())];
     entries.extend(
         bundle
@@ -1880,7 +1950,7 @@ pub fn materialize(workspace: &Path, bundle: &SkillBundle) -> Result<Option<Stri
     );
     for (path, bytes) in entries {
         validate_bundled_path(path)?;
-        let mut target = directory.clone();
+        let mut target = directory.to_path_buf();
         let mut components = path.split('/').peekable();
         while let Some(component) = components.next() {
             target.push(component);
@@ -1896,10 +1966,55 @@ pub fn materialize(workspace: &Path, bundle: &SkillBundle) -> Result<Option<Stri
             std::fs::set_permissions(&target, std::fs::Permissions::from_mode(mode)).map_err(io)?;
         }
     }
-    Ok(Some(format!(
-        "{SKILL_MATERIALIZE_DIR}/{}",
-        bundle.manifest.name
-    )))
+    Ok(())
+}
+
+/// Remove copies of skill `name` left behind by an earlier load that could
+/// not remove them (staging or retired directories). Best effort.
+fn remove_stale_materializations(skills_root: &Path, name: &str) {
+    let staging = format!(".{name}.staging-");
+    let retired = format!(".{name}.old-");
+    let Ok(entries) = std::fs::read_dir(skills_root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let file_name = entry.file_name();
+        let Some(file_name) = file_name.to_str() else {
+            continue;
+        };
+        if !(file_name.starts_with(&staging) || file_name.starts_with(&retired)) {
+            continue;
+        }
+        let path = entry.path();
+        if std::fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_dir()) {
+            make_writable(&path);
+            let _ = std::fs::remove_dir_all(&path);
+        }
+    }
+}
+
+/// Run `operation`, retrying for up to five seconds on Windows while it
+/// fails with a sharing violation (32) or access denied (5), which a
+/// scanner or indexer briefly holding a file produces. Other errors, and
+/// every error elsewhere, are returned at once.
+fn retry_transient<T>(mut operation: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    #[cfg(windows)]
+    {
+        let mut attempts = 0;
+        loop {
+            match operation() {
+                Err(error)
+                    if matches!(error.raw_os_error(), Some(32) | Some(5)) && attempts < 50 =>
+                {
+                    attempts += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                result => return result,
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    operation()
 }
 
 /// Restore write permission below `directory` so it can be removed.

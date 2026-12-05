@@ -307,6 +307,14 @@ impl AgentKernelImpl {
             }
         }
         self.set_supervised(child, verifier.is_none());
+        // A run's reasoning effort carries to the agents it spawns.
+        if let Some(effort) = self
+            .agent_reasoning_effort
+            .get(&parent)
+            .map(|entry| *entry.value())
+        {
+            self.agent_reasoning_effort.insert(child, effort);
+        }
         Ok(child)
     }
 

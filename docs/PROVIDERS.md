@@ -98,6 +98,8 @@ context_bytes_per_token = 3                # 1..8; see "The context window is us
 # forced_tool_choice = false
 # vision = false
 # reasoning_content = true
+# prompt_caching = true                   # send explicit cache breakpoints
+# reasoning_effort = "reasoning"          # none | reasoning_effort | reasoning | native
 ```
 
 When the `glyd` preset cannot connect, the error is, for example:
@@ -136,7 +138,7 @@ malformed listing falls back to configured and default values and is logged.
 | vLLM | `GET {base}/models` | `max_model_len` | |
 | Glyd | `GET {base}/models` | `max_model_len` | |
 | llama.cpp | `GET {base}/models`, then `GET /props` | `/props` `default_generation_settings.n_ctx` (the running context); else `meta.n_ctx_train` (the training window) | |
-| OpenRouter | `GET {base}/models` | `context_length`, else `top_provider.context_length` | `top_provider.max_completion_tokens`; `supported_parameters` (`tools`, `structured_outputs`, `reasoning`); `architecture.input_modalities` (`image`) |
+| OpenRouter | `GET {base}/models` | `context_length`, else `top_provider.context_length` | `top_provider.max_completion_tokens`; `supported_parameters` (`tools`, `structured_outputs`, `reasoning`, `reasoning_effort`); `architecture.input_modalities` (`image`); `pricing.input_cache_write` above zero (explicit prompt caching) |
 | Other gateways | `GET {base}/models` | `context_window`, `max_context_length`, `n_ctx` | `max_output_tokens`, `max_completion_tokens`, `capabilities` |
 | Ollama | `GET /api/tags`, then `POST /api/show` per model (first 32, plus the configured one) | the Modelfile's `num_ctx` parameter; else `model_info."<arch>.context_length"` | `capabilities` (`tools`, `vision`, `thinking`) |
 
@@ -280,6 +282,58 @@ Reasoning is never shown to the user and never a source of tool calls:
 
 Replies that carry provider replay metadata (Anthropic, Gemini) are left
 untouched; those adapters handle their own signed thinking.
+
+### Prompt caching and reasoning effort
+
+Both are capabilities of the serving model, not of a vendor. The connector
+resolves every request against the model that serves it (after failover,
+with `[provider.capabilities]` applied) and drops what the model does not
+support, with a debug log; adapters only choose the wire form.
+
+| Capability | Values | Default by adapter | OpenRouter discovery |
+|---|---|---|---|
+| `prompt_caching` | `true` / `false` | Anthropic `true`; others `false` | `pricing.input_cache_write` above zero |
+| `reasoning_effort` | `none`, `reasoning_effort` (top-level string), `reasoning` (`{"effort": ...}` object), `native` | Anthropic `native` (`output_config.effort`); others `none` | `supported_parameters` has `reasoning` (object form, preferred) or `reasoning_effort` |
+
+**Prompt caching.** The prompt is ordered so its prefix is stable: tool
+definitions in name order (the registry's own order differs from process to
+process, which defeated caching across runs), then the system prompt with the
+project instructions, then the conversation. When the model reports explicit
+caching and `[provider] prompt_caching` is on (the default), breakpoints are
+sent: the Anthropic Messages adapter marks the last tool, the first system
+block and the last block of the latest user message with
+`cache_control: {"type": "ephemeral"}`; the OpenAI-compatible adapter marks
+the first system message and the latest user message as text parts with
+`cache_control`, the form OpenRouter passes to models with explicit caching.
+Models that cache automatically need no breakpoints and are not sent any;
+their cache reads are still counted.
+
+Cache reads are `LlmUsage.cached_tokens` and cache writes
+`LlmUsage.cache_write_tokens`, both part of the input tokens. They are read
+from `prompt_tokens_details.cached_tokens` and
+`prompt_tokens_details.cache_write_tokens` (or `cache_creation_input_tokens`)
+on chat completions, and from `cache_read_input_tokens` and
+`cache_creation_input_tokens` on Anthropic Messages, where `input_tokens`
+excludes both and the total is their sum. Run receipts carry both
+(`usage.cached_tokens`, `usage.cache_write_tokens`); Prometheus exports
+`starlings_prompt_input_tokens_total`,
+`starlings_prompt_cache_read_tokens_total`,
+`starlings_prompt_cache_write_tokens_total` and the hit ratio
+`starlings_prompt_cache_hit_ratio`; `/usage` in the terminal client prints
+the totals, and `RUST_LOG=starlings::usage=debug` logs them per turn. The
+`usage_log` table keeps cache reads only; writes are not persisted there.
+
+**Reasoning effort.** `low`, `medium` or `high`; unset means the provider's
+default. Set it for every agent with `[provider] reasoning_effort = "low"`,
+per run with `starlings --reasoning-effort high`, or per agent with
+`AgentKernelImpl::set_agent_reasoning_effort` (sub-agents inherit their
+parent's). It is sent only to a model that reports a setting.
+
+```toml
+[provider]
+prompt_caching = true        # default; false sends no breakpoints
+reasoning_effort = "medium"  # low | medium | high; omit for the provider default
+```
 
 ### Response differences the shared parser accepts
 

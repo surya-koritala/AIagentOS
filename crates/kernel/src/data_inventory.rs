@@ -663,6 +663,15 @@ pub const SQLITE_DATA_INVENTORY: &[StaticDataInventoryEntry] = &[
         "erase with agent or tenant"
     ),
     sqlite_entry!(
+        "receipt_signing_keys",
+        "system",
+        "none",
+        "public halves of the keys that have signed run receipts, with where each was held and when it was active",
+        "for database lifetime",
+        "not confidential; public keys only",
+        "retain"
+    ),
+    sqlite_entry!(
         "deletion_receipts",
         "system",
         "none; receipts intentionally omit subject identifiers",

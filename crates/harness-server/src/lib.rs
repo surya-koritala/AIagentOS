@@ -22,6 +22,7 @@
 //! turn is interrupted.
 
 mod hub;
+mod journal;
 mod local;
 mod turn;
 

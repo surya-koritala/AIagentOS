@@ -112,7 +112,7 @@ pub fn surface_capabilities() -> starlings_sdk::parity::SurfaceCapabilities {
         Feature::Receipts,
         Support::Unsupported("receipts are listed and verified with `starlingsctl receipts`; the REPL does not print them"),
     )
-    .with_unbuilt(UnbuiltReasons::WAITING_ON_PROTOCOL)
+    .with_unbuilt(UnbuiltReasons::NOT_CALLED_YET)
     .with(
         Feature::Rewind,
         Support::Partial("`/checkpoints`, `/rewind` and `/undo` in the interactive REPL; there is no headless flag"),
@@ -164,17 +164,15 @@ pub fn acp_surface_capabilities() -> starlings_sdk::parity::SurfaceCapabilities 
         Feature::Receipts,
         Support::Unsupported("ACP has no receipt operations; use `starlingsctl receipts`"),
     )
-    .with_unbuilt(UnbuiltReasons::WAITING_ON_PROTOCOL)
-    .with(
-        Feature::DryRun,
-        Support::Pending("`starlings acp` does not accept `--dry-run`"),
-    )
+    .with_unbuilt(UnbuiltReasons::NOT_CALLED_YET)
+    .with(Feature::Rewind, Support::Supported)
+    .with(Feature::DryRun, Support::Supported)
     .with(
         Feature::ComputerControlVisibility,
         Support::Partial("in a build with the `browser` feature and `[browser] enabled`, browser tool calls are sent as tool calls of kind `other`; the action class, snapshots and screenshots are not sent"),
     )
     .with(
         Feature::Skills,
-        Support::Partial(starlings_sdk::parity::SKILLS_AS_TOOL_CALLS),
+        Support::Partial("`/skills` lists the skills that apply to the session and `/skill enable|disable` switches one (announced with `available_commands_update`); the model loads enabled skills through the `skill` tools; installing is `starlingsctl skill`"),
     )
 }

@@ -740,6 +740,7 @@ impl ModelGrounder {
                 LlmRequestOptions {
                     max_output_tokens: Some(GROUNDING_MAX_OUTPUT_TOKENS),
                     timeout: Some(std::time::Duration::from_secs(60)),
+                    ..Default::default()
                 },
                 &cancellation,
             )

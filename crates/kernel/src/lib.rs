@@ -103,6 +103,55 @@ pub type SessionId = uuid::Uuid;
 /// Identifier for an LLM provider.
 pub type ProviderId = String;
 
+/// Process-wide prompt token counters behind the prompt-cache metrics.
+#[derive(Debug, Default)]
+struct PromptCacheCounters {
+    input_tokens: std::sync::atomic::AtomicU64,
+    read_tokens: std::sync::atomic::AtomicU64,
+    write_tokens: std::sync::atomic::AtomicU64,
+}
+
+impl PromptCacheCounters {
+    fn record(&self, input: u32, read: u32, write: u32) {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.input_tokens.fetch_add(u64::from(input), Relaxed);
+        self.read_tokens.fetch_add(u64::from(read), Relaxed);
+        self.write_tokens.fetch_add(u64::from(write), Relaxed);
+    }
+
+    fn totals(&self) -> PromptCacheTotals {
+        use std::sync::atomic::Ordering::Relaxed;
+        PromptCacheTotals {
+            input_tokens: self.input_tokens.load(Relaxed),
+            cache_read_tokens: self.read_tokens.load(Relaxed),
+            cache_write_tokens: self.write_tokens.load(Relaxed),
+        }
+    }
+}
+
+/// Prompt tokens charged since the process started, and how many of them a
+/// provider read from or wrote to its prompt cache.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PromptCacheTotals {
+    /// Prompt (input) tokens.
+    pub input_tokens: u64,
+    /// Of those, tokens read from the prompt cache.
+    pub cache_read_tokens: u64,
+    /// Of those, tokens written to the prompt cache.
+    pub cache_write_tokens: u64,
+}
+
+impl PromptCacheTotals {
+    /// Share of prompt tokens read from the cache, 0 to 1; 0 with no input.
+    pub fn hit_ratio(&self) -> f64 {
+        if self.input_tokens == 0 {
+            0.0
+        } else {
+            self.cache_read_tokens as f64 / self.input_tokens as f64
+        }
+    }
+}
+
 /// Identifier for a permission profile.
 pub type PermissionProfileId = String;
 
@@ -1198,6 +1247,19 @@ pub struct AgentKernelImpl {
     max_output_tokens_per_request: u32,
     /// Finite timeout applied to every hosted or local provider attempt.
     provider_request_timeout: std::time::Duration,
+    /// Project guidance appended to every agent's system prompt.
+    project_instructions: std::sync::RwLock<Option<Arc<crate::execution::ProjectInstructions>>>,
+    /// Reasoning effort asked of providers unless an agent has its own.
+    reasoning_effort: std::sync::RwLock<Option<crate::connector::ReasoningEffort>>,
+    /// Per-agent reasoning effort; an entry (even `None`) overrides the
+    /// kernel default.
+    agent_reasoning_effort: DashMap<AgentId, Option<crate::connector::ReasoningEffort>>,
+    /// Whether executors ask for prompt-cache breakpoints.
+    prompt_cache: std::sync::atomic::AtomicBool,
+    /// Provider serving the smaller auxiliary model, when one is set.
+    auxiliary_provider: std::sync::RwLock<Option<ProviderId>>,
+    /// Process-wide prompt-cache token counters for the metrics endpoint.
+    prompt_cache_counters: PromptCacheCounters,
     /// CFS-ordered turn admission: bounds concurrent turns to
     /// `budgets.max_concurrent` and, under contention, grants the next slot to
     /// the CFS-preferred (lowest-vruntime / highest-priority) waiting agent.
@@ -1315,11 +1377,17 @@ pub(crate) struct ActiveRequestFence {
 }
 
 /// A paused turn waiting for the user's answer to an `ask_user` question.
-#[derive(Clone)]
+/// Also recorded in the agent's KV under [`PENDING_QUESTION_KV_KEY`] so the
+/// wait survives a restart.
+#[derive(Clone, Serialize, Deserialize)]
 struct PendingUserQuestion {
     question: crate::execution::UserQuestion,
     checkpoint_id: uuid::Uuid,
 }
+
+/// KV key of the question or tool approval an agent's paused turn waits on.
+/// Under the reserved `session:` prefix, so agent tools cannot write it.
+const PENDING_QUESTION_KV_KEY: &str = "session:pending-question";
 
 struct ActiveRequestHandle {
     cancellation: tokio_util::sync::CancellationToken,
@@ -1442,6 +1510,14 @@ impl AgentKernelImpl {
             Arc::new(crate::quota_clock::SystemQuotaClock::new()),
             Some(storage_lease),
         )?;
+        // Managed workspaces live beside the database, so they survive a
+        // restart together with the agents that own them.
+        if let Some(directory) = db_path.parent() {
+            kernel
+                .sandbox_manager
+                .set_workspace_root(&directory.join(crate::process_sandbox::DEFAULT_WORKSPACE_DIR))
+                .map_err(KernelError::Sandbox)?;
+        }
         // Bring back any agents persisted by a previous run on this DB so a
         // restart restores the full registry (and re-arms enforcement).
         kernel.rehydrate_agents_blocking();
@@ -1569,7 +1645,18 @@ impl AgentKernelImpl {
         kernel
             .sandbox_manager
             .configure_process_sandbox(config.sandbox.resolved(&config.data_dir));
+        kernel
+            .sandbox_manager
+            .set_workspace_root(&config.sandbox.workspace_root_for(&config.data_dir))
+            .map_err(KernelError::Sandbox)?;
         kernel.turn_audit.configure(config);
+        if let Some(path) = &config.receipts.signing_key_path {
+            let signer = crate::receipt::ReceiptSigner::load_from_file(path)
+                .map_err(|error| KernelError::Policy(error.to_string()))?;
+            kernel
+                .set_receipt_signer(signer)
+                .map_err(|error| KernelError::Policy(error.to_string()))?;
+        }
         for (provider, policy) in &config.provider_routing {
             kernel
                 .connector
@@ -1600,6 +1687,11 @@ impl AgentKernelImpl {
         kernel.configure_browser(config.browser.clone());
         kernel.configure_desktop(config.desktop.clone());
         kernel.configure_mcp(config.mcp.clone())?;
+        kernel.set_prompt_caching(config.provider.prompt_caching);
+        *kernel
+            .reasoning_effort
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = config.provider.reasoning_effort;
         Ok(kernel)
     }
 
@@ -1869,6 +1961,12 @@ impl AgentKernelImpl {
             summarize_on_budget_stop: budgets.summarize_on_budget_stop,
             max_output_tokens_per_request: budgets.max_output_tokens_per_request,
             provider_request_timeout: std::time::Duration::from_secs(120),
+            project_instructions: std::sync::RwLock::new(None),
+            reasoning_effort: std::sync::RwLock::new(None),
+            agent_reasoning_effort: DashMap::new(),
+            prompt_cache: std::sync::atomic::AtomicBool::new(true),
+            auxiliary_provider: std::sync::RwLock::new(None),
+            prompt_cache_counters: PromptCacheCounters::default(),
             turn_admission: Arc::new(if budgets.max_waiting_turns == 0 {
                 TurnAdmission::new(budgets.max_concurrent as usize)
             } else {
@@ -1974,7 +2072,7 @@ impl AgentKernelImpl {
                 "managed application bootstrap requires an isolated backend".into(),
             ));
         }
-        sandbox.workspace_dir = SandboxManagerImpl::default_config().workspace_dir;
+        sandbox.workspace_dir = self.sandbox_manager.new_managed_workspace_path();
         config.sandbox_config = Some(sandbox);
         self.create_agent_grouped_owned(config, None, crate::context::DEFAULT_TENANT, None, true)
             .await
@@ -2948,11 +3046,23 @@ impl AgentKernelImpl {
             })
             .filter_map(|record| record.sandbox_config_json.as_deref())
             .filter_map(|serialized| serde_json::from_str::<SandboxConfig>(serialized).ok())
-            .filter(SandboxManagerImpl::is_managed_config)
+            .filter(|config| self.sandbox_manager.is_managed_workspace(config))
             .map(|config| config.workspace_dir)
             .collect::<std::collections::HashSet<_>>();
         self.sandbox_manager
             .reconcile_managed_workspaces(&active_managed_workspaces)
+            .map_err(KernelError::Sandbox)?;
+        // Workspaces recorded under the legacy shared root are not swept, so
+        // reclaim the ones whose agents are no longer live explicitly.
+        let retired_managed_workspaces = persisted
+            .iter()
+            .filter_map(|record| record.sandbox_config_json.as_deref())
+            .filter_map(|serialized| serde_json::from_str::<SandboxConfig>(serialized).ok())
+            .map(|config| config.workspace_dir)
+            .filter(|path| !active_managed_workspaces.contains(path))
+            .collect::<std::collections::HashSet<_>>();
+        self.sandbox_manager
+            .reclaim_legacy_managed_workspaces(&retired_managed_workspaces)
             .map_err(KernelError::Sandbox)?;
         let mut restored = Vec::new();
         for p in persisted {
@@ -3036,7 +3146,7 @@ impl AgentKernelImpl {
                     continue;
                 }
             };
-            let sandbox_result = if SandboxManagerImpl::is_managed_config(&sandbox_config) {
+            let sandbox_result = if self.sandbox_manager.is_managed_workspace(&sandbox_config) {
                 self.sandbox_manager
                     .create_managed_sandbox(p.id, &sandbox_config)
             } else {
@@ -3119,10 +3229,75 @@ impl AgentKernelImpl {
                 self.scheduler.set_paused(p.id);
             }
             self.restore_run_mode(p.id);
+            if state == AgentState::Paused {
+                self.restore_pending_question(p.id, &p.tenant_id);
+            }
             let _ = self.event_tx.send(KernelEvent::AgentCreated(p.id));
             restored.push(p.id);
         }
         Ok(restored)
+    }
+
+    /// Bring back the question or tool approval a paused agent was waiting
+    /// on before a restart, if its checkpoint is still resumable. A record
+    /// whose checkpoint is gone (answered, abandoned or expired) is dropped.
+    /// Only the wait is restored: an approval that had been granted is not,
+    /// so the request has to be answered again.
+    fn restore_pending_question(&self, agent_id: AgentId, tenant_id: &str) {
+        let record = match self
+            .context_manager
+            .kv_get(agent_id, PENDING_QUESTION_KV_KEY)
+        {
+            Ok(Some(record)) => record,
+            Ok(None) => return,
+            Err(error) => {
+                tracing::warn!(agent = %agent_id, %error, "could not read a pending question");
+                return;
+            }
+        };
+        let pending = serde_json::from_str::<PendingUserQuestion>(&record)
+            .ok()
+            .filter(|pending| {
+                self.context_manager
+                    .list_generation_checkpoints(tenant_id, Some(agent_id))
+                    .is_ok_and(|checkpoints| {
+                        checkpoints
+                            .iter()
+                            .any(|checkpoint| checkpoint.id == pending.checkpoint_id)
+                    })
+            });
+        match pending {
+            Some(pending) => {
+                self.pending_user_questions.insert(agent_id, pending);
+            }
+            None => {
+                let _ = self
+                    .context_manager
+                    .kv_delete(agent_id, PENDING_QUESTION_KV_KEY);
+            }
+        }
+    }
+
+    /// Make the durable record of `agent_id`'s pending question match the
+    /// in-memory one: written while a question is pending, removed when none
+    /// is. Best effort: a failure only loses the wait across a restart.
+    fn sync_pending_question_record(&self, agent_id: AgentId) {
+        let current = self
+            .pending_user_questions
+            .get(&agent_id)
+            .and_then(|pending| serde_json::to_string(pending.value()).ok());
+        let result = match current {
+            Some(record) => self
+                .context_manager
+                .kv_put(agent_id, PENDING_QUESTION_KV_KEY, &record),
+            None => self
+                .context_manager
+                .kv_delete(agent_id, PENDING_QUESTION_KV_KEY)
+                .map(|_| ()),
+        };
+        if let Err(error) = result {
+            tracing::warn!(agent = %agent_id, %error, "could not record a pending question");
+        }
     }
 
     /// Rehydrate the multi-tenant auth state (tenants, users, hashed api-keys,
@@ -3952,6 +4127,7 @@ impl AgentKernelImpl {
     /// been removed (or when registration never succeeded). Durable quota rows
     /// are keyed by the stable scope and intentionally remain in SQLite.
     fn reclaim_agent_cgroup(&self, agent_id: AgentId) -> Result<(), String> {
+        self.agent_reasoning_effort.remove(&agent_id);
         // Lock order is kernel tree lock → CgroupManager tree lock, matching
         // cgroup_for_agent. Gate mutation/membership removal has already
         // completed before this method is called.
@@ -5635,6 +5811,7 @@ impl AgentKernelImpl {
                                 checkpoint_id: new_id,
                             },
                         );
+                        self.sync_pending_question_record(agent_id);
                         content
                     }
                     None => format!("Paused at durable checkpoint {new_id}."),
@@ -5745,6 +5922,25 @@ impl AgentKernelImpl {
         executor.set_budget_stop_summary(self.summarize_on_budget_stop);
         executor.set_max_output_tokens_per_request(self.max_output_tokens_per_request);
         executor.set_provider_request_timeout(self.provider_request_timeout);
+        executor.set_reasoning_effort(self.agent_reasoning_effort(agent_id));
+        executor.set_prompt_cache(self.prompt_cache.load(std::sync::atomic::Ordering::Relaxed));
+        if let Some(instructions) = self.project_instructions() {
+            self.audit_project_instructions(agent_id, &instructions);
+            executor.set_project_instructions(Some(instructions));
+        }
+        if let Some(auxiliary) = self.auxiliary_provider() {
+            // A missing or unreachable auxiliary model leaves the agent's own
+            // model serving everything; it is never a reason to fail.
+            match self.connector.connect_resilient(agent_id, &auxiliary).await {
+                Ok(session) => executor.set_auxiliary_session(Some(session)),
+                Err(error) => tracing::warn!(
+                    agent_id = %agent_id,
+                    provider = %auxiliary,
+                    %error,
+                    "the auxiliary model is unavailable; the agent's own model serves summaries"
+                ),
+            }
+        }
         if let Some(pid) = self.syscall_gate.pid_of(agent_id) {
             let nice = self.os.cfs.lock().await.nice_of(pid).unwrap_or(0);
             executor.set_llm_scheduler(self.llm_scheduler.clone(), pid, nice);
@@ -5826,7 +6022,25 @@ impl AgentKernelImpl {
                 .usage
                 .prompt_tool_requests
                 .saturating_sub(baseline_usage.prompt_tool_requests),
+            cache_write_tokens: output
+                .usage
+                .cache_write_tokens
+                .saturating_sub(baseline_usage.cache_write_tokens),
         };
+        self.prompt_cache_counters.record(
+            usage.input_tokens,
+            usage.cached_tokens,
+            usage.cache_write_tokens,
+        );
+        tracing::debug!(
+            target: "starlings::usage",
+            agent = %agent_id,
+            input_tokens = usage.input_tokens,
+            cache_read_tokens = usage.cached_tokens,
+            cache_write_tokens = usage.cache_write_tokens,
+            output_tokens = usage.output_tokens,
+            "turn usage"
+        );
         self.agent_manager.record_activity(agent_id);
         ObservabilityEngine::record_metrics(
             &*self.observability,
@@ -5989,6 +6203,170 @@ impl AgentKernelImpl {
         Ok(())
     }
 
+    /// Append `instructions` (project guidance from `AGENTS.md` or
+    /// `CLAUDE.md` files) to the system prompt of every agent, existing and
+    /// future, or remove it with `None`. It is guidance, never authority:
+    /// nothing in it reaches the syscall gate. Each agent's executor records
+    /// the files and their digests in the audit log when it takes them up,
+    /// and every run receipt lists them.
+    pub async fn set_project_instructions(
+        &self,
+        instructions: Option<crate::execution::ProjectInstructions>,
+    ) {
+        let instructions = instructions.map(Arc::new);
+        *self
+            .project_instructions
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = instructions.clone();
+        let executors: Vec<(AgentId, Arc<tokio::sync::Mutex<AgentExecutor>>)> = self
+            .executors
+            .iter()
+            .map(|entry| (*entry.key(), Arc::clone(entry.value())))
+            .collect();
+        for (agent, executor) in executors {
+            if let Some(instructions) = &instructions {
+                self.audit_project_instructions(agent, instructions);
+            }
+            executor
+                .lock()
+                .await
+                .set_project_instructions(instructions.clone());
+        }
+    }
+
+    /// The project guidance agents are given, if any.
+    pub fn project_instructions(&self) -> Option<Arc<crate::execution::ProjectInstructions>> {
+        self.project_instructions
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    fn audit_project_instructions(
+        &self,
+        agent: AgentId,
+        instructions: &crate::execution::ProjectInstructions,
+    ) {
+        let files: Vec<String> = instructions
+            .files
+            .iter()
+            .map(|file| {
+                format!(
+                    "{} {} {}/{} bytes{}",
+                    file.path,
+                    file.digest,
+                    file.included_bytes,
+                    file.bytes,
+                    if file.truncated { " truncated" } else { "" }
+                )
+            })
+            .collect();
+        tracing::info!(
+            target: "starlings::audit",
+            agent_id = %agent,
+            files = %files.join(", "),
+            "project instructions added to the system prompt"
+        );
+        self.observability.log_action(
+            agent,
+            crate::observability::AgentAction {
+                id: uuid::Uuid::new_v4(),
+                action_type: "project_instructions".into(),
+                description: "project instructions added to the system prompt".into(),
+                resources_accessed: files,
+                reasoning: None,
+                plan_context: None,
+                timestamp: chrono::Utc::now(),
+            },
+        );
+    }
+
+    /// Reasoning effort asked of providers for agents without their own
+    /// setting; `None` keeps each provider's default. Applies to agents whose
+    /// executor is created afterwards and to existing ones without a
+    /// per-agent setting.
+    pub async fn set_reasoning_effort(&self, effort: Option<crate::connector::ReasoningEffort>) {
+        *self
+            .reasoning_effort
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = effort;
+        let executors: Vec<(AgentId, Arc<tokio::sync::Mutex<AgentExecutor>>)> = self
+            .executors
+            .iter()
+            .filter(|entry| !self.agent_reasoning_effort.contains_key(entry.key()))
+            .map(|entry| (*entry.key(), Arc::clone(entry.value())))
+            .collect();
+        for (_, executor) in executors {
+            executor.lock().await.set_reasoning_effort(effort);
+        }
+    }
+
+    /// Reasoning effort for `agent`'s provider calls (`None` is the
+    /// provider default). Sub-agents it spawns afterwards inherit it. Where
+    /// the serving model cannot take an effort setting it is not sent.
+    pub async fn set_agent_reasoning_effort(
+        &self,
+        agent: AgentId,
+        effort: Option<crate::connector::ReasoningEffort>,
+    ) -> Result<(), KernelError> {
+        self.agent_reasoning_effort.insert(agent, effort);
+        if let Some(executor) = self
+            .executors
+            .get(&agent)
+            .map(|entry| Arc::clone(entry.value()))
+        {
+            executor.lock().await.set_reasoning_effort(effort);
+        }
+        Ok(())
+    }
+
+    /// The reasoning effort `agent`'s provider calls ask for.
+    pub fn agent_reasoning_effort(
+        &self,
+        agent: AgentId,
+    ) -> Option<crate::connector::ReasoningEffort> {
+        match self.agent_reasoning_effort.get(&agent) {
+            Some(entry) => *entry.value(),
+            None => *self
+                .reasoning_effort
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        }
+    }
+
+    /// Ask for prompt-cache breakpoints where the provider honours them
+    /// (the default), or never. Applies to executors created afterwards.
+    pub fn set_prompt_caching(&self, enabled: bool) {
+        self.prompt_cache
+            .store(enabled, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Serve routine text (the forced closing summary of a budget stop) from
+    /// the smaller model `provider` serves, or from each agent's own model
+    /// with `None`. The provider must be registered; its calls go through
+    /// the same admission, budgets and accounting as any other. Applies to
+    /// executors created afterwards.
+    pub fn set_auxiliary_provider(&self, provider: Option<ProviderId>) {
+        *self
+            .auxiliary_provider
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = provider;
+    }
+
+    /// The provider serving the auxiliary model, when one is set.
+    pub fn auxiliary_provider(&self) -> Option<ProviderId> {
+        self.auxiliary_provider
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Prompt tokens, and how many of them were read from or written to a
+    /// provider's prompt cache, since the process started.
+    pub fn prompt_cache_totals(&self) -> PromptCacheTotals {
+        self.prompt_cache_counters.totals()
+    }
+
     /// Give `agent_id` a system prompt for its role, replacing the default
     /// one. It is user-space configuration: it changes what the model is
     /// told, never what the gate admits.
@@ -6143,7 +6521,7 @@ impl AgentKernelImpl {
                 executor.lock().await.clear_event_channel();
             }
         }
-        match result {
+        let outcome = match result {
             Ok((_, Some(output), _)) => Ok(output),
             Ok((_, None, _)) => Err(KernelError::Policy(
                 "the paused turn was no longer waiting for an answer".into(),
@@ -6155,7 +6533,9 @@ impl AgentKernelImpl {
                     .or_insert(pending);
                 Err(error)
             }
-        }
+        };
+        self.sync_pending_question_record(agent_id);
+        outcome
     }
 
     fn waiting_for_user_text(question: &crate::execution::UserQuestion) -> String {
@@ -6444,6 +6824,7 @@ impl AgentKernelImpl {
                                 checkpoint_id,
                             },
                         );
+                        self.sync_pending_question_record(agent_id);
                         content
                     }
                     None => format!("Paused at durable checkpoint {checkpoint_id}."),

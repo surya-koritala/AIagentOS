@@ -350,6 +350,7 @@ async fn preset_sends_its_key_as_a_bearer_token_and_the_configured_model() {
             LlmRequestOptions {
                 max_output_tokens: Some(64),
                 timeout: None,
+                ..Default::default()
             },
         )
         .await
@@ -795,6 +796,7 @@ async fn ollama_sends_num_ctx_only_when_a_context_window_is_configured() {
             LlmRequestOptions {
                 max_output_tokens: Some(32),
                 timeout: None,
+                ..Default::default()
             },
         )
         .await
@@ -999,4 +1001,155 @@ async fn payment_required_names_the_registered_provider_and_says_no_credits() {
         "{error:?}"
     );
     assert!(!kernel::connector::is_transient(&error));
+}
+
+#[tokio::test]
+async fn openrouter_listing_reports_explicit_caching_and_the_reasoning_object() {
+    let server = MockServer::start().await;
+    models(
+        &server,
+        json!({"data":[
+            {"id":"vendor/cached","supported_parameters":["tools","reasoning"],
+             "pricing":{"prompt":"0.000001","input_cache_read":"0.0000001","input_cache_write":"0.00000125"}},
+            {"id":"vendor/auto-cache","supported_parameters":["tools","reasoning_effort"],
+             "pricing":{"prompt":"0.000001","input_cache_read":"0.0000005"}},
+            {"id":"vendor/plain","supported_parameters":["tools"],
+             "pricing":{"prompt":"0.000001","input_cache_write":"0"}}
+        ]}),
+    )
+    .await;
+    let adapter = OpenAiCompatibleAdapter::openrouter("sk-test", "vendor/cached")
+        .with_base_url(base(&server));
+    let listed = adapter.list_models().await.unwrap();
+    let find = |id: &str| {
+        listed
+            .iter()
+            .find(|m| m.id == id)
+            .unwrap()
+            .capabilities
+            .clone()
+    };
+    assert!(find("vendor/cached").prompt_caching);
+    assert_eq!(
+        find("vendor/cached").reasoning_effort,
+        ReasoningEffortParameter::Reasoning
+    );
+    // Automatic caches price only reads: no breakpoints are needed.
+    assert!(!find("vendor/auto-cache").prompt_caching);
+    assert_eq!(
+        find("vendor/auto-cache").reasoning_effort,
+        ReasoningEffortParameter::ReasoningEffort
+    );
+    assert!(!find("vendor/plain").prompt_caching);
+    assert_eq!(
+        find("vendor/plain").reasoning_effort,
+        ReasoningEffortParameter::None
+    );
+}
+
+#[tokio::test]
+async fn resolved_cache_breakpoints_and_effort_reach_the_body_and_cache_usage_is_read() {
+    let server = MockServer::start().await;
+    chat(
+        &server,
+        json!({
+            "choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],
+            "usage":{"prompt_tokens":5000,"completion_tokens":7,"total_tokens":5007,
+                     "prompt_tokens_details":{"cached_tokens":4000,"cache_write_tokens":900}}
+        }),
+    )
+    .await;
+    let adapter = OpenAiCompatibleAdapter::openrouter("sk-test", "vendor/cached")
+        .with_base_url(base(&server));
+    let capabilities = ProviderCapabilities {
+        prompt_caching: true,
+        reasoning_effort: ReasoningEffortParameter::Reasoning,
+        ..adapter.capabilities()
+    };
+    let options = LlmRequestOptions {
+        reasoning_effort: Some(ReasoningEffort::Medium),
+        prompt_cache: true,
+        ..Default::default()
+    }
+    .resolved_for(&capabilities);
+    let session = adapter.create_session().await.unwrap();
+    let response = session
+        .send_with_options(
+            vec![
+                StandardMessage::system("stable system prompt"),
+                StandardMessage::user("first"),
+                StandardMessage::assistant("answer"),
+                StandardMessage::user("second"),
+            ],
+            &[tool()],
+            options,
+        )
+        .await
+        .unwrap();
+    let body: Value =
+        serde_json::from_slice(&server.received_requests().await.unwrap()[0].body).unwrap();
+    let ephemeral = json!({"type": "ephemeral"});
+    assert_eq!(
+        body["messages"][0]["content"][0]["text"],
+        "stable system prompt"
+    );
+    assert_eq!(
+        body["messages"][0]["content"][0]["cache_control"],
+        ephemeral
+    );
+    assert_eq!(body["messages"][1]["content"], "first");
+    assert_eq!(
+        body["messages"][3]["content"][0]["cache_control"],
+        ephemeral
+    );
+    assert_eq!(body["reasoning"], json!({"effort": "medium"}));
+    assert!(body.get("reasoning_effort").is_none());
+
+    assert_eq!(response.usage.input_tokens, 5000);
+    assert_eq!(response.usage.cached_tokens, 4000);
+    assert_eq!(response.usage.cache_write_tokens, 900);
+}
+
+#[tokio::test]
+async fn a_model_without_the_capabilities_gets_neither_and_streamed_cache_usage_is_read() {
+    let server = MockServer::start().await;
+    let sse = concat!(
+        "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"ok\"},\"finish_reason\":null}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":2,\"total_tokens\":102,",
+        "\"prompt_tokens_details\":{\"cached_tokens\":60,\"cache_write_tokens\":30}}}\n\n",
+        "data: [DONE]\n\n"
+    );
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(sse),
+        )
+        .mount(&server)
+        .await;
+    let adapter = OpenAiCompatibleAdapter::new(base(&server), "plain");
+    let options = LlmRequestOptions {
+        reasoning_effort: Some(ReasoningEffort::High),
+        prompt_cache: true,
+        ..Default::default()
+    }
+    .resolved_for(&adapter.capabilities());
+    let session = adapter.create_session().await.unwrap();
+    let response = session
+        .send_streaming_controlled(
+            vec![StandardMessage::system("s"), StandardMessage::user("u")],
+            &[],
+            options,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    let text =
+        String::from_utf8(server.received_requests().await.unwrap()[0].body.clone()).unwrap();
+    assert!(!text.contains("cache_control"), "{text}");
+    assert!(!text.contains("reasoning"), "{text}");
+    assert_eq!(response.usage.cached_tokens, 60);
+    assert_eq!(response.usage.cache_write_tokens, 30);
 }

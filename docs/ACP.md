@@ -36,6 +36,24 @@ The agent runs on the same conversation hub as the CLI and the server, so
 every tool call goes through the syscall gate, and a turn writes the same
 receipts.
 
+## Slash commands
+
+After `session/new` and `session/load` the agent sends an
+`available_commands_update` with these commands. A prompt that is one of them
+is served by the conversation hub as the operator and answered with an agent
+message; it never reaches the model.
+
+| Command | Does |
+|---|---|
+| `/checkpoints` | Lists the session's file checkpoints. |
+| `/rewind [ID] [--files\|--conversation\|--both] [--force]` | Restores files and/or forks the conversation to before checkpoint `ID` (default: the start of the latest turn). |
+| `/undo [--force]` | Undoes the last changing step. |
+| `/dry-run [on\|off]` | Following prompts run in dry-run mode: changing tool calls are judged, not executed. |
+| `/skills` | Lists the skills that apply to the session. |
+| `/skill enable\|disable NAME [SCOPE]` | Switches one of them. |
+
+Any other prompt that starts with `/` goes to the agent unchanged.
+
 ## Permissions
 
 A call that needs approval is sent as `session/request_permission` with two

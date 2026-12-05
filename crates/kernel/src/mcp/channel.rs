@@ -221,8 +221,9 @@ impl StreamChannel {
                                 let mut answer = answer_server_request(id, &method).to_string();
                                 answer.push('\n');
                                 let mut writer = writer.lock().await;
-                                let _ = writer.write_all(answer.as_bytes()).await;
-                                let _ = writer.flush().await;
+                                let _ =
+                                    crate::wire_io::write_frame(&mut *writer, answer.as_bytes())
+                                        .await;
                             }
                             Incoming::Notification(method) => {
                                 if method == "notifications/tools/list_changed" {
@@ -261,11 +262,7 @@ impl StreamChannel {
         let mut line = message.to_string();
         line.push('\n');
         let mut writer = self.writer.lock().await;
-        let written = async {
-            writer.write_all(line.as_bytes()).await?;
-            writer.flush().await
-        }
-        .await;
+        let written = crate::wire_io::write_frame(&mut *writer, line.as_bytes()).await;
         written.map_err(|error| {
             self.alive.store(false, Ordering::Release);
             McpError::Transport(error.to_string())

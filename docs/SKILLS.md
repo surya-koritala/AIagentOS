@@ -255,8 +255,12 @@ declared.
 
 ## Limits
 
-- The store commands are local only. Managing skills on a running server needs
-  a wire syscall, which this change does not add.
+- The store commands are local only. On a running server, the skills that
+  apply to a thread can be listed and enabled or disabled with the
+  conversation operations `thread_skills_list` and `thread_skill_set` (`/skills`
+  and `/skill` in `starlings-tui` and `starlings acp`; see
+  [PROTOCOL.md](PROTOCOL.md#operator-operations-on-a-thread)). Installing,
+  signing, trusting and removing still need the local store.
 - Agent-scoped skills belong to the tenant: erasing the tenant removes them,
   erasing one agent does not.
 - A signed skill archive is also a well-formed agent package; installed as a

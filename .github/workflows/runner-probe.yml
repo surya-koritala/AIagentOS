@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [nscloud-ubuntu-24.04-amd64-4x16, ubuntu-latest]
+        runner: [nscloud-ubuntu-24.04-amd64-4x16]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
     steps:
@@ -25,8 +25,11 @@ jobs:
           cat /proc/sys/kernel/unprivileged_userns_clone 2>&1 || true
           cat /proc/sys/user/max_user_namespaces 2>&1 || true
           sysctl kernel.apparmor_restrict_unprivileged_userns 2>&1 || true
-          which bwrap || sudo apt-get install -y bubblewrap >/dev/null 2>&1; which bwrap; bwrap --version || true
+          sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap; which bwrap; bwrap --version || true
           bwrap --ro-bind / / --dev /dev --proc /proc --unshare-all --die-with-parent sh -c 'echo bwrap-inner-ok' || echo "bwrap failed: $?"
+          bwrap --ro-bind / / --dev /dev --proc /proc --unshare-user --unshare-pid sh -c 'echo bwrap-userpid-ok' || echo bwrap-userpid-failed
+          bwrap --ro-bind / / --dev /dev --proc /proc --unshare-net sh -c 'echo bwrap-net-ok' || echo bwrap-net-failed
+          cat /proc/1/cgroup; ls -la /.dockerenv 2>&1; systemd-detect-virt 2>&1 || true; ls -l $(which bwrap)
           unshare -Ur true && echo unshare-ok || echo "unshare failed"
           echo "DBUS_SESSION_BUS_ADDRESS=${DBUS_SESSION_BUS_ADDRESS:-unset}"; echo "XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-unset}"
           ls -la /run/user 2>&1 || true

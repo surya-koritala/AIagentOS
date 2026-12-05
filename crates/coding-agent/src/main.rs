@@ -438,6 +438,8 @@ async fn execute(args: Vec<String>) -> Result<(), Error> {
 
 #[tokio::main]
 async fn main() {
+    // TLS: select the rustls crypto provider before anything builds a config.
+    kernel::crypto::install_default_crypto_provider();
     match execute(std::env::args().skip(1).collect()).await {
         Ok(()) | Err(Error::Paused) => {}
         Err(error) => {

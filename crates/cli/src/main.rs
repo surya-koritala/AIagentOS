@@ -306,6 +306,8 @@ async fn handle_rewind(input: &str, agent: kernel::AgentId, kernel: &AgentKernel
 
 #[tokio::main]
 async fn main() {
+    // TLS: select the rustls crypto provider before anything builds a config.
+    kernel::crypto::install_default_crypto_provider();
     // Offline subcommands that don't need a kernel/DB are dispatched before any
     // initialization. `starlings policy …` validates/dry-runs a declarative policy
     // document (the SELinux checkpolicy/sesearch analogue) — see docs/POLICY.md.

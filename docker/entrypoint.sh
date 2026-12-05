@@ -23,6 +23,25 @@
 # environment by the CLI, so they are simply inherited — no TOML needed.
 set -eu
 
+# Pre-rename AGENTOS_* names are still read, with a deprecation warning on
+# standard error; the STARLINGS_* name wins when both are set. Only names from
+# this fixed list are expanded, and values are copied, never evaluated.
+for LEGACY_SUFFIX in LLM_PROVIDER MODEL BACKUP_ENABLED BACKUP_ROOT \
+    BACKUP_INTERVAL_SECONDS BACKUP_RUN_ON_START BACKUP_KEEP_LATEST \
+    BACKUP_MAX_AGE_SECONDS BACKUP_SIGNING_KEY_PATH BACKUP_SIGNING_KEY_ID \
+    STORAGE_ENCRYPTION_REQUIRED STORAGE_KEY_PATH STORAGE_KEY_ID \
+    STORAGE_KEY_AUTO_GENERATE STORAGE_RETIRED_KEY_PATHS; do
+    eval "LEGACY_SET=\${AGENTOS_$LEGACY_SUFFIX+x} CURRENT_SET=\${STARLINGS_$LEGACY_SUFFIX+x}"
+    if [ -n "$LEGACY_SET" ]; then
+        if [ -n "$CURRENT_SET" ]; then
+            echo "warning: environment variable AGENTOS_$LEGACY_SUFFIX is ignored because STARLINGS_$LEGACY_SUFFIX is set; remove AGENTOS_$LEGACY_SUFFIX" >&2
+        else
+            echo "warning: environment variable AGENTOS_$LEGACY_SUFFIX is deprecated; rename it to STARLINGS_$LEGACY_SUFFIX (the old name will stop working in a future release)" >&2
+            eval "STARLINGS_$LEGACY_SUFFIX=\$AGENTOS_$LEGACY_SUFFIX"
+        fi
+    fi
+done
+
 : "${XDG_CONFIG_HOME:=$HOME/.config}"
 : "${XDG_DATA_HOME:=$HOME/.local/share}"
 : "${STARLINGS_LLM_PROVIDER:=local}"

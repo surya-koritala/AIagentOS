@@ -653,6 +653,13 @@ impl ConversationView {
             } => self.note(format!(
                 "context pressure: {active_tokens}/{budget_tokens} tokens, {evicted_messages} message(s) paged out"
             )),
+            TurnItem::ContextCompacted {
+                outcome,
+                messages,
+                untrusted,
+                fallback_reason,
+                ..
+            } => self.note(compaction_note(&outcome, messages, untrusted, fallback_reason.as_deref())),
             TurnItem::SteeringApplied { message } => {
                 self.note(format!("steering applied: {message}"))
             }
@@ -1161,6 +1168,25 @@ fn suggested_rule(offer: &starlings_sdk::SessionRuleOffer) -> starlings_sdk::Ses
         _ => {}
     }
     rule
+}
+
+/// One line for a `context_compacted` item.
+pub fn compaction_note(
+    outcome: &str,
+    messages: usize,
+    untrusted: bool,
+    fallback_reason: Option<&str>,
+) -> String {
+    match outcome {
+        "summarized" => format!(
+            "context compacted: {messages} older message(s) summarised{}",
+            if untrusted { " (marked untrusted)" } else { "" }
+        ),
+        _ => format!(
+            "context compacted without a summary ({}); {messages} message(s) are in the spill",
+            fallback_reason.unwrap_or("no reason given")
+        ),
+    }
 }
 
 #[cfg(test)]

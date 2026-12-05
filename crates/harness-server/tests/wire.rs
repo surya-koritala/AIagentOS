@@ -1627,6 +1627,56 @@ async fn a_headless_orchestrated_turn_refuses_a_sub_agents_call_without_asking()
     );
 }
 
+// ─── Manual compaction ──────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn a_thread_is_compacted_by_its_owner_and_no_other_tenant_user() {
+    let world = tenancy(deleting_script).await;
+    let thread = world.owner_thread().await;
+    let thread_id = thread.thread_id().to_string();
+
+    // A read-only credential may look at the thread but not rewrite its
+    // context.
+    let mut reader = world.server.connect_as(&world.reader, "reader").await;
+    let error = reader.thread_compact(&thread_id, None).await.unwrap_err();
+    assert_eq!(
+        wire_code(&error),
+        Some(WireErrorCode::AuthorizationDenied),
+        "{error}"
+    );
+
+    // Another user of the same tenant does not own the thread.
+    let mut colleague = world.server.connect_as(&world.colleague, "colleague").await;
+    let error = colleague
+        .thread_compact(&thread_id, None)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        wire_code(&error),
+        Some(WireErrorCode::AuthorizationDenied),
+        "{error}"
+    );
+
+    // Another tenant cannot reach it at all.
+    let mut outsider = world.server.connect_as(&world.outsider, "outsider").await;
+    let error = outsider
+        .thread_compact(&thread_id, Some("anything".into()))
+        .await
+        .unwrap_err();
+    assert!(wire_code(&error).is_some(), "{error}");
+
+    // The owner may; a new thread has nothing older than its newest
+    // exchange, so nothing is paged out.
+    let mut owner = world.server.connect_as(&world.owner, "owner").await;
+    let report = owner.thread_compact(&thread_id, None).await.unwrap();
+    assert_eq!(
+        report.outcome,
+        kernel::execution::CompactionOutcome::Nothing
+    );
+    assert!(report.manual);
+    assert!(report.spill_key.is_none());
+}
+
 // ─── Rewind, dry run and skills over the wire ────────────────────────────────
 
 fn writing_script(call: &Call) -> Reply {
@@ -1844,6 +1894,10 @@ async fn refused_on_someone_elses_thread(
         client.thread_file(thread_id, "plan.md").await.unwrap_err(),
     );
     check("skills", client.thread_skills(thread_id).await.unwrap_err());
+    check(
+        "compact",
+        client.thread_compact(thread_id, None).await.unwrap_err(),
+    );
     // The agent operations reach the same conversation.
     check(
         "send_message",

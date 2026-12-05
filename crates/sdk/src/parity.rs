@@ -41,11 +41,14 @@ pub enum Feature {
     /// A tool approval can be answered "allow for this session" with a
     /// narrow rule, and the thread's rules listed and revoked.
     SessionApprovalRules,
+    /// Long conversations are compacted (a model-written summary over the
+    /// lossless spill), and a person can compact on request.
+    Compaction,
 }
 
 impl Feature {
     /// Every feature, in the order the matrix lists them.
-    pub const ALL: [Feature; 14] = [
+    pub const ALL: [Feature; 15] = [
         Feature::Streaming,
         Feature::Interrupt,
         Feature::Steering,
@@ -60,6 +63,7 @@ impl Feature {
         Feature::ComputerControlVisibility,
         Feature::Skills,
         Feature::SessionApprovalRules,
+        Feature::Compaction,
     ];
 
     /// The row label.
@@ -79,6 +83,7 @@ impl Feature {
             Feature::ComputerControlVisibility => "Computer/browser control visibility",
             Feature::Skills => "Skills",
             Feature::SessionApprovalRules => "Session approval rules",
+            Feature::Compaction => "Context compaction",
         }
     }
 
@@ -95,6 +100,7 @@ impl Feature {
                 | Feature::ComputerControlVisibility
                 | Feature::Skills
                 | Feature::SessionApprovalRules
+                | Feature::Compaction
         )
     }
 }
@@ -278,6 +284,7 @@ pub fn surface_capabilities() -> SurfaceCapabilities {
     .with(Feature::Rewind, Support::Supported)
     .with(Feature::DryRun, Support::Supported)
     .with(Feature::SessionApprovalRules, Support::Supported)
+    .with(Feature::Compaction, Support::Supported)
     .with(Feature::Skills, Support::Partial(SKILLS_OVER_THE_WIRE))
 }
 

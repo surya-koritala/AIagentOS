@@ -346,6 +346,6 @@ async fn abrupt_process_crash_revokes_handles_and_reopens_committed_vfs_data() {
         client.close().await.unwrap();
         crash(recovered).await;
         // Actual OS process death must release every directory and SQLite handle.
-        root.close().unwrap();
+        crate::test_support::remove_temp_dir(root);
     }
 }

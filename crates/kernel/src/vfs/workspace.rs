@@ -1112,7 +1112,7 @@ mod tests {
         server.abort();
         let _ = server.await;
         drop(kernel);
-        root.close().unwrap();
+        crate::test_support::remove_temp_dir(root);
     }
 
     #[tokio::test]
@@ -1186,24 +1186,6 @@ mod tests {
         server.abort();
         let _ = server.await;
         drop(kernel);
-        // On Windows the drained worker can still hold a file in the root
-        // for a moment after the kernel is dropped (sharing violation), so
-        // removal is retried briefly there; elsewhere it must succeed at once.
-        let path = root.keep();
-        let mut attempts = 0;
-        loop {
-            match std::fs::remove_dir_all(&path) {
-                Ok(()) => break,
-                Err(error)
-                    if cfg!(windows)
-                        && attempts < 50
-                        && matches!(error.raw_os_error(), Some(32 | 145)) =>
-                {
-                    attempts += 1;
-                    std::thread::sleep(std::time::Duration::from_millis(100));
-                }
-                Err(error) => panic!("remove the test workspace root: {error}"),
-            }
-        }
+        crate::test_support::remove_temp_dir(root);
     }
 }

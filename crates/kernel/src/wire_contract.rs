@@ -1002,6 +1002,10 @@ const REQUEST_VARIANTS: &[Variant] = &[
         fields: &[Field::required("thread_id", S), Field::optional("title", N)],
     },
     Variant {
+        tag: "thread_compact",
+        fields: &[Field::required("thread_id", S), Field::optional("focus", N)],
+    },
+    Variant {
         tag: "thread_list",
         fields: &[],
     },
@@ -1120,6 +1124,7 @@ pub const CONVERSATION_OPERATIONS: &[&str] = &[
     "thread_start",
     "thread_resume",
     "thread_fork",
+    "thread_compact",
     "thread_list",
     "turn_start",
     "turn_attach",
@@ -1748,6 +1753,10 @@ const REPLY_VARIANTS: &[Variant] = &[
         fields: &[Field::required("threads", A)],
     },
     Variant {
+        tag: "thread_compacted",
+        fields: &[Field::required("report", O)],
+    },
+    Variant {
         tag: "turn_item",
         fields: &[
             Field::required("thread_id", S),
@@ -1895,6 +1904,16 @@ const TURN_ITEM_VARIANTS: &[Variant] = &[
             Field::required("budget_tokens", I),
             Field::required("evicted_messages", I),
             Field::required("spill_key", S),
+        ],
+    },
+    Variant {
+        tag: "context_compacted",
+        fields: &[
+            Field::required("outcome", S),
+            Field::required("spill_key", N),
+            Field::required("messages", I),
+            Field::required("untrusted", B),
+            Field::required("fallback_reason", N),
         ],
     },
     Variant {
@@ -2305,7 +2324,7 @@ mod tests {
             }
         }
         assert_eq!(conformance_request_fixtures(1).unwrap().len(), 100);
-        assert_eq!(conformance_request_fixtures(2).unwrap().len(), 152);
+        assert_eq!(conformance_request_fixtures(2).unwrap().len(), 153);
         assert!(conformance_request_fixtures(0).is_err());
         assert!(conformance_request_fixtures(PROTOCOL_VERSION + 1).is_err());
     }

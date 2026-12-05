@@ -374,6 +374,7 @@ A thread is a conversation with one agent, and `thread_id` is the agent's id.
 | `thread_start {agent_id?, title?, provider?, profile?}` | `thread` | Without `agent_id` a new agent is created in the caller's tenant. |
 | `thread_resume {thread_id}` | `thread` | The thread, its current turn and its pending server requests. |
 | `thread_fork {thread_id, title?}` | `thread` | A new agent that starts with a copy of the conversation. |
+| `thread_compact {thread_id, focus?}` | `thread_compacted {report}` | Compacts the conversation between turns: messages before the newest exchange are spilled losslessly and summarised by the agent's model (`focus` steers the summary, at most 256 bytes). Changes the thread, so only its owner or a tenant administrator may (see [Authorization](#authorization)); a read-only credential is refused; refused with `conflict` while a turn is in progress. The summary call is charged to the agent. See [CONTEXT_PRESSURE.md](CONTEXT_PRESSURE.md). |
 | `thread_list` | `threads` | Threads the caller may read (see [Authorization](#authorization)). |
 | `thread_files_list {thread_id}` / `thread_files_read {thread_id, name}` | `thread_files` / `thread_file` | The orchestrator's session documents (`brief.md`, `plan.md`, ...). |
 | `approval_rules_list {thread_id}` | `approval_rules {rules}` | The thread's live session approval rules (see [Session approval rules](#session-approval-rules)). Only the thread's owner, a tenant administrator or the system operator (see [Authorization](#authorization)). |
@@ -464,7 +465,9 @@ and one item, tagged by `type`:
   `tool_call_started`, `tool_call_completed` (with argument and result
   digests, the gate decision and, when the gate allowed the call but the
   tool, sandbox or resource policy refused or failed it, an `error`),
-  `context_pressure`, `steering_applied`, `server_request`, `server_request_resolved`, `error`, `turn_completed`
+  `context_pressure`, `context_compacted` (outcome `summarized` or
+  `fallback`, spill key, message count, `untrusted`, fallback reason),
+  `steering_applied`, `server_request`, `server_request_resolved`, `error`, `turn_completed`
   (always last: stop reason, content, usage, receipt id);
 - orchestrated turns also: `mode_chosen`, `phase_changed`, `brief_updated`,
   `plan_updated`, `file_updated`, `subagent_started`, `subagent_finished`,
@@ -675,6 +678,7 @@ no thread keeps the tenant fence alone.
 | `thread_start` with `agent_id` of an existing thread (idempotent attach, returns the thread) | tenant `user` | owner, tenant admin, system | read |
 | `thread_resume` | tenant, any role | owner, tenant admin, system | read |
 | `thread_fork` | tenant `user` | owner, tenant admin, system; the fork belongs to whoever forked | read |
+| `thread_compact` | tenant `user` | owner, tenant admin, system | change |
 | `thread_list` | every thread of the tenant | only the threads the caller may read | read (filter) |
 | `turn_start` | tenant `user` | owner, tenant admin, system | change |
 | `turn_attach` | tenant, any role | owner, tenant admin, system | read |
@@ -1102,7 +1106,7 @@ Versioned fixtures:
 - `protocol/v2/hello.json`
 - `protocol/v2/typed-error.json`
 - `protocol/v2/describe-protocol-request.json`
-- `protocol/v2/requests.json` (all 152 v2 operations)
+- `protocol/v2/requests.json` (all 153 v2 operations)
 - `protocol/v2/send-message-stream.json`
 - `protocol/v2/stream-event.json`
 - `protocol/v2/stream-completed.json`

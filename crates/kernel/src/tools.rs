@@ -4350,8 +4350,8 @@ impl ToolRegistry {
                 "kv_get",
                 SecurityAction::Read,
                 ResourceExtractor::Argument("key".into()),
-                "",
-                serde_json::json!({"key":{"type":"string"}}),
+                "Read a value from your key-value store. A `context_spill:` key named by a context spill reference or summary returns the exact paged-out conversation, 4096 bytes per call: pass `offset` from `next_offset` to read on.",
+                serde_json::json!({"key":{"type":"string"},"offset":{"type":"integer","minimum":0}}),
                 vec!["key"],
             ),
             (

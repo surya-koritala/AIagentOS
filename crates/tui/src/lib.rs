@@ -281,6 +281,10 @@ pub fn surface_capabilities() -> starlings_sdk::parity::SurfaceCapabilities {
     .with(Feature::Rewind, Support::Supported)
     .with(Feature::DryRun, Support::Supported)
     .with(
+        Feature::Compaction,
+        Support::Partial("automatic compaction is shown as a note in the conversation view; the TUI has no `/compact` command, so compacting by hand is `thread_compact` through the SDK"),
+    )
+    .with(
         Feature::Skills,
         Support::Partial(starlings_sdk::parity::SKILLS_OVER_THE_WIRE),
     )

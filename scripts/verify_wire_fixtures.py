@@ -60,6 +60,7 @@ V2_ONLY_OPERATIONS = {
     "thread_start",
     "thread_resume",
     "thread_fork",
+    "thread_compact",
     "thread_list",
     "turn_start",
     "turn_attach",

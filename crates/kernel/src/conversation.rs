@@ -211,6 +211,20 @@ pub enum TurnItem {
         /// Where they were written.
         spill_key: String,
     },
+    /// A spilled span was summarised by the model, or the summary was not
+    /// used and the lossless spill reference was kept.
+    ContextCompacted {
+        /// `summarized` or `fallback`.
+        outcome: String,
+        /// The spill the summary stands for.
+        spill_key: Option<String>,
+        /// Messages the summary stands for.
+        messages: usize,
+        /// Whether the span held untrusted content.
+        untrusted: bool,
+        /// Why the summary was not used.
+        fallback_reason: Option<String>,
+    },
     /// A steering message was appended to the running turn.
     SteeringApplied {
         /// The message.
@@ -1051,6 +1065,14 @@ pub enum ConversationRequest {
         /// Title of the fork.
         title: Option<String>,
     },
+    /// Compact a thread's conversation now (see
+    /// [`AgentKernelImpl::compact_conversation`](crate::AgentKernelImpl::compact_conversation)).
+    ThreadCompact {
+        /// The thread.
+        thread: AgentId,
+        /// What the summary should focus on.
+        focus: Option<String>,
+    },
     /// List the caller's threads.
     ThreadList,
     /// Queue a user message for the running turn.
@@ -1154,6 +1176,8 @@ pub enum ConversationResponse {
     Thread(ThreadInfo),
     /// The caller's threads.
     Threads(Vec<ThreadInfo>),
+    /// What a compaction did.
+    Compacted(crate::execution::CompactionReport),
     /// A steering message was queued or an interrupt delivered.
     Accepted {
         /// Whether the turn took it.

@@ -286,6 +286,20 @@ pub trait KernelPort: Send + Sync {
     ) -> Result<TurnOutcome, PortError> {
         Err(PortError::new("this port cannot answer tool approvals"))
     }
+    /// [`answer_approval`](Self::answer_approval) for a decision taken from
+    /// an approved plan rather than asked of the user: `source` names the
+    /// plan approval and is recorded with the call in the turn's receipt.
+    /// The default records nothing beyond the decision.
+    async fn answer_approval_from(
+        &self,
+        agent: AgentId,
+        request_id: &str,
+        decision: ApprovalDecision,
+        source: &str,
+    ) -> Result<TurnOutcome, PortError> {
+        let _ = source;
+        self.answer_approval(agent, request_id, decision).await
+    }
     /// Let `agent`'s turns pause on a call that needs approval (`true`), or
     /// have such calls refused outright (`false`, the default).
     fn set_tool_approvals(&self, _agent: AgentId, _enabled: bool) {}
@@ -301,6 +315,12 @@ pub trait KernelPort: Send + Sync {
     ) -> Result<ToolOutcome, PortError>;
     /// The registry's side-effect classification of a tool; `None` if unknown.
     fn tool_is_read_only(&self, name: &str) -> Option<bool>;
+    /// The approval level a tool's security declaration requires; `None`
+    /// when the tool is unknown. The default knows no tool.
+    fn tool_approval_policy(&self, name: &str) -> Option<kernel::tools::ApprovalPolicy> {
+        let _ = name;
+        None
+    }
     /// Names of every registered tool, sorted.
     fn tool_names(&self) -> Vec<String>;
     /// Names of the tools `agent`'s model is actually offered, sorted: the
@@ -445,6 +465,34 @@ pub struct InProcessKernel {
 }
 
 impl InProcessKernel {
+    /// Decide a paused call and resume the turn; `source` (a plan approval)
+    /// is recorded with the call when given.
+    async fn answer_approval_sourced(
+        &self,
+        agent: AgentId,
+        request_id: &str,
+        decision: ApprovalDecision,
+        source: Option<String>,
+    ) -> Result<TurnOutcome, PortError> {
+        use kernel::execution::ToolApprovalDecision;
+        let (decision, level) = match decision {
+            ApprovalDecision::Approved { level } => (ToolApprovalDecision::Approved, level),
+            ApprovalDecision::Denied { reason } => (
+                ToolApprovalDecision::Denied { reason },
+                kernel::tools::ApprovalPolicy::None,
+            ),
+        };
+        let (sender, receiver) = tokio::sync::mpsc::channel(256);
+        let run = async {
+            let result = self
+                .kernel
+                .answer_tool_approval_from(agent, request_id, decision, level, source, Some(sender))
+                .await;
+            result
+        };
+        self.collect(agent, "", run, receiver).await
+    }
+
     /// Wrap an in-process kernel.
     pub fn new(kernel: Arc<AgentKernelImpl>) -> Self {
         Self { kernel }
@@ -794,23 +842,19 @@ impl KernelPort for InProcessKernel {
         request_id: &str,
         decision: ApprovalDecision,
     ) -> Result<TurnOutcome, PortError> {
-        use kernel::execution::ToolApprovalDecision;
-        let (decision, level) = match decision {
-            ApprovalDecision::Approved { level } => (ToolApprovalDecision::Approved, level),
-            ApprovalDecision::Denied { reason } => (
-                ToolApprovalDecision::Denied { reason },
-                kernel::tools::ApprovalPolicy::None,
-            ),
-        };
-        let (sender, receiver) = tokio::sync::mpsc::channel(256);
-        let run = async {
-            let result = self
-                .kernel
-                .answer_tool_approval(agent, request_id, decision, level, Some(sender))
-                .await;
-            result
-        };
-        self.collect(agent, "", run, receiver).await
+        self.answer_approval_sourced(agent, request_id, decision, None)
+            .await
+    }
+
+    async fn answer_approval_from(
+        &self,
+        agent: AgentId,
+        request_id: &str,
+        decision: ApprovalDecision,
+        source: &str,
+    ) -> Result<TurnOutcome, PortError> {
+        self.answer_approval_sourced(agent, request_id, decision, Some(source.to_string()))
+            .await
     }
 
     fn set_tool_approvals(&self, agent: AgentId, enabled: bool) {
@@ -854,6 +898,13 @@ impl KernelPort for InProcessKernel {
 
     fn tool_is_read_only(&self, name: &str) -> Option<bool> {
         self.kernel.tool_registry.is_read_only(name)
+    }
+
+    fn tool_approval_policy(&self, name: &str) -> Option<kernel::tools::ApprovalPolicy> {
+        self.kernel
+            .tool_registry
+            .security(name)
+            .map(|security| security.approval_policy)
     }
 
     fn tool_names(&self) -> Vec<String> {

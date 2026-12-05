@@ -182,6 +182,11 @@ jobs:
           # Restore always; only main writes. Otherwise every PR job mints a
           # new ~1 GB key and evicts main's warm cache from the 10 GiB budget.
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # The process sandbox tests need bubblewrap. GitHub's Ubuntu image ships
+      # it; Namespace's does not, so install it explicitly.
+      - name: Install Linux sandbox prerequisites
+        if: matrix.os == 'ubuntu-latest'
+        run: sudo apt-get update && sudo apt-get install -y bubblewrap
       - name: Gemini governed history and restart fixtures
         if: steps.classify.outputs.docs_only != 'true' || matrix.os == 'ubuntu-latest'
         run: cargo test -p integration-tests gemini_history --locked -- --nocapture
@@ -211,13 +216,19 @@ jobs:
         run: >-
           sudo apt-get update && sudo apt-get install -y
           libgtk-3-dev libwebkit2gtk-4.1-dev
-          libayatana-appindicator3-dev librsvg2-dev gnome-keyring
+          libayatana-appindicator3-dev librsvg2-dev gnome-keyring dbus-x11
       - name: Start disposable Linux Secret Service
         if: runner.os == 'Linux'
         shell: bash
-        run: >-
-          gnome-keyring-daemon --components=secrets --daemonize --unlock
-          <<< 'starlings-ci-disposable-keyring'
+        run: |
+          # The Secret Service needs a D-Bus session bus. Start one when the
+          # runner has none (Namespace images do not) and keep it for later steps.
+          if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
+            eval "$(dbus-launch --sh-syntax)"
+            echo "DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS" >> "$GITHUB_ENV"
+          fi
+          gnome-keyring-daemon --components=secrets --daemonize --unlock \
+            <<< 'starlings-ci-disposable-keyring'
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: tauri-ui-dist
@@ -299,6 +310,8 @@ jobs:
           # Restore always; only main writes. Otherwise every PR job mints a
           # new ~1 GB key and evicts main's warm cache from the 10 GiB budget.
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Install Linux sandbox prerequisites
+        run: sudo apt-get update && sudo apt-get install -y bubblewrap
       - name: Enforce workspace line coverage floor
         run: >-
           cargo llvm-cov --workspace --exclude tauri-app --all-targets --locked
